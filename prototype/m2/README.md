@@ -45,21 +45,22 @@ prototype/m2/
 ├── Cargo.toml
 ├── crates/
 │   ├── fasti-core/
-│   │   └── src/
-│   │       ├── event.rs       固定尺寸事件，热路径零堆分配
-│   │       ├── clock.rs       逻辑时钟、事件序号、因果父节点
-│   │       ├── bus.rs         有界非阻塞事件通道
-│   │       ├── scheduler.rs   L0–L6 多速率调度
-│   │       ├── somatic.rs     躯体状态单一写者
-│   │       ├── endocrine.rs   HPA/HPT/社会通道慢变量
-│   │       ├── motivation.rs  压力与自我打断
-│   │       ├── memory.rs      有界内存记忆
-│   │       ├── action.rs      行动候选与门控
-│   │       ├── audit.rs       有界只读审计环
-│   │       └── runtime.rs     最小闭环组合根
+│   │   ├── src/
+│   │   │   ├── event.rs       固定尺寸事件，热路径零堆分配
+│   │   │   ├── clock.rs       逻辑时钟、事件序号、因果父节点
+│   │   │   ├── bus.rs         有界非阻塞事件通道
+│   │   │   ├── scheduler.rs   L0–L6 多速率调度
+│   │   │   ├── somatic.rs     躯体状态单一写者
+│   │   │   ├── endocrine.rs   HPA/HPT/社会通道慢变量
+│   │   │   ├── motivation.rs  压力与自我打断
+│   │   │   ├── memory.rs      有界内存记忆
+│   │   │   ├── action.rs      行动候选与门控
+│   │   │   ├── audit.rs       有界只读审计环
+│   │   │   └── runtime.rs     最小闭环组合根
+│   │   └── tests/             跨模块契约测试
 │   └── fasti-bench/
 │       └── src/main.rs        事件总线、闭环、调度器微基准
-├── tests/                     跨模块契约测试
+├── benchmarks/                实机基准报告
 └── scripts/                   Windows/Linux 验证脚本
 ```
 
@@ -92,6 +93,18 @@ cargo run --release -p fasti-bench -- --iterations 200000
 3. 事件总线、最小闭环、调度器基准可在个人电脑复现。
 4. 记录 p50/p95/p99/p99.9/max 和吞吐。
 5. 基准结果回写总纲，超预算模块必须优化、降级或拆分。
+
+## 首次实机基准（2026-12-02）
+
+【实读】在个人电脑上执行 `cargo test --workspace`：18 项单元测试 + 2 项集成测试全部通过。Release 微基准连续 3 轮、每轮 500,000 次的结果：
+
+| 项目 | p99 | p99.9 | 吞吐 |
+| --- | ---: | ---: | ---: |
+| 事件总线往返 | 0.1 μs | 0.2 μs | 约 13.6 M/s |
+| 最小闭环 | 0.3 μs | 2.6 μs | 约 6.4 M/s |
+| 调度器轮询 | 0.1 μs | 0.1 μs | 约 17.5 M/s |
+
+【推测】当前 Rust 核心微基准相对 L0/L1 初始预算有较大余量，但这不是完整系统结论；真实感知、模型推理、锁竞争、Windows 调度抖动和长期负载仍需后续基准。完整报告见 [`benchmarks/2026-12-02-msi.md`](benchmarks/2026-12-02-msi.md)。
 
 ## 与 M1 的关系
 

@@ -39,16 +39,40 @@ impl AuditRing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::{Payload, MODULE_WORLD, MODULE_NEURAL, KIND_WORLD_EVENT};
+    use crate::event::{Payload, KIND_WORLD_EVENT, MODULE_NEURAL, MODULE_WORLD};
 
     #[test]
     fn audit_ring_is_bounded() {
         let mut audit = AuditRing::new(2);
-        audit.push(Event::new(1, 0, MODULE_WORLD, MODULE_NEURAL, KIND_WORLD_EVENT, Payload::default()));
-        audit.push(Event::new(2, 0, MODULE_WORLD, MODULE_NEURAL, KIND_WORLD_EVENT, Payload::default()));
-        audit.push(Event::new(3, 0, MODULE_WORLD, MODULE_NEURAL, KIND_WORLD_EVENT, Payload::default()));
+        audit.push(Event::new(
+            1,
+            0,
+            MODULE_WORLD,
+            MODULE_NEURAL,
+            KIND_WORLD_EVENT,
+            Payload::default(),
+        ));
+        audit.push(Event::new(
+            2,
+            0,
+            MODULE_WORLD,
+            MODULE_NEURAL,
+            KIND_WORLD_EVENT,
+            Payload::default(),
+        ));
+        audit.push(Event::new(
+            3,
+            0,
+            MODULE_WORLD,
+            MODULE_NEURAL,
+            KIND_WORLD_EVENT,
+            Payload::default(),
+        ));
 
         assert_eq!(audit.len(), 2);
-        assert_eq!(audit.iter().map(|event| event.id).collect::<Vec<_>>(), vec![2, 3]);
+        assert_eq!(
+            audit.iter().map(|event| event.id).collect::<Vec<_>>(),
+            vec![2, 3]
+        );
     }
 }

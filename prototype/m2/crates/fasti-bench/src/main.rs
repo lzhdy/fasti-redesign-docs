@@ -2,8 +2,8 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use fasti_core::{
-    bounded_channel, Event, MultiRateScheduler, Payload, Runtime, MODULE_NEURAL, MODULE_WORLD,
-    KIND_WORLD_EVENT,
+    bounded_channel, Event, MultiRateScheduler, Payload, Runtime, KIND_WORLD_EVENT, MODULE_NEURAL,
+    MODULE_WORLD,
 };
 
 #[derive(Debug)]
@@ -58,7 +58,14 @@ fn print_stats(name: &str, stats: &Stats) {
 fn bench_bus(iterations: usize) -> Stats {
     let (publisher, subscriber) = bounded_channel(1024);
     for id in 0..1_000_u32 {
-        let event = Event::new(id, 0, MODULE_WORLD, MODULE_NEURAL, KIND_WORLD_EVENT, Payload::default());
+        let event = Event::new(
+            id,
+            0,
+            MODULE_WORLD,
+            MODULE_NEURAL,
+            KIND_WORLD_EVENT,
+            Payload::default(),
+        );
         publisher.publish(event).unwrap();
         black_box(subscriber.receive().unwrap());
     }
@@ -66,7 +73,14 @@ fn bench_bus(iterations: usize) -> Stats {
     let mut samples = Vec::with_capacity(iterations);
     let start = Instant::now();
     for id in 0..iterations as u32 {
-        let event = Event::new(id, 0, MODULE_WORLD, MODULE_NEURAL, KIND_WORLD_EVENT, Payload::default());
+        let event = Event::new(
+            id,
+            0,
+            MODULE_WORLD,
+            MODULE_NEURAL,
+            KIND_WORLD_EVENT,
+            Payload::default(),
+        );
         let tick = Instant::now();
         publisher.publish(event).unwrap();
         black_box(subscriber.receive().unwrap());

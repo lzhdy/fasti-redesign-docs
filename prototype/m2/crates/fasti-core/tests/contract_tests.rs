@@ -1,10 +1,26 @@
-use fasti_core::{bounded_channel, Event, Payload, Runtime, MODULE_NEURAL, MODULE_WORLD, KIND_WORLD_EVENT};
+use fasti_core::{
+    bounded_channel, Event, Payload, Runtime, KIND_WORLD_EVENT, MODULE_NEURAL, MODULE_WORLD,
+};
 
 #[test]
 fn bounded_bus_preserves_event_order() {
     let (publisher, subscriber) = bounded_channel(4);
-    let first = Event::new(1, 0, MODULE_WORLD, MODULE_NEURAL, KIND_WORLD_EVENT, Payload::default());
-    let second = Event::new(2, 1, MODULE_WORLD, MODULE_NEURAL, KIND_WORLD_EVENT, Payload::default());
+    let first = Event::new(
+        1,
+        0,
+        MODULE_WORLD,
+        MODULE_NEURAL,
+        KIND_WORLD_EVENT,
+        Payload::default(),
+    );
+    let second = Event::new(
+        2,
+        1,
+        MODULE_WORLD,
+        MODULE_NEURAL,
+        KIND_WORLD_EVENT,
+        Payload::default(),
+    );
     publisher.publish(first).unwrap();
     publisher.publish(second).unwrap();
 

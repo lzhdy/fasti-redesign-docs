@@ -50,13 +50,27 @@ pub fn bounded_channel(capacity: usize) -> (Publisher, Subscriber) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::{Payload, MODULE_WORLD, MODULE_NEURAL, KIND_WORLD_EVENT};
+    use crate::event::{Payload, KIND_WORLD_EVENT, MODULE_NEURAL, MODULE_WORLD};
 
     #[test]
     fn bounded_channel_preserves_order() {
         let (publisher, subscriber) = bounded_channel(4);
-        let first = Event::new(1, 0, MODULE_WORLD, MODULE_NEURAL, KIND_WORLD_EVENT, Payload::default());
-        let second = Event::new(2, 0, MODULE_WORLD, MODULE_NEURAL, KIND_WORLD_EVENT, Payload::default());
+        let first = Event::new(
+            1,
+            0,
+            MODULE_WORLD,
+            MODULE_NEURAL,
+            KIND_WORLD_EVENT,
+            Payload::default(),
+        );
+        let second = Event::new(
+            2,
+            0,
+            MODULE_WORLD,
+            MODULE_NEURAL,
+            KIND_WORLD_EVENT,
+            Payload::default(),
+        );
         publisher.publish(first).unwrap();
         publisher.publish(second).unwrap();
 
@@ -67,10 +81,27 @@ mod tests {
     #[test]
     fn full_queue_does_not_block() {
         let (publisher, _subscriber) = bounded_channel(1);
-        let first = Event::new(1, 0, MODULE_WORLD, MODULE_NEURAL, KIND_WORLD_EVENT, Payload::default());
-        let second = Event::new(2, 0, MODULE_WORLD, MODULE_NEURAL, KIND_WORLD_EVENT, Payload::default());
+        let first = Event::new(
+            1,
+            0,
+            MODULE_WORLD,
+            MODULE_NEURAL,
+            KIND_WORLD_EVENT,
+            Payload::default(),
+        );
+        let second = Event::new(
+            2,
+            0,
+            MODULE_WORLD,
+            MODULE_NEURAL,
+            KIND_WORLD_EVENT,
+            Payload::default(),
+        );
         publisher.publish(first).unwrap();
 
-        assert!(matches!(publisher.publish(second), Err(PublishError::Full(_))));
+        assert!(matches!(
+            publisher.publish(second),
+            Err(PublishError::Full(_))
+        ));
     }
 }

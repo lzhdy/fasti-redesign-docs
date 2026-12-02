@@ -44,7 +44,11 @@ impl EndocrineState {
         }
     }
 
-    pub fn trigger(&mut self, channel: EndocrineChannel, intensity: f64) -> Result<(), EndocrineError> {
+    pub fn trigger(
+        &mut self,
+        channel: EndocrineChannel,
+        intensity: f64,
+    ) -> Result<(), EndocrineError> {
         if !intensity.is_finite() || intensity < 0.0 {
             return Err(EndocrineError { channel, intensity });
         }

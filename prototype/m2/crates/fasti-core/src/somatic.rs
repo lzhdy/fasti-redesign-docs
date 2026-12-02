@@ -16,7 +16,7 @@ pub enum SomaticField {
     SleepPressure,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SomaticError {
     OutOfRange { field: SomaticField, value: f32 },
 }

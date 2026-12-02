@@ -8,7 +8,8 @@ use crate::endocrine::{EndocrineChannel, EndocrineState};
 use crate::event::{
     Event, Payload, KIND_ACTION_AUTHORIZATION, KIND_ENDOCRINE_TRIGGERED, KIND_MEMORY_WRITTEN,
     KIND_MOTIVATION_INTERRUPT, KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION, MODULE_AUDIT,
-    MODULE_BRAIN, MODULE_ENDOCRINE, MODULE_MEMORY, MODULE_MOTIVATION, MODULE_NEURAL, MODULE_WORLD,
+    MODULE_BRAIN, MODULE_ENDOCRINE, MODULE_MEMORY, MODULE_MOTIVATION, MODULE_NEURAL,
+    MODULE_SOMATIC, MODULE_WORLD,
 };
 use crate::memory::MemoryHistory;
 use crate::motivation::MotivationState;
@@ -25,7 +26,7 @@ pub struct RuntimeSnapshot {
     pub audit_len: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Runtime {
     clock: LogicalClock,
     publisher: Publisher,
@@ -100,7 +101,8 @@ impl Runtime {
 
     pub fn advance_ns(&mut self, delta_ns: u64) {
         self.clock.advance_ns(delta_ns);
-        self.endocrine.advance_ticks((delta_ns / 100_000_000).max(1));
+        self.endocrine
+            .advance_ticks((delta_ns / 100_000_000).max(1));
     }
 
     pub fn consume_energy(&mut self, amount: f32) {
@@ -109,7 +111,12 @@ impl Runtime {
                 MODULE_SOMATIC,
                 MODULE_BRAIN,
                 crate::event::KIND_SOMATIC_CHANGED,
-                Payload::new((SomaticField::Energy as u64) << 32 | amount.to_bits() as u64, 0, 0, 0),
+                Payload::new(
+                    (SomaticField::Energy as u64) << 32 | amount.to_bits() as u64,
+                    0,
+                    0,
+                    0,
+                ),
             );
             self.audit.push(event);
         }
@@ -135,33 +142,47 @@ impl Runtime {
     fn handle_world_event(&mut self, event: Event) {
         let threat = f64::from_bits(event.payload.word(0));
         let content = event.payload.word(1);
-        let memory_event = self.clock.make_event(
-            MODULE_BRAIN,
-            MODULE_MEMORY,
-            KIND_MEMORY_WRITTEN,
-            Payload::new(content, 0, 0, 0),
-        ).with_parent(event.id);
-        self.memory.write(self.clock.now_ns(), memory_event.kind as u16, content);
+        let memory_event = self
+            .clock
+            .make_event(
+                MODULE_BRAIN,
+                MODULE_MEMORY,
+                KIND_MEMORY_WRITTEN,
+                Payload::new(content, 0, 0, 0),
+            )
+            .with_parent(event.id);
+        self.memory
+            .write(self.clock.now_ns(), memory_event.kind as u16, content);
         self.audit.push(memory_event);
 
         if threat > 0.0 {
             let _ = self.endocrine.trigger(EndocrineChannel::Hpa, threat);
-            let endocrine_event = self.clock.make_event(
-                MODULE_BRAIN,
-                MODULE_ENDOCRINE,
-                KIND_ENDOCRINE_TRIGGERED,
-                Payload::new(EndocrineChannel::Hpa as u64, threat.to_bits(), 0, 0),
-            ).with_parent(event.id);
+            let endocrine_event = self
+                .clock
+                .make_event(
+                    MODULE_BRAIN,
+                    MODULE_ENDOCRINE,
+                    KIND_ENDOCRINE_TRIGGERED,
+                    Payload::new(EndocrineChannel::Hpa as u64, threat.to_bits(), 0, 0),
+                )
+                .with_parent(event.id);
             self.audit.push(endocrine_event);
 
             let _ = self.motivation.add_pressure(threat as f32);
-            if self.motivation.propose_interrupt(threat as f32).unwrap_or(false) {
-                let motivation_event = self.clock.make_event(
-                    MODULE_MOTIVATION,
-                    MODULE_BRAIN,
-                    KIND_MOTIVATION_INTERRUPT,
-                    Payload::new(threat.to_bits(), 0, 0, 0),
-                ).with_parent(event.id);
+            if self
+                .motivation
+                .propose_interrupt(threat as f32)
+                .unwrap_or(false)
+            {
+                let motivation_event = self
+                    .clock
+                    .make_event(
+                        MODULE_MOTIVATION,
+                        MODULE_BRAIN,
+                        KIND_MOTIVATION_INTERRUPT,
+                        Payload::new(threat.to_bits(), 0, 0, 0),
+                    )
+                    .with_parent(event.id);
                 self.audit.push(motivation_event);
             }
         }
@@ -169,21 +190,32 @@ impl Runtime {
         let candidate = ActionCandidate::new(self.next_action_id, "observe", 0.05, true);
         self.next_action_id = self.next_action_id.wrapping_add(1);
         let authorized = self.action_gate.authorize(candidate);
-        let authorization = self.clock.make_event(
-            MODULE_ACTION,
-            MODULE_AUDIT,
-            KIND_ACTION_AUTHORIZATION,
-            Payload::new(candidate.id as u64, candidate.risk.to_bits(), authorized as u64, 0),
-        ).with_parent(event.id);
+        let authorization = self
+            .clock
+            .make_event(
+                MODULE_ACTION,
+                MODULE_AUDIT,
+                KIND_ACTION_AUTHORIZATION,
+                Payload::new(
+                    candidate.id as u64,
+                    candidate.risk.to_bits() as u64,
+                    authorized as u64,
+                    0,
+                ),
+            )
+            .with_parent(event.id);
         self.audit.push(authorization);
 
         if authorized {
-            let action = self.clock.make_event(
-                MODULE_ACTION,
-                MODULE_WORLD,
-                KIND_WORLD_ACTION,
-                Payload::new(candidate.id as u64, candidate.risk.to_bits(), 0, 0),
-            ).with_parent(event.id);
+            let action = self
+                .clock
+                .make_event(
+                    MODULE_ACTION,
+                    MODULE_WORLD,
+                    KIND_WORLD_ACTION,
+                    Payload::new(candidate.id as u64, candidate.risk.to_bits() as u64, 0, 0),
+                )
+                .with_parent(event.id);
             let _ = self.publisher.publish(action);
             self.audit.push(action);
         }

@@ -50,7 +50,9 @@ impl MemoryHistory {
     }
 
     pub fn replay(&self, since_ns: u64) -> impl Iterator<Item = &MemoryRecord> {
-        self.records.iter().filter(move |record| record.time_ns >= since_ns)
+        self.records
+            .iter()
+            .filter(move |record| record.time_ns >= since_ns)
     }
 
     pub fn consolidate(&mut self) {
@@ -72,7 +74,10 @@ mod tests {
         memory.write(2, 1, 30);
 
         assert_eq!(memory.len(), 2);
-        assert_eq!(memory.replay(0).map(|r| r.content).collect::<Vec<_>>(), vec![20, 30]);
+        assert_eq!(
+            memory.replay(0).map(|r| r.content).collect::<Vec<_>>(),
+            vec![20, 30]
+        );
     }
 
     #[test]
