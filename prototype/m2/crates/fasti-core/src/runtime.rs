@@ -1,0 +1,224 @@
+use std::collections::VecDeque;
+
+use crate::action::{ActionCandidate, ActionGate};
+use crate::audit::AuditRing;
+use crate::bus::{bounded_channel, Publisher, Subscriber};
+use crate::clock::LogicalClock;
+use crate::endocrine::{EndocrineChannel, EndocrineState};
+use crate::event::{
+    Event, Payload, KIND_ACTION_AUTHORIZATION, KIND_ENDOCRINE_TRIGGERED, KIND_MEMORY_WRITTEN,
+    KIND_MOTIVATION_INTERRUPT, KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION, MODULE_AUDIT,
+    MODULE_BRAIN, MODULE_ENDOCRINE, MODULE_MEMORY, MODULE_MOTIVATION, MODULE_NEURAL, MODULE_WORLD,
+};
+use crate::memory::MemoryHistory;
+use crate::motivation::MotivationState;
+use crate::somatic::{SomaticField, SomaticSnapshot, SomaticState};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RuntimeSnapshot {
+    pub time_ns: u64,
+    pub somatic: SomaticSnapshot,
+    pub hpa: f64,
+    pub motivation_pressure: f32,
+    pub memory_len: usize,
+    pub output_len: usize,
+    pub audit_len: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct Runtime {
+    clock: LogicalClock,
+    publisher: Publisher,
+    subscriber: Subscriber,
+    somatic: SomaticState,
+    endocrine: EndocrineState,
+    motivation: MotivationState,
+    memory: MemoryHistory,
+    audit: AuditRing,
+    action_gate: ActionGate,
+    outputs: VecDeque<Event>,
+    next_action_id: u32,
+}
+
+impl Runtime {
+    pub fn new(bus_capacity: usize, audit_capacity: usize, memory_capacity: usize) -> Self {
+        let (publisher, subscriber) = bounded_channel(bus_capacity);
+        Self {
+            clock: LogicalClock::new(),
+            publisher,
+            subscriber,
+            somatic: SomaticState::default(),
+            endocrine: EndocrineState::default(),
+            motivation: MotivationState::default(),
+            memory: MemoryHistory::new(memory_capacity),
+            audit: AuditRing::new(audit_capacity),
+            action_gate: ActionGate,
+            outputs: VecDeque::with_capacity(bus_capacity),
+            next_action_id: 1,
+        }
+    }
+
+    pub fn publisher(&self) -> Publisher {
+        self.publisher.clone()
+    }
+
+    pub fn clock(&self) -> &LogicalClock {
+        &self.clock
+    }
+
+    pub fn audit(&self) -> &AuditRing {
+        &self.audit
+    }
+
+    pub fn outputs(&self) -> impl Iterator<Item = &Event> {
+        self.outputs.iter()
+    }
+
+    pub fn snapshot(&self) -> RuntimeSnapshot {
+        RuntimeSnapshot {
+            time_ns: self.clock.now_ns(),
+            somatic: self.somatic.snapshot(),
+            hpa: self.endocrine.snapshot().hpa,
+            motivation_pressure: self.motivation.pressure(),
+            memory_len: self.memory.len(),
+            output_len: self.outputs.len(),
+            audit_len: self.audit.len(),
+        }
+    }
+
+    pub fn inject_world_event(&mut self, threat: f64, content: u64) -> Event {
+        let event = self.clock.make_event(
+            MODULE_WORLD,
+            MODULE_NEURAL,
+            KIND_WORLD_EVENT,
+            Payload::new(threat.to_bits(), content, 0, 0),
+        );
+        let _ = self.publisher.publish(event);
+        self.audit.push(event);
+        event
+    }
+
+    pub fn advance_ns(&mut self, delta_ns: u64) {
+        self.clock.advance_ns(delta_ns);
+        self.endocrine.advance_ticks((delta_ns / 100_000_000).max(1));
+    }
+
+    pub fn consume_energy(&mut self, amount: f32) {
+        if self.somatic.consume_energy(amount).is_ok() {
+            let event = self.clock.make_event(
+                MODULE_SOMATIC,
+                MODULE_BRAIN,
+                crate::event::KIND_SOMATIC_CHANGED,
+                Payload::new((SomaticField::Energy as u64) << 32 | amount.to_bits() as u64, 0, 0, 0),
+            );
+            self.audit.push(event);
+        }
+    }
+
+    pub fn pump(&mut self) -> usize {
+        let mut handled = 0;
+        while let Ok(event) = self.subscriber.try_receive() {
+            self.handle(event);
+            handled += 1;
+        }
+        handled
+    }
+
+    fn handle(&mut self, event: Event) {
+        match event.kind {
+            KIND_WORLD_EVENT => self.handle_world_event(event),
+            KIND_WORLD_ACTION => self.outputs.push_back(event),
+            _ => {}
+        }
+    }
+
+    fn handle_world_event(&mut self, event: Event) {
+        let threat = f64::from_bits(event.payload.word(0));
+        let content = event.payload.word(1);
+        let memory_event = self.clock.make_event(
+            MODULE_BRAIN,
+            MODULE_MEMORY,
+            KIND_MEMORY_WRITTEN,
+            Payload::new(content, 0, 0, 0),
+        ).with_parent(event.id);
+        self.memory.write(self.clock.now_ns(), memory_event.kind as u16, content);
+        self.audit.push(memory_event);
+
+        if threat > 0.0 {
+            let _ = self.endocrine.trigger(EndocrineChannel::Hpa, threat);
+            let endocrine_event = self.clock.make_event(
+                MODULE_BRAIN,
+                MODULE_ENDOCRINE,
+                KIND_ENDOCRINE_TRIGGERED,
+                Payload::new(EndocrineChannel::Hpa as u64, threat.to_bits(), 0, 0),
+            ).with_parent(event.id);
+            self.audit.push(endocrine_event);
+
+            let _ = self.motivation.add_pressure(threat as f32);
+            if self.motivation.propose_interrupt(threat as f32).unwrap_or(false) {
+                let motivation_event = self.clock.make_event(
+                    MODULE_MOTIVATION,
+                    MODULE_BRAIN,
+                    KIND_MOTIVATION_INTERRUPT,
+                    Payload::new(threat.to_bits(), 0, 0, 0),
+                ).with_parent(event.id);
+                self.audit.push(motivation_event);
+            }
+        }
+
+        let candidate = ActionCandidate::new(self.next_action_id, "observe", 0.05, true);
+        self.next_action_id = self.next_action_id.wrapping_add(1);
+        let authorized = self.action_gate.authorize(candidate);
+        let authorization = self.clock.make_event(
+            MODULE_ACTION,
+            MODULE_AUDIT,
+            KIND_ACTION_AUTHORIZATION,
+            Payload::new(candidate.id as u64, candidate.risk.to_bits(), authorized as u64, 0),
+        ).with_parent(event.id);
+        self.audit.push(authorization);
+
+        if authorized {
+            let action = self.clock.make_event(
+                MODULE_ACTION,
+                MODULE_WORLD,
+                KIND_WORLD_ACTION,
+                Payload::new(candidate.id as u64, candidate.risk.to_bits(), 0, 0),
+            ).with_parent(event.id);
+            let _ = self.publisher.publish(action);
+            self.audit.push(action);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn world_event_runs_minimal_closed_loop() {
+        let mut runtime = Runtime::new(16, 64, 16);
+        runtime.inject_world_event(0.6, 42);
+        let handled = runtime.pump();
+        let snapshot = runtime.snapshot();
+
+        assert_eq!(handled, 2);
+        assert_eq!(snapshot.memory_len, 1);
+        assert_eq!(snapshot.output_len, 1);
+        assert!(snapshot.hpa > 0.1);
+        assert!(snapshot.motivation_pressure > 0.0);
+    }
+
+    #[test]
+    fn same_script_is_deterministic() {
+        let run = || {
+            let mut runtime = Runtime::new(16, 64, 16);
+            runtime.inject_world_event(0.2, 1);
+            runtime.pump();
+            runtime.advance_ns(1_000_000_000);
+            runtime.inject_world_event(0.4, 2);
+            runtime.pump();
+            runtime.snapshot()
+        };
+        assert_eq!(run(), run());
+    }
+}

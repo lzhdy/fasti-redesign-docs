@@ -1,0 +1,18 @@
+[workspace]
+members = ["crates/fasti-core", "crates/fasti-bench"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT"
+
+[workspace.dependencies]
+fasti-core = { path = "crates/fasti-core" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+panic = "abort"

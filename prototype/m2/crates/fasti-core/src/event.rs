@@ -1,0 +1,90 @@
+use std::fmt;
+
+pub const MODULE_WORLD: u16 = 1;
+pub const MODULE_NEURAL: u16 = 2;
+pub const MODULE_BRAIN: u16 = 3;
+pub const MODULE_SOMATIC: u16 = 4;
+pub const MODULE_ENDOCRINE: u16 = 5;
+pub const MODULE_MEMORY: u16 = 6;
+pub const MODULE_MOTIVATION: u16 = 7;
+pub const MODULE_ACTION: u16 = 8;
+pub const MODULE_AUDIT: u16 = 9;
+
+pub const KIND_WORLD_EVENT: u16 = 1;
+pub const KIND_NEURAL_EVENT: u16 = 2;
+pub const KIND_SOMATIC_CHANGED: u16 = 3;
+pub const KIND_ENDOCRINE_TRIGGERED: u16 = 4;
+pub const KIND_MEMORY_WRITTEN: u16 = 5;
+pub const KIND_MOTIVATION_INTERRUPT: u16 = 6;
+pub const KIND_ACTION_AUTHORIZATION: u16 = 7;
+pub const KIND_WORLD_ACTION: u16 = 8;
+pub const KIND_AUDIT_FAULT: u16 = 9;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Payload(pub [u64; 4]);
+
+impl Payload {
+    pub const fn new(a: u64, b: u64, c: u64, d: u64) -> Self {
+        Self([a, b, c, d])
+    }
+
+    pub const fn word(&self, index: usize) -> u64 {
+        self.0[index]
+    }
+
+    pub const fn f64_at(&self, index: usize) -> f64 {
+        f64::from_bits(self.0[index])
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Event {
+    pub id: u32,
+    pub time_ns: u64,
+    pub source: u16,
+    pub target: u16,
+    pub kind: u16,
+    pub payload: Payload,
+    pub parents: [u32; 2],
+    pub parent_len: u8,
+}
+
+impl Event {
+    pub const fn new(
+        id: u32,
+        time_ns: u64,
+        source: u16,
+        target: u16,
+        kind: u16,
+        payload: Payload,
+    ) -> Self {
+        Self {
+            id,
+            time_ns,
+            source,
+            target,
+            kind,
+            payload,
+            parents: [0; 2],
+            parent_len: 0,
+        }
+    }
+
+    pub const fn with_parent(mut self, parent: u32) -> Self {
+        if self.parent_len < 2 {
+            self.parents[self.parent_len as usize] = parent;
+            self.parent_len += 1;
+        }
+        self
+    }
+}
+
+impl fmt::Display for Event {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Event(id={}, t={}ns, {}->{}, kind={})",
+            self.id, self.time_ns, self.source, self.target, self.kind
+        )
+    }
+}
