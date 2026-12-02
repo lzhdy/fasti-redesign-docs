@@ -67,9 +67,11 @@ $lines = @(
     "max_private_memory_bytes=$maxPrivateMemory",
     "--- benchmark stdout ---",
     $stdout.TrimEnd(),
-    "--- benchmark stderr ---",
-    $stderr.TrimEnd()
+    "--- benchmark stderr ---"
 )
+if (-not [string]::IsNullOrWhiteSpace($stderr)) {
+    $lines += $stderr.TrimEnd()
+}
 $lines | Set-Content -LiteralPath $OutputPath -Encoding utf8
 
 Write-Output $OutputPath

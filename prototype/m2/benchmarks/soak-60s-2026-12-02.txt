@@ -18,4 +18,3 @@ soak_done: elapsed_s=60.000 cycles=405494587 cycles_per_sec=6758241
 soak_runtime: injected=405494587 enqueued=405494587 dropped=0 handled=810989174 actions_enqueued=405494587 actions_dropped=0 outputs_dropped=0
 soak_state: memory_len=4096 output_len=0 audit_len=8192 time_ns=405495000000
 --- benchmark stderr ---
-
