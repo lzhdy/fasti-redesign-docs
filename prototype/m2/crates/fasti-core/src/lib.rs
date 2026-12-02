@@ -23,6 +23,6 @@ pub use event::{
 };
 pub use memory::{MemoryHistory, MemoryRecord};
 pub use motivation::MotivationState;
-pub use runtime::{Runtime, RuntimeSnapshot};
+pub use runtime::{Runtime, RuntimeSnapshot, RuntimeStats};
 pub use scheduler::{LaneId, MultiRateScheduler};
 pub use somatic::{SomaticField, SomaticSnapshot, SomaticState};

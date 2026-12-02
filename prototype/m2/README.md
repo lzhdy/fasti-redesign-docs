@@ -57,11 +57,11 @@ prototype/m2/
 │   │   │   ├── action.rs      行动候选与门控
 │   │   │   ├── audit.rs       有界只读审计环
 │   │   │   └── runtime.rs     最小闭环组合根
-│   │   └── tests/             跨模块契约测试
+│   │   └── tests/             跨模块契约测试（含过载/断连/有界输出）
 │   └── fasti-bench/
-│       └── src/main.rs        事件总线、闭环、调度器微基准
-├── benchmarks/                实机基准报告
-└── scripts/                   Windows/Linux 验证脚本
+│       └── src/main.rs        micro/burst/soak 三种基准模式
+├── benchmarks/                实机基准报告与原始输出
+└── scripts/                   Windows/Linux 验证与 soak 脚本
 ```
 
 ## 运行验证
@@ -86,6 +86,18 @@ cd prototype/m2
 cargo run --release -p fasti-bench -- --iterations 200000
 ```
 
+突发/过载基准：
+
+```powershell
+cargo run --release -p fasti-bench -- --mode burst --iterations 5000 --burst-size 256 --bus-capacity 64
+```
+
+带内存高水位采样的 soak（Windows）：
+
+```powershell
+.\scripts\run-soak.ps1 -Seconds 3600 -BusCapacity 1024
+```
+
 ## 当前验收口径
 
 1. `cargo fmt --all -- --check` 通过。
@@ -105,6 +117,12 @@ cargo run --release -p fasti-bench -- --iterations 200000
 | 调度器轮询 | 0.1 μs | 0.1 μs | 约 17.5 M/s |
 
 【推测】当前 Rust 核心微基准相对 L0/L1 初始预算有较大余量，但这不是完整系统结论；真实感知、模型推理、锁竞争、Windows 调度抖动和长期负载仍需后续基准。完整报告见 [`benchmarks/2026-12-02-msi.md`](benchmarks/2026-12-02-msi.md)。
+
+## M3 过载与稳定性基准（2026-12-02）
+
+【实读】M3 增加 `RuntimeStats`、`try_inject_world_event`、有界输出队列和 `drain_outputs`，并用 3 项新集成测试覆盖队列满、输出溢出和断连场景。`cargo test --workspace` 当前为 19 项单元测试 + 2 项契约测试 + 3 项过载测试。
+
+【实读】突发基准连续 3 轮、每轮 5,000 个 burst × 256 次注入：总线容量 64 时接收 320,000 次、丢弃 960,000 次，丢弃率 75%；pump p99 为 5.3–6.9 μs，p99.9 为 31.2–66.8 μs。60 秒 soak 完成 405,494,587 次闭环，0 丢弃，工作集峰值 7,479,296 字节。1 小时 soak 已启动，完成前不宣称长期稳定性通过。原始结果见 `benchmarks/m3-burst-runs.txt` 与 `benchmarks/soak-60s-2026-12-02.txt`。
 
 ## 与 M1 的关系
 

@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 
 use crate::action::{ActionCandidate, ActionGate};
 use crate::audit::AuditRing;
-use crate::bus::{bounded_channel, Publisher, Subscriber};
+use crate::bus::{bounded_channel, PublishError, Publisher, Subscriber};
 use crate::clock::LogicalClock;
 use crate::endocrine::{EndocrineChannel, EndocrineState};
 use crate::event::{
@@ -26,6 +26,17 @@ pub struct RuntimeSnapshot {
     pub audit_len: usize,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RuntimeStats {
+    pub world_events_injected: u64,
+    pub world_events_enqueued: u64,
+    pub world_events_dropped: u64,
+    pub events_handled: u64,
+    pub actions_enqueued: u64,
+    pub actions_dropped: u64,
+    pub outputs_dropped: u64,
+}
+
 #[derive(Debug)]
 pub struct Runtime {
     clock: LogicalClock,
@@ -38,6 +49,8 @@ pub struct Runtime {
     audit: AuditRing,
     action_gate: ActionGate,
     outputs: VecDeque<Event>,
+    output_capacity: usize,
+    stats: RuntimeStats,
     next_action_id: u32,
 }
 
@@ -55,6 +68,8 @@ impl Runtime {
             audit: AuditRing::new(audit_capacity),
             action_gate: ActionGate,
             outputs: VecDeque::with_capacity(bus_capacity),
+            output_capacity: bus_capacity,
+            stats: RuntimeStats::default(),
             next_action_id: 1,
         }
     }
@@ -75,6 +90,18 @@ impl Runtime {
         self.outputs.iter()
     }
 
+    pub fn drain_outputs(&mut self) -> impl Iterator<Item = Event> + '_ {
+        self.outputs.drain(..)
+    }
+
+    pub fn output_capacity(&self) -> usize {
+        self.output_capacity
+    }
+
+    pub fn stats(&self) -> RuntimeStats {
+        self.stats
+    }
+
     pub fn snapshot(&self) -> RuntimeSnapshot {
         RuntimeSnapshot {
             time_ns: self.clock.now_ns(),
@@ -88,15 +115,31 @@ impl Runtime {
     }
 
     pub fn inject_world_event(&mut self, threat: f64, content: u64) -> Event {
+        match self.try_inject_world_event(threat, content) {
+            Ok(event) => event,
+            Err(PublishError::Full(event) | PublishError::Disconnected(event)) => event,
+        }
+    }
+
+    pub fn try_inject_world_event(
+        &mut self,
+        threat: f64,
+        content: u64,
+    ) -> Result<Event, PublishError> {
         let event = self.clock.make_event(
             MODULE_WORLD,
             MODULE_NEURAL,
             KIND_WORLD_EVENT,
             Payload::new(threat.to_bits(), content, 0, 0),
         );
-        let _ = self.publisher.publish(event);
+        self.stats.world_events_injected += 1;
+        let result = self.publisher.publish(event);
+        match &result {
+            Ok(_) => self.stats.world_events_enqueued += 1,
+            Err(_) => self.stats.world_events_dropped += 1,
+        }
         self.audit.push(event);
-        event
+        result.map(|_| event)
     }
 
     pub fn advance_ns(&mut self, delta_ns: u64) {
@@ -128,13 +171,24 @@ impl Runtime {
             self.handle(event);
             handled += 1;
         }
+        self.stats.events_handled += handled as u64;
         handled
     }
 
     fn handle(&mut self, event: Event) {
         match event.kind {
             KIND_WORLD_EVENT => self.handle_world_event(event),
-            KIND_WORLD_ACTION => self.outputs.push_back(event),
+            KIND_WORLD_ACTION => {
+                if self.output_capacity == 0 {
+                    self.stats.outputs_dropped += 1;
+                    return;
+                }
+                if self.outputs.len() >= self.output_capacity {
+                    self.outputs.pop_front();
+                    self.stats.outputs_dropped += 1;
+                }
+                self.outputs.push_back(event);
+            }
             _ => {}
         }
     }
@@ -216,7 +270,10 @@ impl Runtime {
                     Payload::new(candidate.id as u64, candidate.risk.to_bits() as u64, 0, 0),
                 )
                 .with_parent(event.id);
-            let _ = self.publisher.publish(action);
+            match self.publisher.publish(action) {
+                Ok(_) => self.stats.actions_enqueued += 1,
+                Err(_) => self.stats.actions_dropped += 1,
+            }
             self.audit.push(action);
         }
     }

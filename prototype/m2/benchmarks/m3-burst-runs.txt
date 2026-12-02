@@ -1,0 +1,18 @@
+=== burst round 1 ===
+FasTI M3 burst benchmark
+burst_config: bursts=5000 burst_size=256 bus_capacity=64 accepted=320000 dropped=960000 drop_ratio=0.7500 drained=320000
+burst_inject: count=1280000 p50=0.000us p95=0.100us p99=0.100us p99.9=0.100us max=131.400us throughput=12459810/s
+burst_pump: count=5000 p50=3.200us p95=4.200us p99=5.900us p99.9=31.200us max=192.500us throughput=48671/s
+burst_runtime: injected=1280000 enqueued=320000 dropped=960000 handled=640000 actions_enqueued=320000 actions_dropped=0 outputs_dropped=0
+=== burst round 2 ===
+FasTI M3 burst benchmark
+burst_config: bursts=5000 burst_size=256 bus_capacity=64 accepted=320000 dropped=960000 drop_ratio=0.7500 drained=320000
+burst_inject: count=1280000 p50=0.000us p95=0.100us p99=0.100us p99.9=0.200us max=193.700us throughput=11574001/s
+burst_pump: count=5000 p50=4.000us p95=4.900us p99=6.900us p99.9=66.800us max=147.100us throughput=45211/s
+burst_runtime: injected=1280000 enqueued=320000 dropped=960000 handled=640000 actions_enqueued=320000 actions_dropped=0 outputs_dropped=0
+=== burst round 3 ===
+FasTI M3 burst benchmark
+burst_config: bursts=5000 burst_size=256 bus_capacity=64 accepted=320000 dropped=960000 drop_ratio=0.7500 drained=320000
+burst_inject: count=1280000 p50=0.000us p95=0.100us p99=0.100us p99.9=0.100us max=263.400us throughput=12434271/s
+burst_pump: count=5000 p50=3.100us p95=3.400us p99=5.300us p99.9=33.200us max=155.000us throughput=48571/s
+burst_runtime: injected=1280000 enqueued=320000 dropped=960000 handled=640000 actions_enqueued=320000 actions_dropped=0 outputs_dropped=0

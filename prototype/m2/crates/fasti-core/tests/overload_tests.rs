@@ -1,0 +1,44 @@
+use fasti_core::{PublishError, Runtime};
+
+#[test]
+fn overload_reports_drops_without_blocking() {
+    let mut runtime = Runtime::new(1, 64, 16);
+    assert!(runtime.try_inject_world_event(0.1, 1).is_ok());
+    let error = runtime.try_inject_world_event(0.1, 2).unwrap_err();
+    assert!(matches!(error, PublishError::Full(_)));
+
+    let stats = runtime.stats();
+    assert_eq!(stats.world_events_injected, 2);
+    assert_eq!(stats.world_events_enqueued, 1);
+    assert_eq!(stats.world_events_dropped, 1);
+}
+
+#[test]
+fn output_queue_is_bounded_and_reports_overflow() {
+    let mut runtime = Runtime::new(1, 64, 16);
+    for id in 0..3 {
+        runtime.try_inject_world_event(0.1, id).unwrap();
+        runtime.pump();
+    }
+
+    let snapshot = runtime.snapshot();
+    let stats = runtime.stats();
+    assert_eq!(snapshot.output_len, 1);
+    assert_eq!(stats.outputs_dropped, 2);
+    assert_eq!(stats.actions_enqueued, 3);
+    assert_eq!(stats.actions_dropped, 0);
+}
+
+#[test]
+fn drain_outputs_returns_only_the_bounded_batch() {
+    let mut runtime = Runtime::new(2, 64, 16);
+    for id in 0..3 {
+        runtime.try_inject_world_event(0.1, id).unwrap();
+        runtime.pump();
+    }
+
+    let drained = runtime.drain_outputs().count();
+    assert_eq!(drained, 2);
+    assert_eq!(runtime.snapshot().output_len, 0);
+    assert_eq!(runtime.stats().outputs_dropped, 1);
+}

@@ -104,4 +104,23 @@ mod tests {
             Err(PublishError::Full(_))
         ));
     }
+
+    #[test]
+    fn disconnected_subscriber_returns_immediately() {
+        let (publisher, subscriber) = bounded_channel(1);
+        drop(subscriber);
+        let event = Event::new(
+            1,
+            0,
+            MODULE_WORLD,
+            MODULE_NEURAL,
+            KIND_WORLD_EVENT,
+            Payload::default(),
+        );
+
+        assert!(matches!(
+            publisher.publish(event),
+            Err(PublishError::Disconnected(_))
+        ));
+    }
 }
