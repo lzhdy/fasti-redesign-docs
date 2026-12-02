@@ -26,6 +26,8 @@ pub struct RuntimeSnapshot {
     pub audit_len: usize,
 }
 
+pub const DEFAULT_PUMP_BATCH: usize = 1_024;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RuntimeStats {
     pub world_events_injected: u64,
@@ -166,8 +168,16 @@ impl Runtime {
     }
 
     pub fn pump(&mut self) -> usize {
+        self.pump_batch(DEFAULT_PUMP_BATCH)
+    }
+
+    pub fn pump_batch(&mut self, max_events: usize) -> usize {
         let mut handled = 0;
-        while let Ok(event) = self.subscriber.try_receive() {
+        while handled < max_events {
+            let event = match self.subscriber.try_receive() {
+                Ok(event) => event,
+                Err(_) => break,
+            };
             self.handle(event);
             handled += 1;
         }

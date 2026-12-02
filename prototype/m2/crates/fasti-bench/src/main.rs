@@ -1,10 +1,13 @@
 use std::hint::black_box;
 use std::io::{self, BufRead, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
+use std::thread;
 use std::time::Instant;
 
 use fasti_core::{
-    bounded_channel, Event, MultiRateScheduler, Payload, Runtime, RuntimeStats, KIND_WORLD_EVENT,
-    MODULE_NEURAL, MODULE_WORLD,
+    bounded_channel, Event, MultiRateScheduler, Payload, Runtime, RuntimeStats, KIND_WORLD_ACTION,
+    KIND_WORLD_EVENT, MODULE_NEURAL, MODULE_WORLD,
 };
 
 #[derive(Debug)]
@@ -25,6 +28,8 @@ struct BenchArgs {
     burst_size: usize,
     bus_capacity: usize,
     soak_seconds: u64,
+    producers: usize,
+    max_batch: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +38,7 @@ enum Mode {
     Burst,
     Soak,
     IpcEcho,
+    Concurrent,
 }
 
 impl Default for BenchArgs {
@@ -43,6 +49,8 @@ impl Default for BenchArgs {
             burst_size: 256,
             bus_capacity: 64,
             soak_seconds: 60,
+            producers: 4,
+            max_batch: 64,
         }
     }
 }
@@ -201,6 +209,104 @@ fn bench_burst(bursts: usize, burst_size: usize, bus_capacity: usize) {
     print_runtime_stats("burst_runtime", &runtime.stats());
 }
 
+fn bench_concurrent(
+    producers: usize,
+    events_per_producer: usize,
+    bus_capacity: usize,
+    max_batch: usize,
+) {
+    assert!(producers > 0, "producers must be > 0");
+    assert!(max_batch > 0, "max_batch must be > 0");
+
+    let mut runtime = Runtime::new(bus_capacity, 8_192, 4_096);
+    let publisher = runtime.publisher();
+    let done = Arc::new(AtomicUsize::new(0));
+    let barrier = Arc::new(Barrier::new(producers + 1));
+    let mut pump_samples = Vec::new();
+    let mut handled = 0_u64;
+    let mut drained = 0_u64;
+    let start = Instant::now();
+
+    let (accepted, dropped) = thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(producers);
+        for producer in 0..producers {
+            let publisher = publisher.clone();
+            let done = Arc::clone(&done);
+            let barrier = Arc::clone(&barrier);
+            handles.push(scope.spawn(move || {
+                let mut accepted = 0_u64;
+                let mut dropped = 0_u64;
+                barrier.wait();
+                for sequence in 0..events_per_producer {
+                    let id = (producer * events_per_producer + sequence) as u32;
+                    let event = Event::new(
+                        id,
+                        0,
+                        MODULE_WORLD,
+                        MODULE_NEURAL,
+                        KIND_WORLD_ACTION,
+                        Payload::new(0.1_f64.to_bits(), id as u64, 0, 0),
+                    );
+                    match publisher.publish(event) {
+                        Ok(()) => accepted += 1,
+                        Err(_) => dropped += 1,
+                    }
+                }
+                done.fetch_add(1, Ordering::Release);
+                (accepted, dropped)
+            }));
+        }
+
+        barrier.wait();
+        while done.load(Ordering::Acquire) < producers {
+            let tick = Instant::now();
+            let count = runtime.pump_batch(max_batch);
+            let elapsed = tick.elapsed().as_nanos();
+            handled += count as u64;
+            drained += runtime.drain_outputs().count() as u64;
+            if count > 0 {
+                pump_samples.push(elapsed);
+            } else {
+                thread::yield_now();
+            }
+        }
+
+        loop {
+            let tick = Instant::now();
+            let count = runtime.pump_batch(max_batch);
+            let elapsed = tick.elapsed().as_nanos();
+            handled += count as u64;
+            drained += runtime.drain_outputs().count() as u64;
+            if count == 0 {
+                break;
+            }
+            pump_samples.push(elapsed);
+        }
+
+        let mut accepted = 0_u64;
+        let mut dropped = 0_u64;
+        for handle in handles {
+            let (thread_accepted, thread_dropped) = handle.join().unwrap();
+            accepted += thread_accepted;
+            dropped += thread_dropped;
+        }
+        (accepted, dropped)
+    });
+
+    let elapsed = start.elapsed().as_nanos();
+    let total = accepted + dropped;
+    let drop_ratio = if total == 0 {
+        0.0
+    } else {
+        dropped as f64 / total as f64
+    };
+    println!(
+        "concurrent_config: producers={producers} events_per_producer={events_per_producer} bus_capacity={bus_capacity} max_batch={max_batch} accepted={accepted} dropped={dropped} drop_ratio={drop_ratio:.4} handled={handled} drained={drained}"
+    );
+    print_stats("concurrent_pump", &summarize(pump_samples, elapsed));
+    print_runtime_stats("concurrent_runtime", &runtime.stats());
+}
+
 fn run_soak(seconds: u64, bus_capacity: usize) {
     let mut runtime = Runtime::new(bus_capacity, 8_192, 4_096);
     let start = Instant::now();
@@ -285,6 +391,7 @@ fn parse_args() -> BenchArgs {
                     "burst" => Mode::Burst,
                     "soak" => Mode::Soak,
                     "ipc-echo" => Mode::IpcEcho,
+                    "concurrent" => Mode::Concurrent,
                     other => panic!("unknown mode: {other}"),
                 };
                 index += 2;
@@ -303,6 +410,14 @@ fn parse_args() -> BenchArgs {
             }
             "--soak-seconds" => {
                 parsed.soak_seconds = value.parse().expect("invalid --soak-seconds");
+                index += 2;
+            }
+            "--producers" => {
+                parsed.producers = value.parse().expect("invalid --producers");
+                index += 2;
+            }
+            "--max-batch" => {
+                parsed.max_batch = value.parse().expect("invalid --max-batch");
                 index += 2;
             }
             other => panic!("unknown argument: {other}"),
@@ -335,5 +450,15 @@ fn main() {
             run_soak(args.soak_seconds, args.bus_capacity);
         }
         Mode::IpcEcho => run_ipc_echo(),
+        Mode::Concurrent => {
+            let events_per_producer = args.iterations.unwrap_or(100_000);
+            println!("FasTI M5 concurrent benchmark");
+            bench_concurrent(
+                args.producers,
+                events_per_producer,
+                args.bus_capacity,
+                args.max_batch,
+            );
+        }
     }
 }

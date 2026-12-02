@@ -1,4 +1,6 @@
-use fasti_core::{PublishError, Runtime};
+use fasti_core::{
+    Event, Payload, PublishError, Runtime, KIND_WORLD_ACTION, MODULE_NEURAL, MODULE_WORLD,
+};
 
 #[test]
 fn overload_reports_drops_without_blocking() {
@@ -37,6 +39,30 @@ fn output_queue_is_bounded_and_reports_overflow() {
     assert_eq!(stats.outputs_dropped, 2);
     assert_eq!(stats.actions_enqueued, 3);
     assert_eq!(stats.actions_dropped, 0);
+}
+
+#[test]
+fn pump_batch_limits_events_handled_per_call() {
+    let mut runtime = Runtime::new(8, 64, 16);
+    let publisher = runtime.publisher();
+    for id in 0..5 {
+        publisher
+            .publish(Event::new(
+                id,
+                0,
+                MODULE_WORLD,
+                MODULE_NEURAL,
+                KIND_WORLD_ACTION,
+                Payload::default(),
+            ))
+            .unwrap();
+    }
+
+    assert_eq!(runtime.pump_batch(2), 2);
+    assert_eq!(runtime.pump_batch(2), 2);
+    assert_eq!(runtime.pump_batch(2), 1);
+    assert_eq!(runtime.pump_batch(2), 0);
+    assert_eq!(runtime.stats().events_handled, 5);
 }
 
 #[test]

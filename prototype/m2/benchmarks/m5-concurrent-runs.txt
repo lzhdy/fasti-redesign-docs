@@ -1,0 +1,45 @@
+--- producers=1 run=1 ---
+FasTI M5 concurrent benchmark
+concurrent_config: producers=1 events_per_producer=100000 bus_capacity=1024 max_batch=64 accepted=95309 dropped=4691 drop_ratio=0.0469 handled=95309 drained=95309
+concurrent_pump: count=1490 p50=4.923us p95=16.505us p99=19.093us p99.9=20.374us max=25.575us throughput=138073/s
+concurrent_runtime: injected=0 enqueued=0 dropped=0 handled=95309 actions_enqueued=0 actions_dropped=0 outputs_dropped=0
+--- producers=1 run=2 ---
+FasTI M5 concurrent benchmark
+concurrent_config: producers=1 events_per_producer=100000 bus_capacity=1024 max_batch=64 accepted=100000 dropped=0 drop_ratio=0.0000 handled=100000 drained=100000
+concurrent_pump: count=1933 p50=3.386us p95=10.957us p99=18.506us p99.9=25.242us max=26.483us throughput=243439/s
+concurrent_runtime: injected=0 enqueued=0 dropped=0 handled=100000 actions_enqueued=0 actions_dropped=0 outputs_dropped=0
+--- producers=1 run=3 ---
+FasTI M5 concurrent benchmark
+concurrent_config: producers=1 events_per_producer=100000 bus_capacity=1024 max_batch=64 accepted=99351 dropped=649 drop_ratio=0.0065 handled=99351 drained=99351
+concurrent_pump: count=1622 p50=3.900us p95=12.842us p99=17.862us p99.9=19.581us max=24.619us throughput=218000/s
+concurrent_runtime: injected=0 enqueued=0 dropped=0 handled=99351 actions_enqueued=0 actions_dropped=0 outputs_dropped=0
+--- producers=4 run=1 ---
+FasTI M5 concurrent benchmark
+concurrent_config: producers=4 events_per_producer=100000 bus_capacity=1024 max_batch=64 accepted=273469 dropped=126531 drop_ratio=0.3163 handled=273469 drained=273469
+concurrent_pump: count=9758 p50=4.125us p95=18.707us p99=21.070us p99.9=33.598us max=842.057us throughput=146433/s
+concurrent_runtime: injected=0 enqueued=0 dropped=0 handled=273469 actions_enqueued=0 actions_dropped=0 outputs_dropped=0
+--- producers=4 run=2 ---
+FasTI M5 concurrent benchmark
+concurrent_config: producers=4 events_per_producer=100000 bus_capacity=1024 max_batch=64 accepted=57390 dropped=342610 drop_ratio=0.8565 handled=57390 drained=57390
+concurrent_pump: count=903 p50=3.374us p95=5.745us p99=8.562us p99.9=13.545us max=13.791us throughput=187611/s
+concurrent_runtime: injected=0 enqueued=0 dropped=0 handled=57390 actions_enqueued=0 actions_dropped=0 outputs_dropped=0
+--- producers=4 run=3 ---
+FasTI M5 concurrent benchmark
+concurrent_config: producers=4 events_per_producer=100000 bus_capacity=1024 max_batch=64 accepted=66419 dropped=333581 drop_ratio=0.8340 handled=66419 drained=66419
+concurrent_pump: count=1086 p50=3.375us p95=12.264us p99=20.348us p99.9=22.093us max=23.584us throughput=177324/s
+concurrent_runtime: injected=0 enqueued=0 dropped=0 handled=66419 actions_enqueued=0 actions_dropped=0 outputs_dropped=0
+--- producers=8 run=1 ---
+FasTI M5 concurrent benchmark
+concurrent_config: producers=8 events_per_producer=100000 bus_capacity=1024 max_batch=64 accepted=599991 dropped=200009 drop_ratio=0.2500 handled=599991 drained=599991
+concurrent_pump: count=32882 p50=3.524us p95=16.972us p99=21.362us p99.9=47.063us max=2150.748us throughput=177356/s
+concurrent_runtime: injected=0 enqueued=0 dropped=0 handled=599991 actions_enqueued=0 actions_dropped=0 outputs_dropped=0
+--- producers=8 run=2 ---
+FasTI M5 concurrent benchmark
+concurrent_config: producers=8 events_per_producer=100000 bus_capacity=1024 max_batch=64 accepted=455925 dropped=344075 drop_ratio=0.4301 handled=455925 drained=455925
+concurrent_pump: count=18654 p50=4.627us p95=18.384us p99=21.005us p99.9=66.237us max=642.005us throughput=142602/s
+concurrent_runtime: injected=0 enqueued=0 dropped=0 handled=455925 actions_enqueued=0 actions_dropped=0 outputs_dropped=0
+--- producers=8 run=3 ---
+FasTI M5 concurrent benchmark
+concurrent_config: producers=8 events_per_producer=100000 bus_capacity=1024 max_batch=64 accepted=446230 dropped=353770 drop_ratio=0.4422 handled=446230 drained=446230
+concurrent_pump: count=20644 p50=3.698us p95=18.358us p99=21.221us p99.9=50.016us max=1421.398us throughput=160971/s
+concurrent_runtime: injected=0 enqueued=0 dropped=0 handled=446230 actions_enqueued=0 actions_dropped=0 outputs_dropped=0
