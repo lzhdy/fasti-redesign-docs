@@ -13,6 +13,7 @@ use crate::event::{
 };
 use crate::memory::MemoryHistory;
 use crate::motivation::MotivationState;
+use crate::scheduler::{LaneId, MultiRateScheduler};
 use crate::somatic::{SomaticField, SomaticSnapshot, SomaticState};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,6 +28,18 @@ pub struct RuntimeSnapshot {
 }
 
 pub const DEFAULT_PUMP_BATCH: usize = 1_024;
+pub const OVERLOAD_HIGH_WATERMARK_PERCENT: usize = 75;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TickReport {
+    pub due_lanes: [Option<LaneId>; 7],
+    pub lane: Option<LaneId>,
+    pub budget: usize,
+    pub handled: usize,
+    pub queue_len_before: usize,
+    pub queue_len_after: usize,
+    pub degraded: bool,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RuntimeStats {
@@ -37,6 +50,8 @@ pub struct RuntimeStats {
     pub actions_enqueued: u64,
     pub actions_dropped: u64,
     pub outputs_dropped: u64,
+    pub scheduler_ticks: u64,
+    pub overload_ticks: u64,
 }
 
 #[derive(Debug)]
@@ -54,6 +69,7 @@ pub struct Runtime {
     output_capacity: usize,
     stats: RuntimeStats,
     next_action_id: u32,
+    scheduler: MultiRateScheduler,
 }
 
 impl Runtime {
@@ -73,6 +89,7 @@ impl Runtime {
             output_capacity: bus_capacity,
             stats: RuntimeStats::default(),
             next_action_id: 1,
+            scheduler: MultiRateScheduler::default(),
         }
     }
 
@@ -102,6 +119,14 @@ impl Runtime {
 
     pub fn stats(&self) -> RuntimeStats {
         self.stats
+    }
+
+    pub fn queue_len(&self) -> usize {
+        self.subscriber.len()
+    }
+
+    pub fn queue_capacity(&self) -> usize {
+        self.publisher.capacity()
     }
 
     pub fn snapshot(&self) -> RuntimeSnapshot {
@@ -164,6 +189,43 @@ impl Runtime {
                 ),
             );
             self.audit.push(event);
+        }
+    }
+
+    pub fn tick(&mut self, now_ns: u64) -> TickReport {
+        let due_lanes = self.scheduler.poll(now_ns);
+        let lane = due_lanes.iter().flatten().next().copied();
+        let queue_len_before = self.queue_len();
+        let mut budget = match lane {
+            Some(LaneId::L0Reflex) => 256,
+            Some(LaneId::L1Neural) => 128,
+            Some(LaneId::L2Cognitive) => 64,
+            Some(_) => 16,
+            None => 0,
+        };
+        let degraded = budget > 0
+            && queue_len_before.saturating_mul(100)
+                >= self
+                    .queue_capacity()
+                    .saturating_mul(OVERLOAD_HIGH_WATERMARK_PERCENT);
+        if degraded {
+            budget = (budget / 4).max(1);
+            self.stats.overload_ticks += 1;
+        }
+        let handled = if budget == 0 {
+            0
+        } else {
+            self.pump_batch(budget)
+        };
+        self.stats.scheduler_ticks += 1;
+        TickReport {
+            due_lanes,
+            lane,
+            budget,
+            handled,
+            queue_len_before,
+            queue_len_after: self.queue_len(),
+            degraded,
         }
     }
 
@@ -319,5 +381,58 @@ mod tests {
             runtime.snapshot()
         };
         assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn tick_uses_l0_budget_and_reports_queue_depth() {
+        let mut runtime = Runtime::new(1_024, 64, 16);
+        let publisher = runtime.publisher();
+        for id in 0..300 {
+            publisher
+                .publish(Event::new(
+                    id,
+                    0,
+                    MODULE_WORLD,
+                    MODULE_NEURAL,
+                    KIND_WORLD_ACTION,
+                    Payload::default(),
+                ))
+                .unwrap();
+        }
+
+        let report = runtime.tick(0);
+        assert_eq!(report.lane, Some(LaneId::L0Reflex));
+        assert_eq!(report.budget, 256);
+        assert_eq!(report.handled, 256);
+        assert_eq!(report.queue_len_before, 300);
+        assert_eq!(report.queue_len_after, 44);
+        assert!(!report.degraded);
+        assert_eq!(runtime.stats().scheduler_ticks, 1);
+    }
+
+    #[test]
+    fn tick_degrades_budget_above_high_watermark() {
+        let mut runtime = Runtime::new(1_024, 64, 16);
+        let publisher = runtime.publisher();
+        for id in 0..800 {
+            publisher
+                .publish(Event::new(
+                    id,
+                    0,
+                    MODULE_WORLD,
+                    MODULE_NEURAL,
+                    KIND_WORLD_ACTION,
+                    Payload::default(),
+                ))
+                .unwrap();
+        }
+
+        let report = runtime.tick(0);
+        assert!(report.degraded);
+        assert_eq!(report.budget, 64);
+        assert_eq!(report.handled, 64);
+        assert_eq!(report.queue_len_before, 800);
+        assert_eq!(report.queue_len_after, 736);
+        assert_eq!(runtime.stats().overload_ticks, 1);
     }
 }

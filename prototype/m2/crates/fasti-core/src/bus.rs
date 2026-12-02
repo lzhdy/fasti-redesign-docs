@@ -1,4 +1,6 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvError, SyncSender, TryRecvError, TrySendError};
+use std::sync::Arc;
 
 use crate::event::Event;
 
@@ -6,14 +8,20 @@ use crate::event::Event;
 pub struct Publisher {
     sender: SyncSender<Event>,
     capacity: usize,
+    depth: Arc<AtomicUsize>,
 }
 
 impl Publisher {
     pub fn publish(&self, event: Event) -> Result<(), PublishError> {
-        self.sender.try_send(event).map_err(|error| match error {
-            TrySendError::Full(event) => PublishError::Full(event),
-            TrySendError::Disconnected(event) => PublishError::Disconnected(event),
-        })
+        self.depth.fetch_add(1, Ordering::AcqRel);
+        if let Err(error) = self.sender.try_send(event) {
+            self.depth.fetch_sub(1, Ordering::AcqRel);
+            return Err(match error {
+                TrySendError::Full(event) => PublishError::Full(event),
+                TrySendError::Disconnected(event) => PublishError::Disconnected(event),
+            });
+        }
+        Ok(())
     }
 
     pub fn capacity(&self) -> usize {
@@ -24,15 +32,28 @@ impl Publisher {
 #[derive(Debug)]
 pub struct Subscriber {
     receiver: Receiver<Event>,
+    depth: Arc<AtomicUsize>,
 }
 
 impl Subscriber {
     pub fn receive(&self) -> Result<Event, RecvError> {
-        self.receiver.recv()
+        let event = self.receiver.recv()?;
+        self.depth.fetch_sub(1, Ordering::AcqRel);
+        Ok(event)
     }
 
     pub fn try_receive(&self) -> Result<Event, TryRecvError> {
-        self.receiver.try_recv()
+        let event = self.receiver.try_recv()?;
+        self.depth.fetch_sub(1, Ordering::AcqRel);
+        Ok(event)
+    }
+
+    pub fn len(&self) -> usize {
+        self.depth.load(Ordering::Acquire)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -44,7 +65,15 @@ pub enum PublishError {
 
 pub fn bounded_channel(capacity: usize) -> (Publisher, Subscriber) {
     let (sender, receiver) = mpsc::sync_channel(capacity);
-    (Publisher { sender, capacity }, Subscriber { receiver })
+    let depth = Arc::new(AtomicUsize::new(0));
+    (
+        Publisher {
+            sender,
+            capacity,
+            depth: Arc::clone(&depth),
+        },
+        Subscriber { receiver, depth },
+    )
 }
 
 #[cfg(test)]
@@ -103,6 +132,24 @@ mod tests {
             publisher.publish(second),
             Err(PublishError::Full(_))
         ));
+    }
+
+    #[test]
+    fn depth_tracks_publish_and_receive() {
+        let (publisher, subscriber) = bounded_channel(2);
+        let event = Event::new(
+            1,
+            0,
+            MODULE_WORLD,
+            MODULE_NEURAL,
+            KIND_WORLD_EVENT,
+            Payload::default(),
+        );
+        assert_eq!(subscriber.len(), 0);
+        publisher.publish(event).unwrap();
+        assert_eq!(subscriber.len(), 1);
+        assert!(subscriber.try_receive().is_ok());
+        assert!(subscriber.is_empty());
     }
 
     #[test]

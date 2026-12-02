@@ -23,6 +23,9 @@ pub use event::{
 };
 pub use memory::{MemoryHistory, MemoryRecord};
 pub use motivation::MotivationState;
-pub use runtime::{Runtime, RuntimeSnapshot, RuntimeStats};
+pub use runtime::{
+    Runtime, RuntimeSnapshot, RuntimeStats, TickReport, DEFAULT_PUMP_BATCH,
+    OVERLOAD_HIGH_WATERMARK_PERCENT,
+};
 pub use scheduler::{LaneId, MultiRateScheduler};
 pub use somatic::{SomaticField, SomaticSnapshot, SomaticState};
