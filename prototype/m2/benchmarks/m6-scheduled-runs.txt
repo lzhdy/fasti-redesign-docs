@@ -1,0 +1,36 @@
+
+=== normal round 1 ===
+FasTI M6 scheduled benchmark
+scheduled_config: ticks=100000 events_per_tick=32 bus_capacity=1024 preload_percent=0 preload=0 handled=3200000 degraded_ticks=0 queue_peak=32 queue_len=0
+scheduled_tick: count=100000 p50=0.757us p95=0.790us p99=1.111us p99.9=11.969us max=50.504us throughput=702351/s
+scheduled_runtime: injected=0 enqueued=0 dropped=0 handled=3200000 actions_enqueued=0 actions_dropped=0 outputs_dropped=0 scheduler_ticks=100000 overload_ticks=0
+
+=== overload round 1 ===
+FasTI M6 scheduled benchmark
+scheduled_config: ticks=100000 events_per_tick=64 bus_capacity=1024 preload_percent=80 preload=819 handled=6400000 degraded_ticks=100000 queue_peak=883 queue_len=819
+scheduled_tick: count=100000 p50=1.836us p95=1.857us p99=1.872us p99.9=8.831us max=27.134us throughput=334840/s
+scheduled_runtime: injected=0 enqueued=0 dropped=0 handled=6400000 actions_enqueued=0 actions_dropped=0 outputs_dropped=0 scheduler_ticks=100000 overload_ticks=100000
+
+=== normal round 2 ===
+FasTI M6 scheduled benchmark
+scheduled_config: ticks=100000 events_per_tick=32 bus_capacity=1024 preload_percent=0 preload=0 handled=3200000 degraded_ticks=0 queue_peak=32 queue_len=0
+scheduled_tick: count=100000 p50=0.757us p95=0.778us p99=0.793us p99.9=4.676us max=18.426us throughput=737285/s
+scheduled_runtime: injected=0 enqueued=0 dropped=0 handled=3200000 actions_enqueued=0 actions_dropped=0 outputs_dropped=0 scheduler_ticks=100000 overload_ticks=0
+
+=== overload round 2 ===
+FasTI M6 scheduled benchmark
+scheduled_config: ticks=100000 events_per_tick=64 bus_capacity=1024 preload_percent=80 preload=819 handled=6400000 degraded_ticks=100000 queue_peak=883 queue_len=819
+scheduled_tick: count=100000 p50=1.486us p95=1.520us p99=2.018us p99.9=10.983us max=76.266us throughput=367050/s
+scheduled_runtime: injected=0 enqueued=0 dropped=0 handled=6400000 actions_enqueued=0 actions_dropped=0 outputs_dropped=0 scheduler_ticks=100000 overload_ticks=100000
+
+=== normal round 3 ===
+FasTI M6 scheduled benchmark
+scheduled_config: ticks=100000 events_per_tick=32 bus_capacity=1024 preload_percent=0 preload=0 handled=3200000 degraded_ticks=0 queue_peak=32 queue_len=0
+scheduled_tick: count=100000 p50=0.757us p95=0.778us p99=0.795us p99.9=5.251us max=21.238us throughput=736850/s
+scheduled_runtime: injected=0 enqueued=0 dropped=0 handled=3200000 actions_enqueued=0 actions_dropped=0 outputs_dropped=0 scheduler_ticks=100000 overload_ticks=0
+
+=== overload round 3 ===
+FasTI M6 scheduled benchmark
+scheduled_config: ticks=100000 events_per_tick=64 bus_capacity=1024 preload_percent=80 preload=819 handled=6400000 degraded_ticks=100000 queue_peak=883 queue_len=819
+scheduled_tick: count=100000 p50=1.879us p95=1.941us p99=5.530us p99.9=19.220us max=359.993us throughput=310776/s
+scheduled_runtime: injected=0 enqueued=0 dropped=0 handled=6400000 actions_enqueued=0 actions_dropped=0 outputs_dropped=0 scheduler_ticks=100000 overload_ticks=100000

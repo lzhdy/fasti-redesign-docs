@@ -30,6 +30,7 @@ struct BenchArgs {
     soak_seconds: u64,
     producers: usize,
     max_batch: usize,
+    preload_percent: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +41,7 @@ enum Mode {
     IpcEcho,
     Concurrent,
     ConcurrentSoak,
+    Scheduled,
 }
 
 impl Default for BenchArgs {
@@ -52,6 +54,7 @@ impl Default for BenchArgs {
             soak_seconds: 60,
             producers: 4,
             max_batch: 64,
+            preload_percent: 0,
         }
     }
 }
@@ -421,6 +424,67 @@ fn run_concurrent_soak(seconds: u64, producers: usize, bus_capacity: usize, max_
     print_runtime_stats("concurrent_soak_runtime", &runtime.stats());
 }
 
+fn bench_scheduled(
+    ticks: usize,
+    events_per_tick: usize,
+    bus_capacity: usize,
+    preload_percent: usize,
+) {
+    assert!(bus_capacity > 0, "bus_capacity must be > 0");
+    assert!(preload_percent <= 100, "preload_percent must be <= 100");
+
+    let mut runtime = Runtime::new(bus_capacity, 8_192, 4_096);
+    let publisher = runtime.publisher();
+    let preload = bus_capacity.saturating_mul(preload_percent) / 100;
+    let mut next_id = 0_u32;
+    for _ in 0..preload {
+        let event = Event::new(
+            next_id,
+            0,
+            MODULE_WORLD,
+            MODULE_NEURAL,
+            KIND_WORLD_ACTION,
+            Payload::default(),
+        );
+        publisher.publish(event).unwrap();
+        next_id = next_id.wrapping_add(1);
+    }
+
+    let mut samples = Vec::with_capacity(ticks);
+    let mut handled = 0_u64;
+    let mut degraded_ticks = 0_u64;
+    let mut queue_peak = preload;
+    let start = Instant::now();
+    for tick in 0..ticks {
+        for _ in 0..events_per_tick {
+            let event = Event::new(
+                next_id,
+                0,
+                MODULE_WORLD,
+                MODULE_NEURAL,
+                KIND_WORLD_ACTION,
+                Payload::default(),
+            );
+            let _ = publisher.publish(event);
+            next_id = next_id.wrapping_add(1);
+        }
+        let tick_start = Instant::now();
+        let report = runtime.tick((tick as u64 + 1).saturating_mul(1_000_000));
+        samples.push(tick_start.elapsed().as_nanos());
+        handled += report.handled as u64;
+        degraded_ticks += u64::from(report.degraded);
+        queue_peak = queue_peak.max(report.queue_len_before);
+        black_box(runtime.drain_outputs().count());
+    }
+    let elapsed = start.elapsed().as_nanos();
+    println!(
+        "scheduled_config: ticks={ticks} events_per_tick={events_per_tick} bus_capacity={bus_capacity} preload_percent={preload_percent} preload={preload} handled={handled} degraded_ticks={degraded_ticks} queue_peak={queue_peak} queue_len={}",
+        runtime.queue_len()
+    );
+    print_stats("scheduled_tick", &summarize(samples, elapsed));
+    print_runtime_stats("scheduled_runtime", &runtime.stats());
+}
+
 fn run_soak(seconds: u64, bus_capacity: usize) {
     let mut runtime = Runtime::new(bus_capacity, 8_192, 4_096);
     let start = Instant::now();
@@ -480,7 +544,7 @@ fn run_ipc_echo() {
 
 fn print_runtime_stats(name: &str, stats: &RuntimeStats) {
     println!(
-        "{name}: injected={} enqueued={} dropped={} handled={} actions_enqueued={} actions_dropped={} outputs_dropped={}",
+        "{name}: injected={} enqueued={} dropped={} handled={} actions_enqueued={} actions_dropped={} outputs_dropped={} scheduler_ticks={} overload_ticks={}",
         stats.world_events_injected,
         stats.world_events_enqueued,
         stats.world_events_dropped,
@@ -488,6 +552,8 @@ fn print_runtime_stats(name: &str, stats: &RuntimeStats) {
         stats.actions_enqueued,
         stats.actions_dropped,
         stats.outputs_dropped,
+        stats.scheduler_ticks,
+        stats.overload_ticks,
     );
 }
 
@@ -507,6 +573,7 @@ fn parse_args() -> BenchArgs {
                     "ipc-echo" => Mode::IpcEcho,
                     "concurrent" => Mode::Concurrent,
                     "concurrent-soak" => Mode::ConcurrentSoak,
+                    "scheduled" => Mode::Scheduled,
                     other => panic!("unknown mode: {other}"),
                 };
                 index += 2;
@@ -533,6 +600,10 @@ fn parse_args() -> BenchArgs {
             }
             "--max-batch" => {
                 parsed.max_batch = value.parse().expect("invalid --max-batch");
+                index += 2;
+            }
+            "--preload-percent" => {
+                parsed.preload_percent = value.parse().expect("invalid --preload-percent");
                 index += 2;
             }
             other => panic!("unknown argument: {other}"),
@@ -585,6 +656,16 @@ fn main() {
                 args.producers,
                 args.bus_capacity,
                 args.max_batch,
+            );
+        }
+        Mode::Scheduled => {
+            let ticks = args.iterations.unwrap_or(100_000);
+            println!("FasTI M6 scheduled benchmark");
+            bench_scheduled(
+                ticks,
+                args.burst_size,
+                args.bus_capacity,
+                args.preload_percent,
             );
         }
     }

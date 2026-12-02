@@ -59,7 +59,7 @@ prototype/m2/
 │   │   │   └── runtime.rs     最小闭环组合根
 │   │   └── tests/             跨模块契约测试（含过载/断连/有界输出）
 │   └── fasti-bench/
-│       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent 五种基准模式
+│       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled 七种基准模式
 ├── benchmarks/                实机基准报告与原始输出
 └── scripts/                   Windows/Linux 验证、soak 与 Python IPC 基准脚本
 ```
@@ -98,6 +98,12 @@ cargo run --release -p fasti-bench -- --mode burst --iterations 5000 --burst-siz
 cargo run --release -p fasti-bench -- --mode concurrent --producers 4 --iterations 100000 --bus-capacity 1024 --max-batch 64
 ```
 
+调度器与高水位降级基准：
+
+```powershell
+cargo run --release -p fasti-bench -- --mode scheduled --iterations 100000 --burst-size 64 --bus-capacity 1024 --preload-percent 80
+```
+
 带内存高水位采样的 soak（Windows）：
 
 ```powershell
@@ -134,7 +140,7 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 ## M3 过载与稳定性基准（2026-12-02）
 
-【实读】M3 增加 `RuntimeStats`、`try_inject_world_event`、有界输出队列和 `drain_outputs`，并用 4 项新集成测试覆盖队列满、输出溢出和断连场景。M3 当时为 19 项单元测试 + 2 项契约测试 + 4 项过载测试；M5 后当前为 19 + 2 + 5。
+【实读】M3 增加 `RuntimeStats`、`try_inject_world_event`、有界输出队列和 `drain_outputs`，并用 4 项新集成测试覆盖队列满、输出溢出和断连场景。M3 当时为 19 项单元测试 + 2 项契约测试 + 4 项过载测试；M6 后当前为 22 + 2 + 5。
 
 【实读】突发基准连续 3 轮、每轮 5,000 个 burst × 256 次注入：总线容量 64 时接收 320,000 次、丢弃 960,000 次，丢弃率 75%；pump p99 为 5.3–6.9 μs，p99.9 为 31.2–66.8 μs。60 秒 soak 完成 405,494,587 次闭环，0 丢弃，工作集峰值 7,479,296 字节。首次 1 小时 soak 因 stdout 管道阻塞被判定无效，`run-soak.ps1` 已改为异步排空输出；按用户决定以 1 分钟 soak 收口，复跑完成 466,528,854 次闭环，0 丢弃，工作集峰值 7,536,640 字节。原始结果见 `benchmarks/m3-burst-runs.txt`、`benchmarks/soak-60s-2026-12-02.txt` 与 `benchmarks/soak-1m-2026-12-03.txt`。
 
@@ -149,6 +155,12 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】云主机沙箱 Release 基准：1/4/8 个生产者、每生产者 100,000 次发布、总线容量 1,024、`max_batch=64`，连续 3 轮。4 生产者时 pump p99 为 8.6–21.1 μs，8 生产者时为 21.0–21.4 μs；所有已接收事件均被消费，输出溢出为 0。高并发下丢弃率随调度竞争变化，但发布路径始终保持非阻塞。原始结果见 `benchmarks/m5-concurrent-runs.txt`，报告见 `benchmarks/2026-12-03-m5-concurrency.md`。
 
 【实读】10 分钟多生产者 soak：4 生产者、总线容量 1,024、`max_batch=64`，接收 1,267,126,454 次、丢弃 37,817,556,162 次，`accepted == handled == drained`，输出溢出为 0，外层峰值 RSS 8,781,824 字节。详细结果见 `benchmarks/2026-12-03-m5-concurrent-soak.md`。
+
+## M6 调度器接线与过载降级（2026-12-03）
+
+【实读】`Runtime` 已内置 `MultiRateScheduler`，新增 `tick(now_ns) -> TickReport`。有界通道增加共享深度计数；每次 tick 按最高优先级 due lane 选择预算：L0=256、L1=128、L2=64、其余=16；队列达到 75% 水位时预算缩到 1/4（至少 1），并记录 `overload_ticks`。
+
+【实读】Release 基准连续 3 轮、每轮 100,000 次 tick：正常负载 tick p99 为 0.793–1.111 μs，无降级；80% 预填充高水位负载 tick p99 为 1.872–5.530 μs，全部触发降级，队列峰值稳定在 883，处理事件数等于注入事件数，输出溢出为 0。原始结果见 `benchmarks/m6-scheduled-runs.txt`，报告见 `benchmarks/2026-12-03-m6-scheduler.md`。
 
 ## 与 M1 的关系
 
