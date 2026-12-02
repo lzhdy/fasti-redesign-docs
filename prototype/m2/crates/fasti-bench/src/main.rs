@@ -1,6 +1,6 @@
 use std::hint::black_box;
 use std::io::{self, BufRead, Write};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::Instant;
@@ -39,6 +39,7 @@ enum Mode {
     Soak,
     IpcEcho,
     Concurrent,
+    ConcurrentSoak,
 }
 
 impl Default for BenchArgs {
@@ -307,6 +308,111 @@ fn bench_concurrent(
     print_runtime_stats("concurrent_runtime", &runtime.stats());
 }
 
+fn run_concurrent_soak(seconds: u64, producers: usize, bus_capacity: usize, max_batch: usize) {
+    assert!(producers > 0, "producers must be > 0");
+    assert!(max_batch > 0, "max_batch must be > 0");
+
+    let mut runtime = Runtime::new(bus_capacity, 8_192, 4_096);
+    let publisher = runtime.publisher();
+    let stop = Arc::new(AtomicBool::new(false));
+    let accepted_total = Arc::new(AtomicU64::new(0));
+    let dropped_total = Arc::new(AtomicU64::new(0));
+    let barrier = Arc::new(Barrier::new(producers + 1));
+    let start = Instant::now();
+    let mut handled = 0_u64;
+    let mut drained = 0_u64;
+    let mut next_report = 60_u64;
+
+    let producer_results = thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(producers);
+        for producer in 0..producers {
+            let publisher = publisher.clone();
+            let stop = Arc::clone(&stop);
+            let accepted_total = Arc::clone(&accepted_total);
+            let dropped_total = Arc::clone(&dropped_total);
+            let barrier = Arc::clone(&barrier);
+            handles.push(scope.spawn(move || {
+                let mut accepted = 0_u64;
+                let mut dropped = 0_u64;
+                let mut sequence = 0_u32;
+                barrier.wait();
+                while !stop.load(Ordering::Acquire) {
+                    let id = producer as u32 * 1_000_003 + sequence;
+                    let event = Event::new(
+                        id,
+                        0,
+                        MODULE_WORLD,
+                        MODULE_NEURAL,
+                        KIND_WORLD_ACTION,
+                        Payload::new(0.1_f64.to_bits(), id as u64, 0, 0),
+                    );
+                    match publisher.publish(event) {
+                        Ok(()) => accepted += 1,
+                        Err(_) => dropped += 1,
+                    }
+                    sequence = sequence.wrapping_add(1);
+                }
+                accepted_total.fetch_add(accepted, Ordering::Release);
+                dropped_total.fetch_add(dropped, Ordering::Release);
+                (accepted, dropped)
+            }));
+        }
+
+        barrier.wait();
+        while start.elapsed().as_secs() < seconds {
+            let count = runtime.pump_batch(max_batch);
+            handled += count as u64;
+            drained += runtime.drain_outputs().count() as u64;
+            if count == 0 {
+                thread::yield_now();
+            }
+            let elapsed = start.elapsed().as_secs();
+            if elapsed >= next_report {
+                println!(
+                    "concurrent_soak_progress: elapsed_s={elapsed} accepted={} dropped={} handled={handled} drained={drained}",
+                    accepted_total.load(Ordering::Acquire),
+                    dropped_total.load(Ordering::Acquire),
+                );
+                next_report += 60;
+            }
+        }
+
+        stop.store(true, Ordering::Release);
+        loop {
+            let count = runtime.pump_batch(max_batch);
+            handled += count as u64;
+            drained += runtime.drain_outputs().count() as u64;
+            if count == 0 {
+                break;
+            }
+        }
+
+        let mut accepted = 0_u64;
+        let mut dropped = 0_u64;
+        for handle in handles {
+            let (thread_accepted, thread_dropped) = handle.join().unwrap();
+            accepted += thread_accepted;
+            dropped += thread_dropped;
+        }
+        (accepted, dropped)
+    });
+
+    let (accepted, dropped) = producer_results;
+    let elapsed = start.elapsed().as_nanos();
+    let total = accepted + dropped;
+    let drop_ratio = if total == 0 {
+        0.0
+    } else {
+        dropped as f64 / total as f64
+    };
+    println!(
+        "concurrent_soak_done: elapsed_s={:.3} producers={producers} bus_capacity={bus_capacity} max_batch={max_batch} accepted={accepted} dropped={dropped} drop_ratio={drop_ratio:.6} handled={handled} drained={drained} accepted_per_sec={:.0}",
+        elapsed as f64 / 1_000_000_000.0,
+        accepted as f64 * 1_000_000_000.0 / elapsed as f64,
+    );
+    print_runtime_stats("concurrent_soak_runtime", &runtime.stats());
+}
+
 fn run_soak(seconds: u64, bus_capacity: usize) {
     let mut runtime = Runtime::new(bus_capacity, 8_192, 4_096);
     let start = Instant::now();
@@ -392,6 +498,7 @@ fn parse_args() -> BenchArgs {
                     "soak" => Mode::Soak,
                     "ipc-echo" => Mode::IpcEcho,
                     "concurrent" => Mode::Concurrent,
+                    "concurrent-soak" => Mode::ConcurrentSoak,
                     other => panic!("unknown mode: {other}"),
                 };
                 index += 2;
@@ -456,6 +563,18 @@ fn main() {
             bench_concurrent(
                 args.producers,
                 events_per_producer,
+                args.bus_capacity,
+                args.max_batch,
+            );
+        }
+        Mode::ConcurrentSoak => {
+            println!(
+                "FasTI M5 concurrent soak: seconds={} producers={} bus_capacity={} max_batch={}",
+                args.soak_seconds, args.producers, args.bus_capacity, args.max_batch
+            );
+            run_concurrent_soak(
+                args.soak_seconds,
+                args.producers,
                 args.bus_capacity,
                 args.max_batch,
             );
