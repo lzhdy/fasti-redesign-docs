@@ -1,0 +1,14 @@
+FasTI M5 concurrent soak: seconds=600 producers=4 bus_capacity=1024 max_batch=64
+concurrent_soak_progress: elapsed_s=60 accepted=124193139 dropped=3943470733 handled=124192691 drained=124192691
+concurrent_soak_progress: elapsed_s=120 accepted=251303024 dropped=7558785936 handled=251310639 drained=251310639
+concurrent_soak_progress: elapsed_s=180 accepted=377957126 dropped=11464860922 handled=377956102 drained=377956102
+concurrent_soak_progress: elapsed_s=240 accepted=505092358 dropped=15303706362 handled=505091334 drained=505091334
+concurrent_soak_progress: elapsed_s=300 accepted=630811707 dropped=18857296837 handled=630812111 drained=630812111
+concurrent_soak_progress: elapsed_s=360 accepted=753835503 dropped=22687109649 handled=753843307 drained=753843307
+concurrent_soak_progress: elapsed_s=420 accepted=879491468 dropped=26211174004 handled=879490444 drained=879490444
+concurrent_soak_progress: elapsed_s=480 accepted=1000045289 dropped=30195778839 handled=1000044945 drained=1000044945
+concurrent_soak_progress: elapsed_s=540 accepted=1121532101 dropped=34168383291 handled=1121546594 drained=1121546594
+concurrent_soak_progress: elapsed_s=600 accepted=1267118910 dropped=37817556162 handled=1267126381 drained=1267126381
+concurrent_soak_done: elapsed_s=600.000 producers=4 bus_capacity=1024 max_batch=64 accepted=1267126454 dropped=37817556162 drop_ratio=0.967580 handled=1267126454 drained=1267126454 accepted_per_sec=2111877
+concurrent_soak_runtime: injected=0 enqueued=0 dropped=0 handled=1267126454 actions_enqueued=0 actions_dropped=0 outputs_dropped=0
+soak_wrapper: {"return_code": 0, "wall_seconds": 600.003, "peak_rss_bytes": 8781824, "command": ["/home/user/fasti-redesign-docs/prototype/m2/target/release/fasti-bench", "--mode", "concurrent-soak", "--soak-seconds", "600", "--producers", "4", "--bus-capacity", "1024", "--max-batch", "64"]}

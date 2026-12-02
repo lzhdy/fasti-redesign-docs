@@ -148,6 +148,8 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 【实读】云主机沙箱 Release 基准：1/4/8 个生产者、每生产者 100,000 次发布、总线容量 1,024、`max_batch=64`，连续 3 轮。4 生产者时 pump p99 为 8.6–21.1 μs，8 生产者时为 21.0–21.4 μs；所有已接收事件均被消费，输出溢出为 0。高并发下丢弃率随调度竞争变化，但发布路径始终保持非阻塞。原始结果见 `benchmarks/m5-concurrent-runs.txt`，报告见 `benchmarks/2026-12-03-m5-concurrency.md`。
 
+【实读】10 分钟多生产者 soak：4 生产者、总线容量 1,024、`max_batch=64`，接收 1,267,126,454 次、丢弃 37,817,556,162 次，`accepted == handled == drained`，输出溢出为 0，外层峰值 RSS 8,781,824 字节。详细结果见 `benchmarks/2026-12-03-m5-concurrent-soak.md`。
+
 ## 与 M1 的关系
 
 M1 证明“边界和端口能跑通”；M2 证明“核心热路径在目标硬件上有预算余量”。M2 不接真实大模型、数据库或硬件，不宣称已经形成真实心智或人格。

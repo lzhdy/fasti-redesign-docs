@@ -334,6 +334,8 @@ fn run_concurrent_soak(seconds: u64, producers: usize, bus_capacity: usize, max_
             handles.push(scope.spawn(move || {
                 let mut accepted = 0_u64;
                 let mut dropped = 0_u64;
+                let mut accepted_reported = 0_u64;
+                let mut dropped_reported = 0_u64;
                 let mut sequence = 0_u32;
                 barrier.wait();
                 while !stop.load(Ordering::Acquire) {
@@ -351,9 +353,15 @@ fn run_concurrent_soak(seconds: u64, producers: usize, bus_capacity: usize, max_
                         Err(_) => dropped += 1,
                     }
                     sequence = sequence.wrapping_add(1);
+                    if sequence & 4_095 == 0 {
+                        accepted_total.fetch_add(accepted - accepted_reported, Ordering::Release);
+                        dropped_total.fetch_add(dropped - dropped_reported, Ordering::Release);
+                        accepted_reported = accepted;
+                        dropped_reported = dropped;
+                    }
                 }
-                accepted_total.fetch_add(accepted, Ordering::Release);
-                dropped_total.fetch_add(dropped, Ordering::Release);
+                accepted_total.fetch_add(accepted - accepted_reported, Ordering::Release);
+                dropped_total.fetch_add(dropped - dropped_reported, Ordering::Release);
                 (accepted, dropped)
             }));
         }
@@ -378,6 +386,14 @@ fn run_concurrent_soak(seconds: u64, producers: usize, bus_capacity: usize, max_
         }
 
         stop.store(true, Ordering::Release);
+        let mut accepted = 0_u64;
+        let mut dropped = 0_u64;
+        for handle in handles {
+            let (thread_accepted, thread_dropped) = handle.join().unwrap();
+            accepted += thread_accepted;
+            dropped += thread_dropped;
+        }
+
         loop {
             let count = runtime.pump_batch(max_batch);
             handled += count as u64;
@@ -385,14 +401,6 @@ fn run_concurrent_soak(seconds: u64, producers: usize, bus_capacity: usize, max_
             if count == 0 {
                 break;
             }
-        }
-
-        let mut accepted = 0_u64;
-        let mut dropped = 0_u64;
-        for handle in handles {
-            let (thread_accepted, thread_dropped) = handle.join().unwrap();
-            accepted += thread_accepted;
-            dropped += thread_dropped;
         }
         (accepted, dropped)
     });
