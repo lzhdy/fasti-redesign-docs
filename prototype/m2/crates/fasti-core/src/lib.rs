@@ -6,6 +6,7 @@ pub mod endocrine;
 pub mod event;
 pub mod memory;
 pub mod motivation;
+pub mod ports;
 pub mod runtime;
 pub mod scheduler;
 pub mod somatic;
@@ -23,6 +24,9 @@ pub use event::{
 };
 pub use memory::{MemoryHistory, MemoryRecord};
 pub use motivation::MotivationState;
+pub use ports::{
+    FaultMode, FaultingStore, FileMemoryStore, InMemoryStore, MemoryStorePort, PortError,
+};
 pub use runtime::{
     Runtime, RuntimeSnapshot, RuntimeStats, TickReport, DEFAULT_PUMP_BATCH,
     OVERLOAD_HIGH_WATERMARK_PERCENT,
