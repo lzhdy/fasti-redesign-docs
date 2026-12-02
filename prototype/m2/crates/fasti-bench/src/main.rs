@@ -1,4 +1,5 @@
 use std::hint::black_box;
+use std::io::{self, BufRead, Write};
 use std::time::Instant;
 
 use fasti_core::{
@@ -31,6 +32,7 @@ enum Mode {
     Micro,
     Burst,
     Soak,
+    IpcEcho,
 }
 
 impl Default for BenchArgs {
@@ -241,6 +243,21 @@ fn run_soak(seconds: u64, bus_capacity: usize) {
     );
 }
 
+fn run_ipc_echo() {
+    let mut runtime = Runtime::new(1_024, 8_192, 4_096);
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+    for line in stdin.lock().lines() {
+        let line = line.expect("failed to read IPC request");
+        let id = line.parse::<u64>().expect("IPC request must be a u64");
+        let _ = runtime.try_inject_world_event(0.1 + (id % 10) as f64 * 0.05, id);
+        black_box(runtime.pump());
+        black_box(runtime.drain_outputs().count());
+        writeln!(stdout, "{id}").expect("failed to write IPC response");
+        stdout.flush().expect("failed to flush IPC response");
+    }
+}
+
 fn print_runtime_stats(name: &str, stats: &RuntimeStats) {
     println!(
         "{name}: injected={} enqueued={} dropped={} handled={} actions_enqueued={} actions_dropped={} outputs_dropped={}",
@@ -267,6 +284,7 @@ fn parse_args() -> BenchArgs {
                     "micro" => Mode::Micro,
                     "burst" => Mode::Burst,
                     "soak" => Mode::Soak,
+                    "ipc-echo" => Mode::IpcEcho,
                     other => panic!("unknown mode: {other}"),
                 };
                 index += 2;
@@ -316,5 +334,6 @@ fn main() {
             );
             run_soak(args.soak_seconds, args.bus_capacity);
         }
+        Mode::IpcEcho => run_ipc_echo(),
     }
 }

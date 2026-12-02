@@ -24,6 +24,9 @@ $startInfo.CreateNoWindow = $true
 $process = [System.Diagnostics.Process]::new()
 $process.StartInfo = $startInfo
 if (-not $process.Start()) { throw "Failed to start soak benchmark." }
+# Drain pipes continuously; otherwise long soak progress output can fill the buffer and block the child.
+$stdoutTask = $process.StandardOutput.ReadToEndAsync()
+$stderrTask = $process.StandardError.ReadToEndAsync()
 
 $maxWorkingSet = [int64]0
 $maxPrivateMemory = [int64]0
@@ -43,8 +46,8 @@ while (-not $process.HasExited) {
 }
 
 $process.WaitForExit()
-$stdout = $process.StandardOutput.ReadToEnd()
-$stderr = $process.StandardError.ReadToEnd()
+$stdout = $stdoutTask.GetAwaiter().GetResult()
+$stderr = $stderrTask.GetAwaiter().GetResult()
 if ($process.ExitCode -ne 0) {
     throw "Soak benchmark failed with exit code $($process.ExitCode): $stderr"
 }

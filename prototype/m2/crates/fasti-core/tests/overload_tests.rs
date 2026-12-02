@@ -14,6 +14,16 @@ fn overload_reports_drops_without_blocking() {
 }
 
 #[test]
+fn inject_world_event_returns_the_event_even_when_the_queue_is_full() {
+    let mut runtime = Runtime::new(1, 64, 16);
+    runtime.inject_world_event(0.1, 1);
+    let dropped = runtime.inject_world_event(0.1, 2);
+
+    assert_eq!(dropped.id, 2);
+    assert_eq!(runtime.stats().world_events_dropped, 1);
+}
+
+#[test]
 fn output_queue_is_bounded_and_reports_overflow() {
     let mut runtime = Runtime::new(1, 64, 16);
     for id in 0..3 {

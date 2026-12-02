@@ -1,0 +1,9 @@
+--- run 1 ---
+FasTI Python -> Rust IPC benchmark
+count=10000 p50=15.000us p95=26.600us p99=47.200us p99.9=97.100us max=228.300us throughput=57375/s
+--- run 2 ---
+FasTI Python -> Rust IPC benchmark
+count=10000 p50=14.100us p95=24.500us p99=42.300us p99.9=94.300us max=228.800us throughput=61788/s
+--- run 3 ---
+FasTI Python -> Rust IPC benchmark
+count=10000 p50=14.200us p95=24.200us p99=42.700us p99.9=82.100us max=248.800us throughput=61225/s

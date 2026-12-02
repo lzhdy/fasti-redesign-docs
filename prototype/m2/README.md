@@ -59,9 +59,9 @@ prototype/m2/
 │   │   │   └── runtime.rs     最小闭环组合根
 │   │   └── tests/             跨模块契约测试（含过载/断连/有界输出）
 │   └── fasti-bench/
-│       └── src/main.rs        micro/burst/soak 三种基准模式
+│       └── src/main.rs        micro/burst/soak/ipc-echo 四种基准模式
 ├── benchmarks/                实机基准报告与原始输出
-└── scripts/                   Windows/Linux 验证与 soak 脚本
+└── scripts/                   Windows/Linux 验证、soak 与 Python IPC 基准脚本
 ```
 
 ## 运行验证
@@ -98,6 +98,14 @@ cargo run --release -p fasti-bench -- --mode burst --iterations 5000 --burst-siz
 .\scripts\run-soak.ps1 -Seconds 3600 -BusCapacity 1024
 ```
 
+Python → Rust IPC 往返基准：
+
+```powershell
+python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
+```
+
+该基准使用 stdin/stdout 逐行请求/响应：每个请求在 Rust 侧执行一次“世界事件注入 → pump → 输出消费”，测量 Python 编排、进程 IPC 和 Rust 最小闭环的总往返成本。它用于校准适配层边界，不把 Python 放进 L0/L1 热路径。
+
 ## 当前验收口径
 
 1. `cargo fmt --all -- --check` 通过。
@@ -120,9 +128,13 @@ cargo run --release -p fasti-bench -- --mode burst --iterations 5000 --burst-siz
 
 ## M3 过载与稳定性基准（2026-12-02）
 
-【实读】M3 增加 `RuntimeStats`、`try_inject_world_event`、有界输出队列和 `drain_outputs`，并用 3 项新集成测试覆盖队列满、输出溢出和断连场景。`cargo test --workspace` 当前为 19 项单元测试 + 2 项契约测试 + 3 项过载测试。
+【实读】M3 增加 `RuntimeStats`、`try_inject_world_event`、有界输出队列和 `drain_outputs`，并用 4 项新集成测试覆盖队列满、输出溢出和断连场景。`cargo test --workspace` 当前为 19 项单元测试 + 2 项契约测试 + 4 项过载测试。
 
-【实读】突发基准连续 3 轮、每轮 5,000 个 burst × 256 次注入：总线容量 64 时接收 320,000 次、丢弃 960,000 次，丢弃率 75%；pump p99 为 5.3–6.9 μs，p99.9 为 31.2–66.8 μs。60 秒 soak 完成 405,494,587 次闭环，0 丢弃，工作集峰值 7,479,296 字节。1 小时 soak 已启动，完成前不宣称长期稳定性通过。原始结果见 `benchmarks/m3-burst-runs.txt` 与 `benchmarks/soak-60s-2026-12-02.txt`。
+【实读】突发基准连续 3 轮、每轮 5,000 个 burst × 256 次注入：总线容量 64 时接收 320,000 次、丢弃 960,000 次，丢弃率 75%；pump p99 为 5.3–6.9 μs，p99.9 为 31.2–66.8 μs。60 秒 soak 完成 405,494,587 次闭环，0 丢弃，工作集峰值 7,479,296 字节。首次 1 小时 soak 因 stdout 管道阻塞被判定无效，`run-soak.ps1` 已改为异步排空输出；按用户决定以 1 分钟 soak 收口，复跑完成 466,528,854 次闭环，0 丢弃，工作集峰值 7,536,640 字节。原始结果见 `benchmarks/m3-burst-runs.txt`、`benchmarks/soak-60s-2026-12-02.txt` 与 `benchmarks/soak-1m-2026-12-03.txt`。
+
+## M4 Python → Rust IPC 基准（2026-12-03）
+
+【实读】Rust `ipc-echo` 模式与 Python 往返基准脚本已完成。连续 3 轮、每轮 10,000 次测量：p99 为 42.3–47.2 μs，p99.9 为 82.1–97.1 μs，吞吐约 5.7–6.2 万次/秒。该成本验证了 Python 只承担适配、编排和慢速策略，不进入 L0/L1 热路径。原始结果见 `benchmarks/m4-ipc-runs.txt`，报告见 `benchmarks/2026-12-02-m4-ipc.md`。
 
 ## 与 M1 的关系
 

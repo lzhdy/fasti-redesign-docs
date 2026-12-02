@@ -1,0 +1,20 @@
+FasTI M3 soak report
+started_at=2026-12-03T01:10:57.1827919+08:00
+finished_at=2026-12-03T01:11:57.4048218+08:00
+seconds=60
+bus_capacity=1024
+memory_samples=229
+max_working_set_bytes=7536640
+max_private_memory_bytes=2527232
+--- benchmark stdout ---
+FasTI M3 soak benchmark: seconds=60 bus_capacity=1024
+soak_progress: elapsed_s=10 cycles=77794250 memory_len=4096 output_len=0 audit_len=8192
+soak_progress: elapsed_s=20 cycles=155648513 memory_len=4096 output_len=0 audit_len=8192
+soak_progress: elapsed_s=30 cycles=233268405 memory_len=4096 output_len=0 audit_len=8192
+soak_progress: elapsed_s=40 cycles=311065042 memory_len=4096 output_len=0 audit_len=8192
+soak_progress: elapsed_s=50 cycles=388857195 memory_len=4096 output_len=0 audit_len=8192
+soak_progress: elapsed_s=60 cycles=466528854 memory_len=4096 output_len=0 audit_len=8192
+soak_done: elapsed_s=60.000 cycles=466528854 cycles_per_sec=7775477
+soak_runtime: injected=466528854 enqueued=466528854 dropped=0 handled=933057708 actions_enqueued=466528854 actions_dropped=0 outputs_dropped=0
+soak_state: memory_len=4096 output_len=0 audit_len=8192 time_ns=466529000000
+--- benchmark stderr ---
