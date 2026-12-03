@@ -10,6 +10,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub const MIN_RESTART_DELAY: Duration = Duration::from_millis(500);
+
 #[derive(Debug, Clone)]
 pub struct SupervisorConfig {
     pub worker: PathBuf,
@@ -35,7 +37,7 @@ impl Default for SupervisorConfig {
             health_interval: Duration::from_secs(1),
             health_timeout: Duration::from_secs(5),
             startup_grace: Duration::from_secs(10),
-            restart_initial: Duration::from_millis(100),
+            restart_initial: MIN_RESTART_DELAY,
             restart_max: Duration::from_secs(5),
             max_restarts: 5,
             restart_window: Duration::from_secs(60),
@@ -87,17 +89,16 @@ impl RestartState {
     fn next_delay(&mut self, now: Instant, config: &SupervisorConfig) -> Duration {
         self.prune(now, config.restart_window);
         let shift = self.backoff_step.min(16) as u32;
-        let exponential = config
-            .restart_initial
-            .saturating_mul(1u32 << shift)
-            .min(config.restart_max);
+        let initial = config.restart_initial.max(MIN_RESTART_DELAY);
+        let maximum = config.restart_max.max(initial);
+        let exponential = initial.saturating_mul(1u32 << shift).min(maximum);
         self.backoff_step = self.backoff_step.saturating_add(1);
         let jitter_nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .subsec_nanos();
         let jitter = exponential.mul_f64(f64::from(jitter_nanos % 250_000) / 1_000_000.0);
-        (exponential + jitter).min(config.restart_max)
+        (exponential + jitter).min(maximum)
     }
 }
 
@@ -747,8 +748,8 @@ mod tests {
 
     fn config() -> SupervisorConfig {
         SupervisorConfig {
-            restart_initial: Duration::from_millis(10),
-            restart_max: Duration::from_millis(40),
+            restart_initial: Duration::from_millis(500),
+            restart_max: Duration::from_millis(1_000),
             ..SupervisorConfig::default()
         }
     }
@@ -761,11 +762,22 @@ mod tests {
         let first = restart.next_delay(now, &config);
         let second = restart.next_delay(now, &config);
         let third = restart.next_delay(now, &config);
-        assert!(first >= config.restart_initial);
+        assert!(first >= MIN_RESTART_DELAY);
         assert!(first <= config.restart_initial * 2);
         assert!(second >= first);
         assert!(second <= config.restart_max);
         assert!(third <= config.restart_max);
+    }
+
+    #[test]
+    fn restart_delay_never_drops_below_safety_floor() {
+        let mut restart = RestartState::new();
+        let config = SupervisorConfig {
+            restart_initial: Duration::from_millis(1),
+            restart_max: Duration::from_millis(1),
+            ..SupervisorConfig::default()
+        };
+        assert!(restart.next_delay(Instant::now(), &config) >= MIN_RESTART_DELAY);
     }
 
     #[test]

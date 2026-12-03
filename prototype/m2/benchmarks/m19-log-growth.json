@@ -1,0 +1,13 @@
+{
+  "command": "log-growth",
+  "platform": "Linux-6.6.95.bck.4-rc5-amd64-x86_64-with-glibc2.35",
+  "batches": 3000,
+  "batch_size": 8,
+  "tasks": 24000,
+  "max_journal_bytes_sampled": 16027,
+  "final_journal_bytes": 7195,
+  "final_memory_bytes": 37,
+  "final_status_bytes": 348,
+  "supervisor_log_bytes": 95,
+  "last_task_id": 24000
+}

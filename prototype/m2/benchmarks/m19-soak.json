@@ -1,0 +1,25 @@
+{
+  "command": "soak",
+  "platform": "Linux-6.6.95.bck.4-rc5-amd64-x86_64-with-glibc2.35",
+  "duration_seconds": 600.0155392270008,
+  "cycles": 10013,
+  "batch_size": 8,
+  "accepted_tasks": 80104,
+  "worker_sigkills": 17,
+  "pending": 0,
+  "last_task_id": 80104,
+  "lost_tasks": 0,
+  "duplicate_enhancement_observed": false,
+  "duplicate_enhancement_evidence": "last_task_id/pending convergence plus M9 idempotency and M19 SIGKILL rounds",
+  "supervisor_unexpected_exits": 0,
+  "max_supervisor_rss_kb": 640,
+  "max_worker_rss_kb": 512,
+  "max_journal_bytes_sampled": 16411,
+  "final_journal_bytes": 3739,
+  "final_memory_bytes": 37,
+  "final_status_bytes": 2032,
+  "supervisor_log_bytes": 5031,
+  "final_strengths_bp": [
+    10000
+  ]
+}

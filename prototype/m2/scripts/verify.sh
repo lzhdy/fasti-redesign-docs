@@ -16,6 +16,7 @@ cargo run --release -p fasti-bench -- --mode maintenance-journal-compact --itera
 cargo build --release -p fasti-maintenance --bins
 python3 scripts/maintenance_client.py --self-test
 python3 scripts/bench-python-maintenance.py --self-test
+python3 scripts/maintenance_resilience.py self-test
 python3 scripts/bench-python-maintenance.py --iterations 200 --warmup 20 --batch-size 8
 python3 scripts/bench-python-ipc.py --self-test
 python3 scripts/bench-python-ipc.py --iterations 1000 --warmup 100

@@ -52,7 +52,7 @@ impl Options {
         let mut pid_file = PathBuf::new();
         let mut log_file = PathBuf::new();
         let mut health_timeout_ms = 5_000;
-        let mut restart_initial_ms = 100;
+        let mut restart_initial_ms = 500;
         let mut restart_max_ms = 5_000;
         let mut max_restarts = 5;
         let mut restart_window_ms = 60_000;

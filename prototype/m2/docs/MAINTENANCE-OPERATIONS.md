@@ -1,0 +1,148 @@
+# FasTI L5 维护子系统运维手册
+
+日期：2026-12-03
+适用范围：M16–M20 L5 维护子系统工程化闭环
+
+## 1. 组件与边界
+
+- `fasti-maintenance`：独立 Rust worker，提供 `accept / resume / compact / status / health / quit` 行协议。
+- `fasti-maintenance-supervisor`：监督 worker 生命周期，提供健康检查、重启退避、崩溃循环熔断、审计和状态文件。
+- `fasti-maintenance-status`：只读查询监督器状态 JSON。
+- `fasti-maintenancectl`：`start / stop / status` 运维入口。
+- Python `MaintenanceClient`：本机 stdin/stdout 客户端。
+
+文件端口只属于 L5/独立维护进程，不进入 L0/L1。系统维持单写者部署模型，不提供多写者锁、fencing、网络服务、认证、加密或多租户隔离。
+
+## 2. 部署方式二选一
+
+### 2.1 内置监督器（推荐）
+
+systemd 只监督 `fasti-maintenance-supervisor`，由内置监督器管理 worker。样例：`deploy/systemd/fasti-maintenance-internal.service`。
+
+```bash
+sudo cp deploy/systemd/fasti-maintenance-internal.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now fasti-maintenance-internal
+```
+
+该方案必须设置 `Restart=no`，避免 systemd 与内置监督器形成双重监督。
+
+### 2.2 systemd 外部监督
+
+systemd 直接监督 `fasti-maintenance --detached`，使用 `Restart=on-failure` 和启动限流。样例：`deploy/systemd/fasti-maintenance-external.service`。
+
+该方案不提供应用级健康检查、恢复耗时统计、有界输入队列或监督器状态文件，只适合需要基础进程拉起能力的场景。
+
+**同一 `<memory-file>` 不得同时使用两种方案。**
+
+## 3. 手工运维
+
+```bash
+fasti-maintenancectl start  --memory-file /var/lib/fasti/memory.txt
+fasti-maintenancectl status --memory-file /var/lib/fasti/memory.txt
+fasti-maintenancectl stop   --memory-file /var/lib/fasti/memory.txt
+```
+
+默认派生物：
+
+| 文件 | 用途 |
+| --- | --- |
+| `<memory-file>.supervisor.pid` | 监督器 PID |
+| `<memory-file>.supervisor.log` | `start` 模式下的监督器 stderr 日志 |
+| `<memory-file>.supervisor.json` | 当前状态、恢复统计和最近事件 |
+| `<memory-file>.tasks` | 维护任务接受/完成日志 |
+
+`start` 会创建独立会话并等待状态进入 `running`；重复启动会被拒绝。`stop` 发送 SIGTERM，最多等待 10 秒后升级为 SIGKILL。
+
+## 4. 关键参数
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--health-interval-ms` | 1000 | 健康探测间隔 |
+| `--health-timeout-ms` | 5000 | 健康响应超时 |
+| `--startup-grace-ms` | 10000 | 启动宽限 |
+| `--restart-initial-ms` | 500 | 初始退避；实际不低于 500 ms |
+| `--restart-max-ms` | 5000 | 最大退避 |
+| `--max-restarts` | 5 | 重启窗口内允许的重启次数 |
+| `--restart-window-ms` | 60000 | 崩溃循环计数窗口 |
+| `--stable-reset-ms` | 60000 | 稳定运行后重置退避 |
+
+`fasti-maintenancectl start` 暴露健康超时、退避上下限、崩溃循环阈值和重启窗口；完整参数可直接传给 `fasti-maintenance-supervisor`。
+
+## 5. 状态与事件
+
+状态 JSON 主要字段：
+
+- `state`：`running / backoff / stopped / failed`
+- `generation`：worker 代次
+- `worker_alive`：worker 是否存活
+- `restarts`、`health_failures`、`spawn_failures`
+- `last_recovery_ms`、`total_recovery_ms`、`max_recovery_ms`
+- `last_health_age_ms`
+- `audit_dropped`
+- `last_failure`
+- `recent_events`：最近 16 条结构化事件，包含退避历史
+
+stderr 事件格式：
+
+```text
+fasti-supervisor	ts_ms=<unix-ms>	event=<name>	generation=<n>	<key>=<value>...
+```
+
+常见事件：`worker_started`、`worker_exited`、`worker_unhealthy`、`worker_spawn_error`、`restart_scheduled`、`supervisor_failed`、`supervisor_stopped`。
+
+## 6. 故障排查
+
+### `state=unknown`
+
+状态文件不存在或尚未创建。检查监督器是否启动、日志路径是否可写、worker 路径是否存在。
+
+### `state=backoff`
+
+worker 启动失败或异常退出，监督器正在退避。查看 `last_failure`、`recent_events` 和监督器日志，修复 worker 路径、权限、记忆文件或磁盘问题。
+
+### `state=failed`
+
+崩溃循环超限。监督器已非零退出，不会紧密重启。先修复根因，再手工 `start`；不要用外部监督器立即反复拉起。
+
+### `worker_alive=false`
+
+重启期间可能短暂出现。若长时间为 false，检查是否处于 `backoff` 或 `failed`。
+
+### `err supervisor_backpressure`
+
+worker 重启期间客户端输入超过有界队列容量。降低提交速率，等待状态恢复为 `running`。
+
+### `fasti-supervisor-status-write-error`
+
+状态文件写入失败。检查磁盘空间、目录权限和文件系统错误；维护任务语义不受影响，但可观测性下降。
+
+### 重复启动被拒绝
+
+PID 文件对应进程仍存活。先执行 `status`，确认是同一实例后使用 `stop`；不要对同一记忆文件强行启动第二个监督器。
+
+## 7. 验证命令
+
+```bash
+cargo test --workspace
+python3 scripts/maintenance_resilience.py self-test
+python3 scripts/maintenance_resilience.py sigkill --rounds 3
+python3 scripts/maintenance_resilience.py fault-drills
+python3 scripts/maintenance_resilience.py recovery-bench --rounds 3 --samples 30
+python3 scripts/maintenance_resilience.py ipc-bench --rounds 3 --iterations 200
+python3 scripts/maintenance_resilience.py log-growth --batches 3000 --batch-size 8
+python3 scripts/maintenance_resilience.py soak --seconds 600 --interval 0.05 --batch-size 8 --kill-every 30
+```
+
+## 8. 验收清单
+
+- [ ] 3 轮真实 SIGKILL：已接受任务 100% 收敛、pending=0、不重复增强。
+- [ ] 正常 `quit` 不重启；异常退出自动重启。
+- [ ] 默认健康超时 5 秒。
+- [ ] 默认 60 秒最多 5 次重启，超限 `failed` 并非零退出。
+- [ ] 重启间隔安全下限 500 ms。
+- [ ] worker 被杀到新 worker 可响应 `status` 的 p99 ≤ 2 秒。
+- [ ] Python→worker `status` p99 ≤ 50 μs。
+- [ ] `accept + resume`（batch=8）p99 ≤ 5 ms。
+- [ ] 10 分钟 soak：0 丢失、0 重复增强、监督器 0 非预期退出。
+- [ ] 总纲、README、报告、原始输出和 Git 交付完整。

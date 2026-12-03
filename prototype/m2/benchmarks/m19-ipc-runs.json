@@ -1,0 +1,97 @@
+{
+  "command": "ipc-bench",
+  "platform": "Linux-6.6.95.bck.4-rc5-amd64-x86_64-with-glibc2.35",
+  "rounds": [
+    {
+      "round": 1,
+      "python": "3.12.11",
+      "platform": "Linux-6.6.95.bck.4-rc5-amd64-x86_64-with-glibc2.35",
+      "exe": "/home/user/fasti-redesign-docs/prototype/m2/target/release/fasti-maintenance",
+      "iterations": 200,
+      "warmup": 20,
+      "batch_size": 8,
+      "final_last_task_id": 1600,
+      "final_pending": 0,
+      "status": {
+        "count": 200,
+        "p50_ns": 18002,
+        "p95_ns": 23447,
+        "p99_ns": 33813,
+        "p999_ns": 35073,
+        "max_ns": 36471,
+        "ops_per_sec": 51934.42759172269
+      },
+      "accept_resume": {
+        "count": 200,
+        "p50_ns": 765264,
+        "p95_ns": 1152288,
+        "p99_ns": 1502616,
+        "p999_ns": 1883444,
+        "max_ns": 2208552,
+        "ops_per_sec": 1215.996866813833
+      }
+    },
+    {
+      "round": 2,
+      "python": "3.12.11",
+      "platform": "Linux-6.6.95.bck.4-rc5-amd64-x86_64-with-glibc2.35",
+      "exe": "/home/user/fasti-redesign-docs/prototype/m2/target/release/fasti-maintenance",
+      "iterations": 200,
+      "warmup": 20,
+      "batch_size": 8,
+      "final_last_task_id": 1600,
+      "final_pending": 0,
+      "status": {
+        "count": 200,
+        "p50_ns": 19885,
+        "p95_ns": 28121,
+        "p99_ns": 33864,
+        "p999_ns": 37390,
+        "max_ns": 607820,
+        "ops_per_sec": 42029.062255968754
+      },
+      "accept_resume": {
+        "count": 200,
+        "p50_ns": 807605,
+        "p95_ns": 1264598,
+        "p99_ns": 2719291,
+        "p999_ns": 4514282,
+        "max_ns": 5336096,
+        "ops_per_sec": 1104.5061032522126
+      }
+    },
+    {
+      "round": 3,
+      "python": "3.12.11",
+      "platform": "Linux-6.6.95.bck.4-rc5-amd64-x86_64-with-glibc2.35",
+      "exe": "/home/user/fasti-redesign-docs/prototype/m2/target/release/fasti-maintenance",
+      "iterations": 200,
+      "warmup": 20,
+      "batch_size": 8,
+      "final_last_task_id": 1600,
+      "final_pending": 0,
+      "status": {
+        "count": 200,
+        "p50_ns": 17569,
+        "p95_ns": 23833,
+        "p99_ns": 34137,
+        "p999_ns": 43547,
+        "max_ns": 46631,
+        "ops_per_sec": 53132.42193518907
+      },
+      "accept_resume": {
+        "count": 200,
+        "p50_ns": 792965,
+        "p95_ns": 988179,
+        "p99_ns": 1600998,
+        "p999_ns": 1620816,
+        "max_ns": 1797759,
+        "ops_per_sec": 1208.3690504567728
+      }
+    }
+  ],
+  "thresholds": {
+    "status_p99_ns": 50000,
+    "accept_resume_p99_ns": 5000000
+  }
+}

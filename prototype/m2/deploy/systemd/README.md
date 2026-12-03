@@ -14,7 +14,7 @@ sudo systemctl status fasti-maintenance-internal
 /opt/fasti/bin/fasti-maintenancectl status --memory-file /var/lib/fasti/memory.txt
 ```
 
-systemd 只负责守住监督器进程本身，因此设置 `Restart=no`，避免 systemd 与内置监督器同时重启 worker。`--detached` 仅表示忽略 stdin EOF，不会 fork；systemd 仍直接监督该进程。
+systemd 只负责守住监督器进程本身，因此设置 `Restart=no`，避免 systemd 与内置监督器同时重启 worker。`--detached` 仅表示忽略 stdin EOF，不会 fork；systemd 仍直接监督该进程。监督器内部把重启延迟安全下限固定为 500 ms，避免紧密重启。
 
 ## 方案 B：systemd 外部监督
 

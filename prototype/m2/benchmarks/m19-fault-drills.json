@@ -1,0 +1,23 @@
+{
+  "command": "fault-drills",
+  "platform": "Linux-6.6.95.bck.4-rc5-amd64-x86_64-with-glibc2.35",
+  "startup_failure_recovery": {
+    "state": "running",
+    "spawn_failures": 1
+  },
+  "health_timeout_recovery": {
+    "state": "running",
+    "health_failures": 1,
+    "generation": 2
+  },
+  "crash_loop_restart_storm": {
+    "return_code": 2,
+    "elapsed_ms": 1015.6843539989495,
+    "worker_started": 3,
+    "supervisor_failed": 1,
+    "restart_intervals_ms": [
+      502,
+      501
+    ]
+  }
+}

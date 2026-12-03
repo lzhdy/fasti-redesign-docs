@@ -1,6 +1,6 @@
 # FasTI 类人心智架构总纲
 
-- 版本：v0.19
+- 版本：v0.22
 - 日期：2026-12-03
 - 状态：M0 模块边界与隔离契约已冻结；实现细节继续展开
 - 正本规则：本文件是机制设计总纲；`docs/architecture/` 下各卷是分卷细化，和本文件冲突时以本文件为准。
@@ -281,6 +281,8 @@ M2 冻结“Rust 核心运行时 + Python 适配/工具层”的方向。Rust �
 
 2026-12-03 M18 运维接口与部署样例：新增 `fasti-maintenancectl start / stop / status`，支持 PID 文件、日志文件、健康超时、退避上下限、崩溃循环阈值和重启窗口配置；`start` 创建独立会话并等待状态文件进入 `running`，`stop` 发送 SIGTERM 并在超时后升级为 SIGKILL。监督器新增 PID 文件生命周期与 SIGTERM/SIGINT 优雅停止，`--detached` 仅忽略 stdin EOF、不 fork；worker 新增 `--detached` 以支持 systemd 直接托管。新增两份互斥的 systemd 样例：内置监督器方案设置 `Restart=no` 避免双重监督，外部监督方案使用 systemd `Restart=on-failure` 与启动限流，但明确不提供应用级健康检查和恢复统计。真实子进程测试覆盖 detached 启动、状态查询、重复启动拒绝和停止后状态收敛。工程边界维持文件端口不进入 L0/L1、单写者和本机可信 IPC，不引入网络、认证、多租户、多写者或断电级持久化承诺。详细结果见 `prototype/m2/benchmarks/2026-12-03-m18-operations.md` 与 `prototype/m2/deploy/systemd/README.md`。
 
+2026-12-03 M19 长稳、故障注入与性能基准：新增 `prototype/m2/scripts/maintenance_resilience.py`，固化真实 SIGKILL、启动失败、健康超时、崩溃循环/重启风暴、恢复延迟、IPC、日志增长和 10 分钟 soak。监督器新增 500 ms 重启安全下限，默认初始退避同步调整为 500 ms。连续 3 轮真实 SIGKILL 均满足 accepted=2、pending=0、last_task_id=2、strength=7000；故障演练验证启动失败与健康超时可恢复，崩溃循环超限后 failed 且退出码为 2。恢复延迟 3 轮共 90 次总体 p99 为 649.226 ms；IPC 3 轮 status p99 为 33.813–34.137 μs，accept + resume（batch=8）p99 为 1.503–2.719 ms。24,000 任务日志增长基准采样最大 journal 为 16,027 字节。10 分钟 soak 完成 10,013 个维护周期、接受 80,104 个任务，期间 17 次真实 worker SIGKILL，结束 pending=0、lost_tasks=0、监督器非预期退出为 0；supervisor/worker 采样峰值 RSS 分别为 640/512 KB。全量 verify 通过。工程边界维持文件端口不进入 L0/L1、单写者和本机可信 IPC，不引入网络、认证、多租户、多写者或断电级持久化承诺。详细结果见 `prototype/m2/benchmarks/2026-12-03-m19-resilience.md`。
+
 ## 6. 明确不做
 
 - 不做 860 亿神经元级全脑生物物理复刻；
@@ -323,6 +325,7 @@ M2 冻结“Rust 核心运行时 + Python 适配/工具层”的方向。Rust �
 
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
+| 2026-12-03 | v0.22 | 完成 M19 长稳、故障注入与性能基准：500 ms 重启安全下限、真实 SIGKILL/故障演练、3 轮恢复与 IPC、24,000 任务日志增长、10 分钟 soak 与全量 verify |
 | 2026-12-03 | v0.21 | 完成 M18 运维接口与部署样例：`fasti-maintenancectl`、PID/日志/状态生命周期、SIGTERM 停止、detached 模式与 systemd 双方案样例 |
 | 2026-12-03 | v0.20 | 完成 M17 可观测性与运行审计：结构化事件、有界审计环、恢复统计、监督器状态文件与只读状态查询 |
 | 2026-12-03 | v0.19 | 完成 M16 维护进程监督器：健康探测、异常重启、指数退避、崩溃循环熔断与 5 项真实子进程测试 |

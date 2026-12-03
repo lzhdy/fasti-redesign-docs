@@ -42,9 +42,9 @@ impl SupervisorProcess {
                 "--startup-grace-ms",
                 "600",
                 "--restart-initial-ms",
-                "20",
+                "500",
                 "--restart-max-ms",
-                "40",
+                "500",
                 "--max-restarts",
                 "3",
                 "--restart-window-ms",
@@ -332,9 +332,9 @@ fn supervisor_restarts_a_worker_that_stops_answering_health_checks() {
             "--startup-grace-ms",
             "100",
             "--restart-initial-ms",
-            "20",
+            "500",
             "--restart-max-ms",
-            "20",
+            "500",
             "--max-restarts",
             "1",
         ],
@@ -358,9 +358,9 @@ fn supervisor_escalates_repeated_startup_crashes_without_tight_loop() {
         &fake_worker,
         &[
             "--restart-initial-ms",
-            "80",
+            "500",
             "--restart-max-ms",
-            "80",
+            "500",
             "--max-restarts",
             "2",
             "--restart-window-ms",
@@ -373,7 +373,7 @@ fn supervisor_escalates_repeated_startup_crashes_without_tight_loop() {
     let elapsed = started.elapsed();
     assert!(!status.success());
     assert!(
-        elapsed >= Duration::from_millis(150),
+        elapsed >= Duration::from_millis(900),
         "restart backoff was too fast: {elapsed:?}"
     );
     assert_eq!(supervisor.log_count("event=worker_started"), 3);

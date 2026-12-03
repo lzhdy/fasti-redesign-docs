@@ -1,0 +1,54 @@
+{
+  "command": "sigkill",
+  "platform": "Linux-6.6.95.bck.4-rc5-amd64-x86_64-with-glibc2.35",
+  "rounds": [
+    {
+      "round": 1,
+      "recovery_ms": 572.100979001334,
+      "resume": {
+        "applied": "0",
+        "duplicates": "0",
+        "journal_error": "0"
+      },
+      "status": {
+        "last_task_id": "2",
+        "pending": "0",
+        "journal_bytes": "37"
+      },
+      "last_task_id": 2,
+      "strength_bp": 7000
+    },
+    {
+      "round": 2,
+      "recovery_ms": 551.3959590007289,
+      "resume": {
+        "applied": "0",
+        "duplicates": "0",
+        "journal_error": "0"
+      },
+      "status": {
+        "last_task_id": "2",
+        "pending": "0",
+        "journal_bytes": "37"
+      },
+      "last_task_id": 2,
+      "strength_bp": 7000
+    },
+    {
+      "round": 3,
+      "recovery_ms": 630.8894060002785,
+      "resume": {
+        "applied": "0",
+        "duplicates": "0",
+        "journal_error": "0"
+      },
+      "status": {
+        "last_task_id": "2",
+        "pending": "0",
+        "journal_bytes": "37"
+      },
+      "last_task_id": 2,
+      "strength_bp": 7000
+    }
+  ]
+}

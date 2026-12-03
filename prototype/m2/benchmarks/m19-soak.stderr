@@ -1,0 +1,9 @@
+{"elapsed_seconds": 60.012595838999914, "cycles": 1137, "accepted_tasks": 9096, "worker_sigkills": 1, "generation": 2}
+{"elapsed_seconds": 120.05340425400027, "cycles": 2213, "accepted_tasks": 17704, "worker_sigkills": 3, "generation": 4}
+{"elapsed_seconds": 180.0921143630003, "cycles": 3172, "accepted_tasks": 25376, "worker_sigkills": 5, "generation": 6}
+{"elapsed_seconds": 240.11689402500087, "cycles": 4134, "accepted_tasks": 33072, "worker_sigkills": 7, "generation": 8}
+{"elapsed_seconds": 303.9292959940012, "cycles": 5154, "accepted_tasks": 41232, "worker_sigkills": 9, "generation": 10}
+{"elapsed_seconds": 363.9699755290003, "cycles": 6201, "accepted_tasks": 49608, "worker_sigkills": 10, "generation": 11}
+{"elapsed_seconds": 423.9875837340005, "cycles": 7149, "accepted_tasks": 57192, "worker_sigkills": 12, "generation": 13}
+{"elapsed_seconds": 483.99453798300055, "cycles": 8106, "accepted_tasks": 64848, "worker_sigkills": 14, "generation": 15}
+{"elapsed_seconds": 544.0202472350011, "cycles": 9145, "accepted_tasks": 73160, "worker_sigkills": 15, "generation": 16}

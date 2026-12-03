@@ -73,7 +73,8 @@ prototype/m2/
 │                                  start/stop/status 运维入口
 ├── benchmarks/                实机基准报告与原始输出
 ├── deploy/systemd/            内置监督器与 systemd 外部监督部署样例
-└── scripts/                   Windows/Linux 验证、soak、Python IPC 与维护进程基准脚本
+├── docs/                      L5 维护子系统运维手册
+└── scripts/                   Windows/Linux 验证、soak、Python IPC、维护进程基准与 M19 故障演练脚本
 ```
 
 ## 运行验证
@@ -168,6 +169,10 @@ cargo run --release -p fasti-maintenance --bin fasti-maintenance-status -- --mem
 cargo run --release -p fasti-maintenance --bin fasti-maintenancectl -- start --memory-file .\target\release\memory.txt
 cargo run --release -p fasti-maintenance --bin fasti-maintenancectl -- status --memory-file .\target\release\memory.txt
 cargo run --release -p fasti-maintenance --bin fasti-maintenancectl -- stop --memory-file .\target\release\memory.txt
+python .\scripts\maintenance_resilience.py self-test
+python .\scripts\maintenance_resilience.py sigkill --rounds 3
+python .\scripts\maintenance_resilience.py fault-drills
+python .\scripts\maintenance_resilience.py soak --seconds 600 --interval 0.05 --batch-size 8 --kill-every 30
 ```
 
 带内存高水位采样的 soak（Windows）：
@@ -357,6 +362,18 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】真实子进程测试覆盖 detached 启动、状态查询、重复启动拒绝和停止后状态收敛；维护进程测试共 18 项通过。部署说明见 `deploy/systemd/README.md`，报告见 `benchmarks/2026-12-03-m18-operations.md`。
 
 【工程约束】同一 `<memory-file>` 只能选择一个监督者；文件端口仍不进入 L0/L1，不引入网络、认证、多租户、多写者或断电级持久化承诺。
+
+## M19 长稳、故障注入与性能基准（2026-12-03）
+
+【实读】新增 `scripts/maintenance_resilience.py`，统一执行真实 SIGKILL、启动失败、健康超时、崩溃循环、恢复延迟、IPC、日志增长和 10 分钟 soak。监督器新增 500 ms 重启安全下限，默认初始退避同步调整为 500 ms，避免配置过低时紧密重启。
+
+【实读】连续 3 轮真实 SIGKILL 均满足 accepted=2、pending=0、last_task_id=2、strength=7000；单轮恢复耗时 551.396–630.889 ms。故障演练覆盖启动失败后恢复、健康超时后 generation=2 恢复、崩溃循环超限后 failed/退出码 2，重启间隔 501–502 ms。
+
+【实读】连续 3 轮恢复延迟各 30 次，总体 p99 为 649.226 ms、最大 657.326 ms；连续 3 轮 IPC 的 status p99 为 33.813–34.137 μs，accept + resume（batch=8）p99 为 1.502616–2.719291 ms。24,000 个任务日志增长基准中，采样最大 journal 为 16,027 字节，最终 journal 为 7,195 字节，记忆文件为 37 字节。
+
+【实读】10 分钟 soak 完成 10,013 个维护周期、接受 80,104 个任务，期间执行 17 次真实 worker SIGKILL；结束时 pending=0、last_task_id=80,104、lost_tasks=0，监督器非预期退出为 0。全量 verify 通过：56 项核心单元 + 15 项契约 + 6 项真实崩溃 + 5 项过载 + 10 项维护进程单元 + 1 项运维进程 + 5 项 supervisor 真实进程 + 3 项 worker 真实进程测试。详细报告见 `benchmarks/2026-12-03-m19-resilience.md`，原始数据见 `benchmarks/m19-*.json`。
+
+【工程约束】恢复、IPC、日志与资源占用均属于 L5 运维面；文件端口仍不进入 L0/L1，维持单写者，不引入网络、认证、多租户、多写者或断电级持久化承诺。
 
 ## 与 M1 的关系
 
