@@ -11,6 +11,12 @@ pub const DEFAULT_EXPLORATION_SEED: u64 = 0xFA57_1200_0000_0001;
 pub const DEFAULT_EXPLORATION_RATE_BP: u16 = 500;
 pub const DEFAULT_HIGH_AMBIGUITY_BP: u16 = 8_000;
 pub const DEFAULT_HIGH_CONSEQUENCE_BP: u16 = 5_000;
+pub const SOMATIC_FATIGUE_GOAL_BLOCK_BP: u16 = 7_000;
+pub const SOMATIC_SLEEP_GOAL_BLOCK_BP: u16 = 8_000;
+pub const SOMATIC_INTEGRITY_MAINTAIN_TRIGGER_BP: u16 = 8_000;
+pub const SOMATIC_INTEGRITY_RISK_BLOCK_BP: u16 = 8_000;
+pub const SOMATIC_HIGH_RISK_THRESHOLD: f32 = 0.2;
+pub const SOMATIC_INTEGRITY_MAINTAIN_BONUS_BP: u16 = 3_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LedgerKind {
@@ -243,6 +249,9 @@ pub struct PlanState {
     pub uncertainty_bp: u16,
     pub energy_bp: u16,
     pub maintenance_bp: u16,
+    pub fatigue_bp: u16,
+    pub sleep_pressure_bp: u16,
+    pub integrity_bp: u16,
     pub evidence: u64,
 }
 
@@ -254,6 +263,9 @@ impl PlanState {
             uncertainty_bp: 0,
             energy_bp,
             maintenance_bp: 0,
+            fatigue_bp: 0,
+            sleep_pressure_bp: 0,
+            integrity_bp: 10_000,
             evidence: 0,
         }
     }
@@ -277,6 +289,9 @@ impl StateEffect {
             uncertainty_bp: apply_delta(state.uncertainty_bp, self.uncertainty_delta),
             energy_bp: apply_delta(state.energy_bp, self.energy_delta),
             maintenance_bp: apply_delta(state.maintenance_bp, self.maintenance_delta),
+            fatigue_bp: state.fatigue_bp,
+            sleep_pressure_bp: state.sleep_pressure_bp,
+            integrity_bp: state.integrity_bp,
             evidence: state.evidence.saturating_add(self.evidence_delta),
         }
     }
@@ -492,6 +507,7 @@ pub enum DeniedReason {
     Duplicate = 2,
     CommitmentReviewHold = 3,
     AmbiguityConfirmationRequired = 4,
+    SomaticProtection = 5,
 }
 
 impl DeniedReason {
@@ -622,6 +638,16 @@ impl DecisionEngine {
     pub fn generate(&self, context: DecisionContext, first_id: u32) -> Vec<ActionOption> {
         let mut options = Vec::with_capacity(9);
         let mut next_id = first_id;
+        let somatic_goal_blocked = context.state.fatigue_bp >= SOMATIC_FATIGUE_GOAL_BLOCK_BP
+            || context.state.sleep_pressure_bp >= SOMATIC_SLEEP_GOAL_BLOCK_BP;
+        let integrity_low = context.state.integrity_bp <= SOMATIC_INTEGRITY_RISK_BLOCK_BP;
+        let maintenance_needed = context.state.maintenance_bp >= 2_000 || integrity_low;
+        let integrity_maintenance_bonus = if integrity_low {
+            (10_000u16.saturating_sub(context.state.integrity_bp))
+                .min(SOMATIC_INTEGRITY_MAINTAIN_BONUS_BP)
+        } else {
+            0
+        };
         let mut push = |kind: ActionKind,
                         goal_id: Option<u64>,
                         risk: f32,
@@ -696,7 +722,7 @@ impl DecisionEngine {
 
         if let Some(goal) = context.active_goal {
             let remaining = 10_000u16.saturating_sub(goal.progress_bp).min(2_000);
-            if remaining > 0 && context.state.energy_bp >= 500 {
+            if remaining > 0 && context.state.energy_bp >= 500 && !somatic_goal_blocked {
                 push(
                     ActionKind::AdvanceGoal,
                     Some(goal.id),
@@ -763,7 +789,10 @@ impl DecisionEngine {
                 },
             );
         }
-        if context.state.maintenance_bp >= 2_000 && context.state.energy_bp >= 800 {
+        if maintenance_needed
+            && context.state.energy_bp >= 800
+            && context.state.sleep_pressure_bp < SOMATIC_SLEEP_GOAL_BLOCK_BP
+        {
             push(
                 ActionKind::Maintain,
                 None,
@@ -772,7 +801,16 @@ impl DecisionEngine {
                 context.state.uncertainty_bp,
                 3_000,
                 None,
-                ValueLedgers::new(0, 0, 100, 3_000, 0, 200, 200, 800),
+                ValueLedgers::new(
+                    0,
+                    0,
+                    100,
+                    3_000_u16.saturating_add(integrity_maintenance_bonus),
+                    0,
+                    200,
+                    200,
+                    800,
+                ),
                 StateEffect {
                     maintenance_delta: -3_000,
                     energy_delta: -800,
@@ -896,6 +934,21 @@ impl DecisionEngine {
                     id: option.id,
                     kind: option.kind,
                     reason: DeniedReason::InvalidLedger,
+                });
+                continue;
+            }
+            let somatic_goal_blocked = context.state.fatigue_bp >= SOMATIC_FATIGUE_GOAL_BLOCK_BP
+                || context.state.sleep_pressure_bp >= SOMATIC_SLEEP_GOAL_BLOCK_BP;
+            let integrity_low = context.state.integrity_bp <= SOMATIC_INTEGRITY_RISK_BLOCK_BP;
+            let integrity_risk_blocked =
+                integrity_low && option.risk >= SOMATIC_HIGH_RISK_THRESHOLD;
+            if (option.kind == ActionKind::AdvanceGoal && somatic_goal_blocked)
+                || integrity_risk_blocked
+            {
+                denied.push(DeniedCandidate {
+                    id: option.id,
+                    kind: option.kind,
+                    reason: DeniedReason::SomaticProtection,
                 });
                 continue;
             }
@@ -1551,6 +1604,48 @@ mod tests {
         ] {
             assert!(options.iter().any(|option| option.kind == kind));
         }
+    }
+
+    #[test]
+    fn fatigue_and_sleep_pressure_protect_against_goal_push() {
+        let engine = DecisionEngine::default();
+        let goal = option(
+            1,
+            ActionKind::AdvanceGoal,
+            ValueLedgers::new(10_000, 0, 0, 0, 0, 0, 0, 0),
+        );
+        let mut state = PlanState::with_energy(10_000);
+        state.fatigue_bp = SOMATIC_FATIGUE_GOAL_BLOCK_BP;
+        let outcome = engine.decide_options(vec![goal], context(state));
+        assert_eq!(outcome.disposition, DecisionDisposition::Drop);
+        assert_eq!(outcome.denied[0].reason, DeniedReason::SomaticProtection);
+
+        let mut sleeping_state = PlanState::with_energy(10_000);
+        sleeping_state.sleep_pressure_bp = SOMATIC_SLEEP_GOAL_BLOCK_BP;
+        let sleeping = engine.decide_options(vec![goal], context(sleeping_state));
+        assert_eq!(sleeping.denied[0].reason, DeniedReason::SomaticProtection);
+    }
+
+    #[test]
+    fn low_integrity_denies_risky_candidate_and_promotes_maintenance() {
+        let engine = DecisionEngine::default();
+        let mut risky = option(
+            1,
+            ActionKind::MitigateThreat,
+            ValueLedgers::new(0, 0, 0, 0, 0, 0, 0, 0),
+        );
+        risky.risk = SOMATIC_HIGH_RISK_THRESHOLD;
+        let mut state = PlanState::with_energy(10_000);
+        state.integrity_bp = SOMATIC_INTEGRITY_RISK_BLOCK_BP;
+        let outcome = engine.decide_options(vec![risky], context(state));
+        assert_eq!(outcome.denied[0].reason, DeniedReason::SomaticProtection);
+
+        let options = engine.generate(context(state), 1);
+        let maintenance = options
+            .iter()
+            .find(|option| option.kind == ActionKind::Maintain)
+            .expect("maintenance candidate");
+        assert!(maintenance.ledgers.maintenance_bp >= 3_000);
     }
 
     #[test]

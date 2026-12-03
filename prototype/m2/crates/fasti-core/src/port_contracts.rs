@@ -80,7 +80,8 @@ pub fn all_port_contracts() -> &'static [PortContract] {
             outputs: &["内感受快照", "状态变更请求"],
             time_scale: TimeScale::L3,
             side_effects: &[PortSideEffect::ReadOnly, PortSideEffect::RequestChange],
-            failure_semantics: "范围校验失败返回 InvalidInput；非权威写者不能直改躯体状态。",
+            failure_semantics:
+                "M30 能量、完整性、疲劳和睡眠压力均有确定性来源与下游消费者；范围/非有限输入返回 InvalidInput，Thermal 无真实传感器或可验证代理时返回 Unavailable，非权威写者不能直改躯体状态。",
             audit_event: "somatic.changed",
             status: PortStatus::Partial,
         },
@@ -244,7 +245,10 @@ impl SomaticPort for SomaticState {
     }
 
     fn request_change(&mut self, field: SomaticField, value: f32) -> Result<(), PortError> {
-        SomaticState::request_change(self, field, value).map_err(|_| PortError::InvalidInput)
+        SomaticState::request_change(self, field, value).map_err(|error| match error {
+            crate::somatic::SomaticError::UnsupportedField => PortError::Unavailable,
+            _ => PortError::InvalidInput,
+        })
     }
 }
 

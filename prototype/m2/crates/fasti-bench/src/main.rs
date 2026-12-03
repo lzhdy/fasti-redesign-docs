@@ -237,6 +237,9 @@ fn bench_decision(iterations: usize) {
                 uncertainty_bp: ((index % 11) as u16) * 1_000,
                 energy_bp: 10_000 - ((index % 21) as u16) * 250,
                 maintenance_bp: ((index % 13) as u16) * 500,
+                fatigue_bp: 0,
+                sleep_pressure_bp: 0,
+                integrity_bp: 10_000,
                 evidence: index as u64,
             },
             active_goal: Some(fasti_core::GoalContext {

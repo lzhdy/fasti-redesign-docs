@@ -368,6 +368,9 @@ fn default_hint_keeps_m23_decision_baseline() {
             uncertainty_bp: 0,
             energy_bp: 10_000,
             maintenance_bp: 0,
+            fatigue_bp: 0,
+            sleep_pressure_bp: 0,
+            integrity_bp: 10_000,
             evidence: 0,
         },
         active_goal: Some(GoalContext {
@@ -478,6 +481,9 @@ fn learned_hint_raises_advance_goal_goal_ledger() {
             uncertainty_bp: 0,
             energy_bp: 10_000,
             maintenance_bp: 0,
+            fatigue_bp: 0,
+            sleep_pressure_bp: 0,
+            integrity_bp: 10_000,
             evidence: 0,
         },
         active_goal: Some(GoalContext {

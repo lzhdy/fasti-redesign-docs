@@ -11,6 +11,9 @@ pub const DEFAULT_TTL_NS: u64 = 5_000_000_000;
 pub const DEFAULT_DECAY_BP_PER_SECOND: u16 = 1_000;
 pub const DEFAULT_MAX_NO_PROGRESS_CYCLES: u32 = 3;
 pub const DEFAULT_SLEEP_NS: u64 = 100_000_000;
+pub const INTEROCEPTIVE_SLEEP_TRIGGER_BP: u16 = 8_000;
+pub const FATIGUE_SALIENCE_DIVISOR: u16 = 4;
+pub const MAX_FATIGUE_SALIENCE_PENALTY_BP: u16 = 2_500;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Appraisal {
@@ -262,6 +265,13 @@ impl Default for AttentionConfig {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InteroceptiveLoad {
+    pub fatigue_bp: u16,
+    pub sleep_pressure_bp: u16,
+    pub integrity_bp: u16,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AttentionStats {
     pub submitted: u64,
     pub admitted: u64,
@@ -292,6 +302,7 @@ pub struct AttentionManager {
     last_preempt_at_ns: Option<u64>,
     sleep_until_ns: u64,
     no_progress_cycles: u32,
+    interoception: InteroceptiveLoad,
     stats: AttentionStats,
 }
 
@@ -310,6 +321,7 @@ impl AttentionManager {
             last_preempt_at_ns: None,
             sleep_until_ns: 0,
             no_progress_cycles: 0,
+            interoception: InteroceptiveLoad::default(),
             stats: AttentionStats::default(),
         }
     }
@@ -320,6 +332,27 @@ impl AttentionManager {
 
     pub fn stats(&self) -> AttentionStats {
         self.stats
+    }
+
+    pub fn interoception(&self) -> InteroceptiveLoad {
+        self.interoception
+    }
+
+    pub fn apply_interoceptive_load(&mut self, now_ns: u64, load: InteroceptiveLoad) -> bool {
+        self.interoception = load;
+        if load.sleep_pressure_bp >= INTEROCEPTIVE_SLEEP_TRIGGER_BP && !self.is_sleeping(now_ns) {
+            self.sleep_until_ns = now_ns.saturating_add(self.config.sleep_ns);
+            self.stats.sleeps += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn regulated_salience(&self, raw_salience_bp: u16) -> u16 {
+        let fatigue_penalty = (self.interoception.fatigue_bp / FATIGUE_SALIENCE_DIVISOR)
+            .min(MAX_FATIGUE_SALIENCE_PENALTY_BP);
+        raw_salience_bp.saturating_sub(fatigue_penalty)
     }
 
     pub fn focus_len(&self) -> usize {
@@ -386,13 +419,13 @@ impl AttentionManager {
             );
         }
 
-        let salience = candidate.appraisal.salience_bp();
+        let salience = self.regulated_salience(candidate.appraisal.salience_bp());
         if self.config.focus_capacity == 0 {
             return self.enqueue(candidate, AttentionDecisionKind::Degrade);
         }
         if self.focus.len() < self.config.focus_capacity {
             if salience >= self.config.admit_threshold_bp {
-                return self.admit(candidate, salience, now_ns, AttentionReason::Admitted, None);
+                return self.admit(candidate, now_ns, AttentionReason::Admitted, None);
             }
             return self.enqueue(candidate, AttentionDecisionKind::Degrade);
         }
@@ -415,7 +448,6 @@ impl AttentionManager {
             self.stats.preempted += 1;
             let mut decision = self.admit(
                 candidate,
-                salience,
                 now_ns,
                 AttentionReason::Threat,
                 Some(displaced.id),
@@ -473,12 +505,10 @@ impl AttentionManager {
         if let Some(candidate) = self.queue.front().copied() {
             if now_ns.saturating_sub(candidate.created_at_ns) >= self.config.starvation_ns {
                 self.queue.pop_front();
-                let salience = candidate.appraisal.salience_bp();
                 if self.focus.len() < self.config.focus_capacity {
                     self.stats.starvation_promotions += 1;
                     decisions.push(self.admit(
                         candidate,
-                        salience,
                         now_ns,
                         AttentionReason::Starvation,
                         None,
@@ -492,7 +522,6 @@ impl AttentionManager {
                     self.stats.starvation_promotions += 1;
                     let mut decision = self.admit(
                         candidate,
-                        salience,
                         now_ns,
                         AttentionReason::Starvation,
                         Some(displaced.id),
@@ -532,14 +561,13 @@ impl AttentionManager {
     fn admit(
         &mut self,
         candidate: AttentionCandidate,
-        salience_bp: u16,
         now_ns: u64,
         reason: AttentionReason,
         displaced_id: Option<u64>,
     ) -> AttentionDecision {
         self.focus.push(FocusEntry {
             candidate,
-            salience_bp,
+            salience_bp: candidate.appraisal.salience_bp(),
             admitted_at_ns: now_ns,
             last_touch_ns: now_ns,
         });
@@ -604,9 +632,11 @@ impl AttentionManager {
         let elapsed_seconds = elapsed_ns / 1_000_000_000;
         let decay = (self.config.decay_bp_per_second as u32)
             .saturating_mul(elapsed_seconds.min(u32::MAX as u64) as u32);
-        entry
-            .salience_bp
-            .saturating_sub(decay.min(u16::MAX as u32) as u16)
+        self.regulated_salience(
+            entry
+                .salience_bp
+                .saturating_sub(decay.min(u16::MAX as u32) as u16),
+        )
     }
 
     fn decision(
@@ -781,6 +811,52 @@ mod tests {
         let decisions = manager.maintain(DEFAULT_TTL_NS + 1);
         assert_eq!(decisions.len(), 1);
         assert_eq!(decisions[0].reason, AttentionReason::Expired);
+    }
+
+    #[test]
+    fn fatigue_reduces_effective_attention_salience() {
+        let mut fresh = AttentionManager::default();
+        assert_eq!(
+            fresh.submit(goal_salience(1, 0), 0).kind,
+            AttentionDecisionKind::Admit
+        );
+
+        let mut fatigued = AttentionManager::default();
+        fatigued.apply_interoceptive_load(
+            0,
+            InteroceptiveLoad {
+                fatigue_bp: 10_000,
+                sleep_pressure_bp: 0,
+                integrity_bp: 10_000,
+            },
+        );
+        let decision = fatigued.submit(goal_salience(2, 0), 0);
+        assert_eq!(decision.kind, AttentionDecisionKind::Degrade);
+        assert_eq!(decision.reason, AttentionReason::LowSalience);
+        assert_eq!(decision.salience_bp, 3_000);
+    }
+
+    #[test]
+    fn sleep_pressure_opens_a_bounded_attention_sleep_window() {
+        let mut manager = AttentionManager::default();
+        let forced = manager.apply_interoceptive_load(
+            0,
+            InteroceptiveLoad {
+                fatigue_bp: 0,
+                sleep_pressure_bp: INTEROCEPTIVE_SLEEP_TRIGGER_BP,
+                integrity_bp: 10_000,
+            },
+        );
+        assert!(forced);
+        assert_eq!(manager.stats().sleeps, 1);
+        assert_eq!(
+            manager.submit(goal_salience(1, 0), 0).kind,
+            AttentionDecisionKind::Shelve
+        );
+        assert_eq!(
+            manager.submit(goal_salience(2, 0), 0).reason,
+            AttentionReason::Sleeping
+        );
     }
 
     #[test]

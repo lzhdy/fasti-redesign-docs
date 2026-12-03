@@ -1,7 +1,7 @@
 use crate::action::{ActionCandidate, ActionGate};
 use crate::attention::{
     Appraisal, AttentionCandidate, AttentionConfig, AttentionDecision, AttentionDecisionKind,
-    AttentionDisposition, AttentionManager, AttentionSource, ProgressWitness,
+    AttentionDisposition, AttentionManager, AttentionSource, InteroceptiveLoad, ProgressWitness,
 };
 use crate::audit::AuditRing;
 use crate::bus::{bounded_channel, PublishError, Publisher, Subscriber};
@@ -51,7 +51,10 @@ use crate::sandbox::{
     DeterministicSandbox, SandboxError, SandboxEventKind, SandboxOutcome, SandboxZoneKind,
 };
 use crate::scheduler::{LaneId, MultiRateScheduler};
-use crate::somatic::{SomaticField, SomaticSnapshot, SomaticState};
+use crate::somatic::{
+    SomaticError, SomaticField, SomaticSnapshot, SomaticState, SOMATIC_DAMAGE_STEP,
+    SOMATIC_MAINTENANCE_PRESSURE_STEP, SOMATIC_REPAIR_STEP, SOMATIC_SLEEP_PRESSURE_STEP,
+};
 use crate::world_boundary::{WorldBoundary, WorldInputRequest};
 
 #[derive(Debug)]
@@ -525,7 +528,9 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         &mut self,
         candidate: AttentionCandidate,
     ) -> AttentionDecision {
-        let decision = self.attention.submit(candidate, self.clock.now_ns());
+        let now_ns = self.clock.now_ns();
+        self.sync_interoception(now_ns);
+        let decision = self.attention.submit(candidate, now_ns);
         self.stats.attention_submitted += 1;
         self.record_attention_decision(decision, 0);
         decision
@@ -536,6 +541,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
     }
 
     fn maintain_attention_at(&mut self, now_ns: u64) -> Vec<AttentionDecision> {
+        self.sync_interoception(now_ns);
         let decisions = self.attention.maintain(now_ns);
         for decision in &decisions {
             self.record_attention_decision(*decision, 0);
@@ -554,8 +560,37 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
     ) -> AttentionDisposition {
         if !witness.is_empty() {
             self.progress_witness_generation = self.progress_witness_generation.wrapping_add(1);
+        } else {
+            let result = self.somatic.add_sleep_pressure(SOMATIC_SLEEP_PRESSURE_STEP);
+            self.apply_somatic_change(
+                SomaticField::SleepPressure,
+                SOMATIC_SLEEP_PRESSURE_STEP,
+                result,
+            );
         }
-        let disposition = self.attention.record_witness(witness, now_ns);
+        let forced_sleep = {
+            let load = self.interoceptive_load();
+            self.attention.apply_interoceptive_load(now_ns, load)
+        };
+        if forced_sleep {
+            self.stats.attention_sleeps += 1;
+            let sleep = self.clock.make_event(
+                MODULE_ATTENTION,
+                MODULE_AUDIT,
+                KIND_ATTENTION_SLEEP,
+                Payload::new(
+                    self.somatic.snapshot().sleep_pressure.to_bits() as u64,
+                    self.somatic.snapshot().fatigue.to_bits() as u64,
+                    1,
+                    0,
+                ),
+            );
+            self.audit.push(sleep);
+        }
+        let mut disposition = self.attention.record_witness(witness, now_ns);
+        if forced_sleep {
+            disposition = AttentionDisposition::Sleep;
+        }
         let event = self.clock.make_event(
             MODULE_ATTENTION,
             MODULE_AUDIT,
@@ -568,7 +603,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             ),
         );
         self.audit.push(event);
-        if disposition == AttentionDisposition::Sleep {
+        if disposition == AttentionDisposition::Sleep && !forced_sleep {
             self.stats.attention_sleeps += 1;
             let sleep = self.clock.make_event(
                 MODULE_ATTENTION,
@@ -577,6 +612,9 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
                 Payload::new(0, 0, 0, 0),
             );
             self.audit.push(sleep);
+        }
+        if disposition == AttentionDisposition::Sleep {
+            self.regulate_sleep_if_needed();
         }
         disposition
     }
@@ -1119,6 +1157,16 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
     pub fn advance_ns(&mut self, delta_ns: u64) {
         self.clock.advance_ns(delta_ns);
         let ticks = (delta_ns / 100_000_000).max(1);
+        if self.goals.drives().get(DriveKind::Maintenance) >= 8_000 {
+            let result = self
+                .somatic
+                .add_sleep_pressure(SOMATIC_MAINTENANCE_PRESSURE_STEP);
+            self.apply_somatic_change(
+                SomaticField::SleepPressure,
+                SOMATIC_MAINTENANCE_PRESSURE_STEP,
+                result,
+            );
+        }
         self.endocrine.advance_ticks(ticks);
         self.neural.advance(ticks);
     }
@@ -1154,6 +1202,74 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
                     (SomaticField::Energy as u64) << 32 | amount.to_bits() as u64,
                     0,
                     0,
+                    0,
+                ),
+            );
+            self.audit.push(event);
+        }
+    }
+
+    fn interoceptive_load(&self) -> InteroceptiveLoad {
+        let regulation = self.somatic.regulation_snapshot();
+        InteroceptiveLoad {
+            fatigue_bp: regulation.fatigue_bp,
+            sleep_pressure_bp: regulation.sleep_pressure_bp,
+            integrity_bp: regulation.integrity_bp,
+        }
+    }
+
+    fn sync_interoception(&mut self, now_ns: u64) {
+        let load = self.interoceptive_load();
+        if self.attention.apply_interoceptive_load(now_ns, load) {
+            self.stats.attention_sleeps += 1;
+            let sleep = self.clock.make_event(
+                MODULE_ATTENTION,
+                MODULE_AUDIT,
+                KIND_ATTENTION_SLEEP,
+                Payload::new(load.sleep_pressure_bp as u64, load.fatigue_bp as u64, 1, 0),
+            );
+            self.audit.push(sleep);
+        }
+    }
+
+    fn push_somatic_change(&mut self, field: SomaticField, amount: f32, extra: u64) {
+        let event = self.clock.make_event(
+            MODULE_SOMATIC,
+            MODULE_BRAIN,
+            KIND_SOMATIC_CHANGED,
+            Payload::new(
+                ((field as u64) << 32) | amount.to_bits() as u64,
+                extra,
+                0,
+                0,
+            ),
+        );
+        self.audit.push(event);
+    }
+
+    fn apply_somatic_change(
+        &mut self,
+        field: SomaticField,
+        amount: f32,
+        result: Result<impl Copy, SomaticError>,
+    ) {
+        if result.is_ok() {
+            self.push_somatic_change(field, amount, 0);
+        }
+    }
+
+    fn regulate_sleep_if_needed(&mut self) {
+        let result = self.somatic.regulate_sleep();
+        if let Ok((recovered_fatigue, cleared_pressure)) = result {
+            let event = self.clock.make_event(
+                MODULE_SOMATIC,
+                MODULE_BRAIN,
+                KIND_SOMATIC_CHANGED,
+                Payload::new(
+                    ((SomaticField::SleepPressure as u64) << 32)
+                        | cleared_pressure.to_bits() as u64,
+                    recovered_fatigue.to_bits() as u64,
+                    1,
                     0,
                 ),
             );
@@ -1521,6 +1637,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         // 能量（驱动区 Energy 是压力水位，语义相反，不进决策可用度门槛）。
         let somatic_energy =
             ((self.somatic.snapshot().energy.clamp(0.0, 100.0) / 100.0) * 10_000.0).round() as u16;
+        let somatic_regulation = self.somatic.regulation_snapshot();
         let threat_bp = drives.get(DriveKind::Threat).max(world_threat_bp);
         let uncertainty_bp = drives.get(DriveKind::Uncertainty);
         let maintenance_bp = drives.get(DriveKind::Maintenance);
@@ -1541,6 +1658,9 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             uncertainty_bp,
             energy_bp,
             maintenance_bp,
+            fatigue_bp: somatic_regulation.fatigue_bp,
+            sleep_pressure_bp: somatic_regulation.sleep_pressure_bp,
+            integrity_bp: somatic_regulation.integrity_bp,
             evidence: self.memory.len() as u64,
         };
         let learning = self.learning.hint(
@@ -2140,6 +2260,8 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             Ok(outcome) => outcome,
             Err(error) => {
                 self.stats.sandbox_action_failures += 1;
+                let damage = self.somatic.record_damage(SOMATIC_DAMAGE_STEP);
+                self.apply_somatic_change(SomaticField::Integrity, SOMATIC_DAMAGE_STEP, damage);
                 self.record_sandbox_fault(action_id as u64, kind.code() as u64);
                 self.record_outcome_failure(event.id, action_id, kind, error);
                 return true;
@@ -2387,6 +2509,19 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         let energy_percent = outcome.energy_cost_bp as f32 / 100.0;
         if energy_percent > 0.0 {
             self.consume_energy(energy_percent);
+        }
+        if outcome.success {
+            let load = self.somatic.record_action_load(outcome.energy_cost_bp);
+            if let Ok(amount) = load {
+                self.push_somatic_change(SomaticField::Fatigue, amount, 0);
+            }
+            if outcome.action_kind == ActionKind::Maintain {
+                let repair = self.somatic.repair_integrity(SOMATIC_REPAIR_STEP);
+                self.apply_somatic_change(SomaticField::Integrity, SOMATIC_REPAIR_STEP, repair);
+            }
+        } else {
+            let damage = self.somatic.record_damage(SOMATIC_DAMAGE_STEP);
+            self.apply_somatic_change(SomaticField::Integrity, SOMATIC_DAMAGE_STEP, damage);
         }
 
         let record = self

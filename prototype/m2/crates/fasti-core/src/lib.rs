@@ -26,7 +26,7 @@ pub use action::{ActionCandidate, ActionGate};
 pub use attention::{
     Appraisal, AttentionCandidate, AttentionConfig, AttentionDecision, AttentionDecisionKind,
     AttentionDisposition, AttentionManager, AttentionReason, AttentionSource, AttentionStats,
-    ProgressWitness, DEFAULT_FOCUS_CAPACITY, DEFAULT_QUEUE_CAPACITY,
+    InteroceptiveLoad, ProgressWitness, DEFAULT_FOCUS_CAPACITY, DEFAULT_QUEUE_CAPACITY,
 };
 pub use audit::AuditRing;
 pub use bus::{bounded_channel, PublishError, Publisher, Subscriber};
@@ -107,7 +107,14 @@ pub use sandbox::{
     SandboxZoneKind, SANDBOX_ZONE_COUNT,
 };
 pub use scheduler::{LaneId, MultiRateScheduler};
-pub use somatic::{SomaticField, SomaticSnapshot, SomaticState};
+pub use somatic::{
+    SomaticField, SomaticRegulationSnapshot, SomaticSnapshot, SomaticState, SOMATIC_DAMAGE_STEP,
+    SOMATIC_FATIGUE_ACTION_BASE, SOMATIC_FATIGUE_ACTION_CAP, SOMATIC_FATIGUE_ENERGY_NUMERATOR,
+    SOMATIC_FATIGUE_GOAL_BLOCK, SOMATIC_FATIGUE_RECOVERY, SOMATIC_HIGH_RISK_THRESHOLD,
+    SOMATIC_INTEGRITY_MAINTAIN_TRIGGER, SOMATIC_INTEGRITY_RISK_BLOCK,
+    SOMATIC_MAINTENANCE_PRESSURE_STEP, SOMATIC_REPAIR_STEP, SOMATIC_SLEEP_PRESSURE_STEP,
+    SOMATIC_SLEEP_TRIGGER,
+};
 pub use world_boundary::{
     decode_world_envelope, encode_world_payload, WorldAction, WorldActionReceipt, WorldBoundary,
     WorldEnvelopeMeta, WorldInput, WorldInputRequest, WorldObserverRole, WorldOutcome, WorldPort,
