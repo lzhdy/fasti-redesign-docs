@@ -17,7 +17,7 @@
 
 > 计数纪律：行状态以本表入库证据为准；不允许把“有字段/有枚举”直接升为 ✅，也不允许把代理实现说成完整语义承载。
 
-## 2. 基线计数（M27 收口后）
+## 2. 基线计数（M28 收口后）
 
 | 状态 | 数量 | 角色 |
 | --- | ---: | --- |
@@ -26,7 +26,7 @@
 | ❌ 空白 | 1 | NeuralPlane（M29 待落地；当前仅保留 🔌 NeuralPort 占位） |
 | 🔌 行级占位 | 2 | NeuralPort、SelfSocialPort；不代表神经平面或自我/他者语义已落地 |
 
-M27 本地 Linux verify：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 为 253 项测试（136 fasti-core unit + 92 fasti-core integration + 6 autonomy + 19 maintenance），0 失败。WorldBoundary 实体证据：`prototype/m2/crates/fasti-core/src/world_boundary.rs:121-330`；Runtime 接线证据：`prototype/m2/crates/fasti-core/src/runtime.rs:212-303`、`:1006-1029`、`:1153-1185`、`:1857-1885`；边界集成测试：`prototype/m2/crates/fasti-core/tests/world_boundary_tests.rs:7-173`，二次门控拒绝不输出证据：`prototype/m2/crates/fasti-core/tests/m24_runtime_tests.rs:574-585`。M26 CI workflow 已发布到远端 `.github/workflows/ci.yml:1-43`；首次远端运行在 Rust 1.75 暴露 `const fn` 浮点比较和 `f64::from_bits` 限制，修复提交 `283fbe5` 将 `ActionGate::authorize` 与 `Payload::f64_at` 改为普通方法，代码位置为 `prototype/m2/crates/fasti-core/src/action.rs:23-26`、`prototype/m2/crates/fasti-core/src/event.rs:62-64`。后续远端运行暴露监督器 clean-exit 管道竞态：worker 已退出但最后一行响应可能尚未转发，修复提交 `12502e1` 保存输出线程句柄并在监督器退出前排空 worker stdout，证据为 `prototype/m2/crates/fasti-maintenance/src/supervisor.rs:300`、`:380-383`、`:466-470`、`:707-725`。本地 Rust 1.75 与当前稳定工具链均复验 253 项通过，代码收口 GitHub Actions run `47101495190` 已通过。M25 soak 基线仍为 18,000 tick、5 次重启、1,077 次行动/学习更新、40 目标全完成、0 丢失/重复/故障，见 `prototype/m2/benchmarks/2026-12-03-m25-autonomy.md:11-13`、`:128-141`。
+M28 本地 Linux verify：Rust 1.75 与当前稳定工具链均通过 `cargo fmt --all -- --check` 和 `cargo test --workspace`，共 267 项测试（145 fasti-core unit + 97 fasti-core integration + 6 autonomy + 19 maintenance），0 失败、0 跳过。M28 动机实体证据：`prototype/m2/crates/fasti-core/src/motivation.rs:17-310`，来源/零依据校验证据：`prototype/m2/crates/fasti-core/src/goal.rs:31-53`、`:254-256`、`:616`，MotivationPort 契约证据：`prototype/m2/crates/fasti-core/src/port_contracts.rs:122-134`、`:287-316`，Runtime 组合根和同事务修订证据：`prototype/m2/crates/fasti-core/src/runtime.rs:585-617`、`:2063-2181`，autonomy 规则下沉证据：`prototype/m2/crates/fasti-autonomy/src/lib.rs:470-508`。M28 集成测试见 `prototype/m2/crates/fasti-core/tests/m28_motivation_tests.rs:85-200`，autonomy 来源断言见 `prototype/m2/crates/fasti-autonomy/tests/autonomy_tests.rs:50-72`。M27 WorldBoundary 实体证据仍见 `prototype/m2/crates/fasti-core/src/world_boundary.rs:121-330` 和 `prototype/m2/crates/fasti-core/tests/world_boundary_tests.rs:7-173`；M25 soak 基线仍为 18,000 tick、5 次重启、1,077 次行动/学习更新、40 目标全完成、0 丢失/重复/故障，见 `prototype/m2/benchmarks/2026-12-03-m25-autonomy.md:11-13`、`:128-141`。
 
 ## 3. 顶层角色注册表
 
@@ -42,7 +42,7 @@ M27 本地 Linux verify：`cargo fmt --all -- --check` 通过；`cargo test --wo
   3. Other/Observer 仅是外部角色信封，不包含他者心智、关系历史或社会模型；
   4. 当前保持单写者、单进程内存模型，不支持多写者、多租户或网络服务。
 - 测试口径：5 个 WorldBoundary 单元测试覆盖 FIFO、拒绝、容量和动作信封：`world_boundary.rs:331-472`；6 个集成测试覆盖 Runtime 信封、非法输入不进审计、旧 `try_*` API 边界错误不 panic、动作输出、畸形动作和静态依赖禁区：`tests/world_boundary_tests.rs:7-173`；二次门控拒绝不进输出队列由 `tests/m24_runtime_tests.rs:574-585` 锁定。
-- 下一里程碑：真实外部适配器不在当前阶段；M28 先下沉动机依据与目标修订，M35/M36 再做自我/他者语义。
+- 下一里程碑：真实外部适配器不在当前阶段；M29 先补 NeuralPlane 反射弧与调质，M35/M36 再做自我/他者语义。
 
 ### 3.2 SomaticState｜🟡 代理/部分
 
@@ -115,14 +115,14 @@ M27 本地 Linux verify：`cargo fmt --all -- --check` 通过；`cargo test --wo
 ### 3.7 Motivation｜🟡 代理/部分
 
 - 正本契约：`docs/architecture-design-spec.md:119`、`:149`、`:167`、`:305`。
-- 当前承载：`MotivationState` 有压力与打断候选：`prototype/m2/crates/fasti-core/src/motivation.rs:2-35`；`GoalLedger` 有目标生命周期、驱动状态和审计过渡：`prototype/m2/crates/fasti-core/src/goal.rs:118-149`、`:185-210`；目标来源枚举无 User 变体：`goal.rs:31-37`。M26 抽出 `MotivationPort::pressure/propose_interrupt`；`update_goal` 与依据快照留 M28：`port_contracts.rs:118-129`、`:307-320`。
-- 已确认问题：自动提议主要读取沙箱 Threat/Uncertainty/Maintenance/Resource 水位：`prototype/m2/crates/fasti-autonomy/src/lib.rs:487-490`；Resource 低于阈值和兜底轮转都标 `InternalDrive`：`lib.rs:497-507`，但依据不是 `DriveState`、记忆证据或关系证据。
+- 当前承载：`MotivationState` 保留有界压力、自我打断和压力释放：`prototype/m2/crates/fasti-core/src/motivation.rs:268-310`；新增 `MotivationTrigger`、四区 `MotivationEvidenceSnapshot`、`MotivationPlanner`、目标请求和行动反馈修订结构：`motivation.rs:17-270`。`GoalOrigin` 新增 `IdleExploration=4` 且保留旧编码：`prototype/m2/crates/fasti-core/src/goal.rs:31-53`；`InternalDrive + evidence=0` 会返回 `GoalError::InvalidEvidence`：`goal.rs:254-256`、`:616`。MotivationPort 现包含压力释放、`plan_goal` 和 `revise_goal_from_outcome`：`prototype/m2/crates/fasti-core/src/port_contracts.rs:287-316`。
+- 下游消费者：Runtime 新增 `propose_motivation_goal` 组合根并发出 GoalTransition/压力释放审计：`prototype/m2/crates/fasti-core/src/runtime.rs:585-617`；真实沙箱 `AdvanceGoal` 资源不足时在同一 GoalLedger 副本内生成 ActionOutcome Resource 后续目标：`runtime.rs:2044-2160`。autonomy harness 只组装 `MotivationGoalRequest`，不再本地拼 `GoalDraft`：`prototype/m2/crates/fasti-autonomy/src/lib.rs:470-508`。
 - 未实现边界：
-  1. 内生动机来源依据、证据链和可审计提议端口未落地；
-  2. `ActionOutcome` 枚举存在，但行动结果自动修订目标候选未接线；
-  3. 持久价值账本、承诺和压力释放事件不完整。
-- 测试口径：定时器/消息/工具事件不得冒充内生动机；每个目标提议可回链触发证据；压力有界且可释放。M26 测试验证非法 urgency 被拒绝且压力不越界：`contract_tests.rs:609-628`。
-- 下一里程碑：M28 动机端口与依据审计。
+  1. 当前依据只包含 Resource/Threat/Uncertainty/Maintenance 四区水位和真实沙箱反馈，不含记忆证据、关系事件证据或价值承诺；
+  2. 持久价值账本、长期承诺权衡和完整压力释放策略仍未落地，当前仅在安全目标承接威胁压力时做确定性释放；
+  3. `IdleExploration` 是验收 harness 的非内生空闲来源，不等同于好奇心、兴趣或人格化偏好。
+- 测试口径：11 项动机单元/端口测试覆盖压力释放、四类阈值、依据编解码、零依据拒绝、成功不伪造后续目标和已有 Resource 目标去重；4 项 Runtime/文件存储集成测试覆盖内部驱动依据、IdleExploration、ActionOutcome 后续目标和 code=4 恢复：`prototype/m2/crates/fasti-core/tests/m28_motivation_tests.rs:85-165`。autonomy soak 报告单独统计 IdleExploration/InternalDrive 来源并断言空闲兜底不计入内部驱动：`prototype/m2/crates/fasti-autonomy/tests/autonomy_tests.rs:50-72`。
+- 下一里程碑：M29 NeuralPlane 订阅隔离、反射弧和调质；持久价值账本/承诺随后续动机里程碑继续补齐。
 
 ### 3.8 Maintenance｜✅ 实物
 
@@ -147,12 +147,12 @@ M27 本地 Linux verify：`cargo fmt --all -- --check` 通过；`cargo test --wo
 
 | # | 门槛 | 当前状态 | 工程证据 | 剩余缺口 |
 | --- | --- | --- | --- | --- |
-| 1 | 无用户特权节点，外部角色只是他者/观察者 | ✅（工程信封门槛） | `GoalOrigin` 无 User 变体：`goal.rs:31-37`；WorldBoundary 仅定义 Environment/Other/Observer：`world_boundary.rs:13-68` | 只证明外部角色信封和无特权节点成立；他者心智、关系历史和长期共处接受仍未落地 |
+| 1 | 无用户特权节点，外部角色只是他者/观察者 | ✅（工程信封门槛） | `GoalOrigin` 无 User 变体且空闲探索独立为 `IdleExploration`：`goal.rs:31-53`；WorldBoundary 仅定义 Environment/Other/Observer：`world_boundary.rs:13-68` | 只证明外部角色信封和无特权节点成立；他者心智、关系历史和长期共处接受仍未落地 |
 | 2 | 大脑部件角色全部有承载位置，关键角色不被黑箱吞并 | 🟡 | 注意、评价、决策、行动门控有代理 | 自我、他者、语言角色空白；完整脑角色清单需在 M26 端口表逐项复核 |
 | 3 | 神经具备感觉、行动、反射、自主调节、内感受和行动图式闭环 | ❌ | 沙箱动作与决策闭环存在 | NeuralPlane、反射弧、自主神经状态、四类调质、行动图式缺失 |
 | 4 | HPA、HPT、社会通道具备慢变量、反馈、清除和审计 | 🟡 | 三通道触发、衰减和快照存在：`endocrine.rs:39-74` | 行为反馈、订阅、基线偏移、审计和 HPT/Social 行为映射缺失 |
 | 5 | 躯体/调制状态能改变注意、决策、学习、行动和记忆巩固 | 🟡 | 躯体 energy 进入决策可用度：`runtime.rs:1417-1420` | 其余躯体字段和内分泌慢变量缺下游消费者 |
-| 6 | 跨会话连续记忆、持久目标、可修订自我模型 | 🟡 | 记忆/目标/学习可跨会话恢复；目标生命周期有审计 | 自我模型与可修订身份结构缺失；记忆内容类别不足 |
+| 6 | 跨会话连续记忆、持久目标、可修订自我模型 | 🟡 | 记忆/目标/学习可跨会话恢复；M28 目标提议带依据快照，ActionOutcome 可在同事务修订/续接目标，`IdleExploration=4` 已通过文件存储恢复 | 自我模型与可修订身份结构缺失；持久价值账本、长期承诺、记忆/关系证据不足 |
 | 7 | 能与其他个体形成关系历史，关系历史反过来改变行为 | ❌ | 决策账本有关系字段代理 | 他者模型、关系历史和关系反馈行为链路空白 |
 | 8 | 长期共处中人类逐渐把它当作“一个谁” | 观察项 | 暂无工程可宣称证据 | M44 起长期共处观察；代码里程碑不得提前宣称完成 |
 
@@ -162,6 +162,7 @@ M27 本地 Linux verify：`cargo fmt --all -- --check` 通过；`cargo test --wo
 
 - 没有接大模型、自然语言、网络服务、真实机器人、多智能体、多写者或多租户；当前核心仍是确定性内存假实现和文件假端口。
 - 运行时没有 `User` 特权目标来源；定时器只负责唤醒和注入环境事件，不直接生成目标。
+- 空闲轮转探索明确标记为非内生 `IdleExploration`；`InternalDrive` 目标必须携带非零驱动依据，ActionOutcome 后续目标只由真实沙箱反馈触发。
 - 行动、学习、目标完成、重启恢复、确定性 trace 和故障审计已有可运行链路。
 
 ### 5.2 已确认偏离/缺口

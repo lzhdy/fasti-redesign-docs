@@ -47,6 +47,7 @@ pub const KIND_PLAN_STEP: u16 = 29;
 pub const KIND_ACTION_OUTCOME: u16 = 30;
 pub const KIND_LEARNING_UPDATED: u16 = 31;
 pub const KIND_SANDBOX_EVENT: u16 = 32;
+pub const KIND_MOTIVATION_PRESSURE_RELEASED: u16 = 33;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Payload(pub [u64; 4]);
 

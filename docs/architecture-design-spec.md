@@ -1,8 +1,8 @@
 # FasTI 类人心智架构总纲
 
-- 版本：v0.31
+- 版本：v0.32
 - 日期：2026-12-03
-- 状态：M27 进程内 WorldBoundary 实体、外部输入/动作输出队列、他者/观察者信封与边界拒绝规则已落地；Neural/SelfSocial 仍为占位，未接真实模型/网络/硬件
+- 状态：M28 已把 autonomy 目标提议下沉为 MotivationPort 确定性规划与依据快照，空闲探索单列非内生来源，真实 ActionOutcome 可触发资源后续目标；持久价值账本、记忆/关系证据、自我模型仍未落地
 - 正本规则：本文件是机制设计总纲；`docs/architecture/` 下各卷是分卷细化，和本文件冲突时以本文件为准。
 
 ## 1. 目标与判定标准
@@ -155,6 +155,8 @@ M0 只冻结模块边界、状态所有权、接口方向和隔离测试要求�
 
 M27 已把外部消息权威写者落成进程内 `WorldBoundary`：它拥有有界外部输入队列、动作输出队列、环境/他者/观察者信封、协议版本和拒绝计数；外部载荷只有通过观察者 ID、角色、威胁范围和协议校验后，才能由组合根发布为世界事件。动作事件须先通过既有 ActionGate 首次授权和沙箱前二次门控，二次门控拒绝或动作类型无法识别时不得进入 WorldBoundary 输出队列。该实现不包含网络或自然语言适配器，也不提供特权外部角色；他者/观察者信封不是关系历史或自我/他者语义本身。
 
+M28 已把目标提议权威写者收敛到 Motivation 组合根：`MotivationPlanner` 只根据 Resource/Threat/Uncertainty/Maintenance 四区确定性水位生成目标，`GoalDraft.evidence` 保存四区依据快照；没有明确驱动压力的轮转探索标记为独立的 `IdleExploration`，不得冒充 `InternalDrive`。真实 `AdvanceGoal` 因资源不足失败时，MotivationPort 可在同一 GoalLedger 事务内生成 `ActionOutcome` 来源的 Resource 后续目标并回链父目标和沙箱反馈 evidence。该实现仍不读取自然语言、记忆叙事、关系历史或自我模型，定时器也只唤醒检查，不直接制造目标。
+
 ### 5.5 端口契约
 
 所有端口至少声明：名称、版本、所有者、输入、输出、时间尺度、副作用、失败语义和审计事件。
@@ -166,12 +168,12 @@ M27 已把外部消息权威写者落成进程内 `WorldBoundary`：它拥有有
 | `NeuralPort` | `publish`、`subscribe` | 快事件与模式广播 |
 | `EndocrinePort` | `trigger`、`subscribe` | 慢轴触发与参数订阅 |
 | `MemoryPort` | `write`、`recall`、`replay(task_id, since_ns)`、`consolidate(task_id)`、`consolidate_batch(task_ids)`、`accept_maintenance_batch(task_ids)`、`pending_maintenance_tasks()`、`resume_maintenance_batch()` | 记忆生命周期入口；维护任务 ID 非零、单调递增，重复任务不得重复改变状态；持久化端口先记录接受、再幂等执行、最后记录完成 |
-| `MotivationPort` | `propose_interrupt`、`update_goal` | 内部动机与目标变更 |
+| `MotivationPort` | `pressure`、`propose_interrupt`、`release_pressure`、`plan_goal`、`revise_goal_from_outcome` | 内部压力、依据快照、目标提议与行动反馈修订；`update_goal` 的当前确定性语义由后两个目标方法承接 |
 | `ActionPort` | `propose`、`authorize`、`execute` | 行动候选、门控与执行 |
 | `SelfSocialPort` | `update`、`query` | 自我模型与他者模型 |
 | `AuditPort` | `record`、`query` | 模块追加事件；外部只读查询 |
 
-M26 已把上述契约落成端口元数据表、trait 和测试适配器；M27 已将 `WorldPort` 接入独立 `WorldBoundary` 进程内实现，覆盖有界输入/输出、环境/他者/观察者信封、协议校验、畸形动作拒绝和 FIFO 证据，但不包含真实网络、自然语言、硬件或多写者适配器。`NeuralPort`、`SelfSocialPort` 仍仅为 🔌 接口占位：NeuralPlane 订阅隔离/反射弧/调质留 M29，自我/他者语义留 M35/M36；这些占位不得计入 ✅ 实物承载。`EndocrinePort` 的订阅视图、`MotivationPort::update_goal` 和关系/依据快照仍按后续里程碑补齐。
+M26 已把上述契约落成端口元数据表、trait 和测试适配器；M27 已将 `WorldPort` 接入独立 `WorldBoundary` 进程内实现，覆盖有界输入/输出、环境/他者/观察者信封、协议校验、畸形动作拒绝和 FIFO 证据，但不包含真实网络、自然语言、硬件或多写者适配器。M28 已补齐当前确定性范围内的 MotivationPort 目标规划、压力释放和 ActionOutcome 修订；依据只来自沙箱四区和真实行动反馈，记忆证据、关系证据和持久价值账本仍未接入。`NeuralPort`、`SelfSocialPort` 仍仅为 🔌 接口占位：NeuralPlane 订阅隔离/反射弧/调质留 M29，自我/他者语义留 M35/M36；这些占位不得计入 ✅ 实物承载。`EndocrinePort` 的订阅视图仍按后续里程碑补齐。
 
 静态依赖方向由组合根统一装配：模块只依赖端口，不依赖其他模块的实现。WorldBoundary 不得知道 BrainRoles 的存在；BrainRoles 不得知道 MemoryHistory 的存储实现；AuditObserver 不得进入决策调用链。运行时反馈闭环通过事件和订阅形成，不构成静态依赖环。
 
@@ -323,7 +325,7 @@ M2 冻结“Rust 核心运行时 + Python 适配/工具层”的方向。Rust �
 7. 系统能够与其他个体形成关系历史，关系历史能够反过来改变后续行为。
 8. 在长期共处中，人类逐渐把它当作“一个谁”，而不是工具、角色或助手。
 
-M27 的 WorldBoundary 只给门槛 1 提供工程信封证据：外部角色被限定为环境、他者或观察者，且不存在特权节点。它不等于门槛 7 的关系历史已经成立，也不能替代门槛 8 的长期共处观察。
+M27 的 WorldBoundary 只给门槛 1 提供工程信封证据：外部角色被限定为环境、他者或观察者，且不存在特权节点。M28 给门槛 6 补充了主动性和持久目标链路的工程证据：目标由内部水位/世界转译/行动反馈经 MotivationPort 产生并留下依据，但跨会话长期价值承诺、自我模型和关系历史仍未成立。它们不等于门槛 7 的关系历史已经成立，也不能替代门槛 8 的长期共处观察。
 
 ## 8. 与分卷的关系
 
@@ -344,6 +346,7 @@ M27 的 WorldBoundary 只给门槛 1 提供工程信封证据：外部角色被�
 
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
+| 2026-12-03 | v0.32 | 完成 M28 MotivationPort 依据审计与目标提议下沉：新增 `IdleExploration=4`、动机触发类型、四区水位依据快照、确定性 `MotivationPlanner`、压力释放和 Runtime 组合根入口；autonomy harness 不再本地拼装目标，空闲轮转不再冒充 `InternalDrive`；`InternalDrive + evidence=0` 被显式拒绝；真实 `AdvanceGoal` 资源不足反馈可在同一 GoalLedger 事务内生成 `ActionOutcome` 来源的 Resource 后续目标并回链父目标/沙箱 evidence。267 项测试通过，0 失败；本轮仍不接自然语言、大模型、网络、记忆叙事/关系证据、持久价值账本或自我模型，定时器也不直接生成目标 |
 | 2026-12-03 | v0.31 | 完成 M27 WorldBoundary 进程内实体层：新增有界外部输入/动作输出队列、环境/他者/观察者信封、协议版本与拒绝计数，Runtime 世界输入和动作输出改经边界流转，二次门控拒绝的动作不进入输出队列；补充非法输入不进总线/审计、旧数值 API 边界错误分流、畸形动作拒绝、FIFO/淘汰和静态依赖禁区测试。253 项测试通过，0 失败；远端 Rust 1.75 CI 暴露的 `const fn` 浮点兼容限制已修复，后续维护监督器 clean-exit stdout 竞态也已通过“退出前 join 输出线程并排空通道”修复，代码收口 run `47101495190` 通过，两项修复均不改变 WorldBoundary 边界语义；本轮仍不接网络、自然语言、真实机器人、多智能体、多写者或真实外部适配器，他者/观察者信封不宣称自我、他者心智或关系历史已经形成 |
 | 2026-12-03 | v0.30 | 完成 M26 第一版端口契约与 CI：新增九类端口元数据卡、World/Neural/SelfSocial 无操作内存假实现，以及躯体/内分泌/动机/行动/审计现有状态适配器；补充状态写者隔离、脑角色不直访存储实现、审计只追加/只读、占位语义不冒充实物等契约测试；新增 Linux `cargo fmt --check` + `cargo test --workspace` 第一版 CI。242 项测试通过，0 失败；本轮未接真实模型、网络、数据库或硬件，未把端口占位升级为世界边界、神经平面或自我/他者实物承载 |
 | 2026-12-03 | v0.29 | 建立 M25.6 角色注册表基线 `docs/component-registry.md`：按正本角色登记承载位置、❌/🟡/✅/🔌 状态、证据 `file:line`、测试口径与未实现边界；拆分 M26 端口契约、写者隔离、静态依赖测试和第一版 Linux CI 工单；本轮未改运行时代码，未接真实模型/网络/硬件 |

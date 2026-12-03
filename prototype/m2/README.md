@@ -87,7 +87,7 @@ prototype/m2/
 │       └── tests/autonomy_tests.rs 确定性重放、恢复、故障注入、学习有效性与预算测试
 ├── benchmarks/                实机基准报告与原始输出
 ├── deploy/systemd/            内置监督器与 systemd 外部监督部署样例
-├── docs/                      运维手册、M26 端口契约/CI 工单与 M27 世界边界工单
+├── docs/                      运维手册、M26–M28 工单与阶段收口记录
 └── scripts/                   Windows/Linux 验证、soak、Python IPC、维护进程基准与 M19 故障演练脚本
 ```
 
@@ -511,6 +511,16 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】新增 `tests/world_boundary_tests.rs`，覆盖他者/观察者信封、非法输入不进总线/审计、旧数值 `try_*` API 边界错误不 panic、授权动作经输出边界、畸形动作拒绝和源码静态依赖禁区；M24 门控测试补充断言二次门控拒绝时输出队列为空。全量 `cargo fmt --all -- --check` 与 `cargo test --workspace` 通过：253 项测试、0 失败、0 跳过；Rust 1.75 兼容问题和监督器 clean-exit stdout 竞态修复后，代码收口远端 GitHub Actions run `47101495190` 通过。
 
 【工程约束】当前 WorldBoundary 不是网络服务、硬件驱动、自然语言入口、多写者队列或认证边界；Other/Observer 只是外部角色信封，不代表他者心智、关系历史或自我模型已经落地。NeuralPort 与 SelfSocialPort 仍为 🔌 占位。
+
+## M28 MotivationPort 依据审计与目标提议下沉（2026-12-03）
+
+【实读】M28 工单见 [`docs/M28-WORK-ORDERS.md`](docs/M28-WORK-ORDERS.md)。`GoalOrigin` 新增保留编码 `IdleExploration=4`；`motivation.rs` 新增动机触发类型、四区水位依据快照、确定性 `MotivationPlanner`、行动反馈修订和压力释放。`GoalLedger::propose` 显式拒绝 `InternalDrive + evidence=0`，MotivationPort 补齐 `release_pressure`、`plan_goal` 和 `revise_goal_from_outcome`。
+
+【实读】Runtime 新增 `propose_motivation_goal` 组合根；autonomy harness 改为提交 `MotivationGoalRequest`，不再本地拼装 `GoalDraft`，空闲轮转不再标记为内部驱动。真实 `AdvanceGoal` 因资源不足失败且没有未终止 Resource 目标时，Runtime 在同一个 GoalLedger 副本和 `replace_goal_snapshot` 事务内提出并激活 `ActionOutcome` 来源的 Resource 后续目标，父目标和沙箱 outcome evidence 均可回链。
+
+【实读】新增 `tests/m28_motivation_tests.rs` 5 项集成测试，覆盖内部驱动依据、IdleExploration、ActionOutcome 后续目标去重、容量错误审计和文件存储 code=4 恢复；动机单元/端口测试扩展到 11 项，autonomy 报告新增 IdleExploration/InternalDrive 来源统计。Rust 1.75 与当前稳定工具链均通过 fmt 和 workspace 全量测试：267 项、0 失败、0 跳过。
+
+【工程约束】M28 的依据仍只是确定性四区水位和真实沙箱反馈，不包含记忆叙事、关系事件、持久价值账本、长期承诺权衡、自我模型或自然语言意图；`IdleExploration` 是验收 harness 的非内生空闲来源，不宣称好奇心或人格偏好已经形成。
 
 ## 与 M1 的关系
 

@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 use fasti_core::{
     ActionKind, DeterministicSandbox, FileGoalStore, FileLearningStore, FileMemoryStore, GoalDraft,
     GoalKind, GoalOrigin, GoalStatus, GoalTransitionKind, LearningFeedback, LearningLedger,
-    PortError, Runtime, RuntimeGoalError, RuntimeStats, SandboxEventKind, SandboxZoneKind,
-    DEFAULT_GOAL_CAPACITY, DEFAULT_LEARNING_CAPACITY, KIND_AUDIT_FAULT, KIND_GOAL_PROPOSED,
-    KIND_GOAL_TRANSITION,
+    MotivationGoalRequest, PortError, Runtime, RuntimeGoalError, RuntimeStats, SandboxEventKind,
+    SandboxZoneKind, DEFAULT_GOAL_CAPACITY, DEFAULT_LEARNING_CAPACITY, KIND_AUDIT_FAULT,
+    KIND_GOAL_PROPOSED, KIND_GOAL_TRANSITION,
 };
 
 const NS_PER_MS: u128 = 1_000_000;
@@ -104,6 +104,8 @@ pub struct AutonomyReport {
     pub decision_safety_denied: u64,
     pub audit_faults: u64,
     pub accepted_goals: usize,
+    pub idle_exploration_goals: usize,
+    pub internal_drive_goals: usize,
     pub completed_goals: usize,
     pub abandoned_goals: usize,
     pub completed_transitions: u64,
@@ -132,6 +134,7 @@ impl AutonomyReport {
                 "\"goal_proposals\":{},\"goal_transitions\":{},\"goal_store_failures\":{},",
                 "\"learning_store_failures\":{},\"memory_write_failures\":{},\"attention_sleeps\":{},",
                 "\"decision_safety_denied\":{},\"audit_faults\":{},\"accepted_goals\":{},",
+                "\"idle_exploration_goals\":{},\"internal_drive_goals\":{},",
                 "\"completed_goals\":{},\"abandoned_goals\":{},\"completed_transitions\":{},",
                 "\"duplicate_completions\":{},\"lost_goals\":{},\"max_queue_len\":{},",
                 "\"max_output_len\":{},\"max_audit_len\":{},\"max_goal_len\":{},\"max_memory_len\":{},",
@@ -158,6 +161,8 @@ impl AutonomyReport {
             self.decision_safety_denied,
             self.audit_faults,
             self.accepted_goals,
+            self.idle_exploration_goals,
+            self.internal_drive_goals,
             self.completed_goals,
             self.abandoned_goals,
             self.completed_transitions,
@@ -484,53 +489,22 @@ impl AutonomyDriver {
             .runtime
             .sandbox()
             .expect("autonomy driver configures a sandbox");
-        let threat = sandbox.zone(SandboxZoneKind::Threat).level_bp;
-        let uncertainty = sandbox.zone(SandboxZoneKind::Uncertainty).level_bp;
-        let maintenance = sandbox.zone(SandboxZoneKind::Maintenance).level_bp;
-        let resource = sandbox.zone(SandboxZoneKind::Resource).level_bp;
-        let (kind, origin, priority) = if threat >= 3_000 {
-            (GoalKind::Safety, GoalOrigin::WorldEvent, 9_000)
-        } else if maintenance >= 3_000 {
-            (GoalKind::Maintenance, GoalOrigin::Maintenance, 8_000)
-        } else if uncertainty >= 3_000 {
-            (GoalKind::Exploration, GoalOrigin::WorldEvent, 7_000)
-        } else if resource < 3_000 {
-            (GoalKind::Resource, GoalOrigin::InternalDrive, 8_500)
-        } else {
-            let kinds = [
-                GoalKind::Exploration,
-                GoalKind::Capability,
-                GoalKind::Resource,
-            ];
-            let index = (self.accepted_goal_ids.len() % kinds.len()) as usize;
-            (kinds[index], GoalOrigin::InternalDrive, 6_000)
+        let request = MotivationGoalRequest {
+            now_ns,
+            resource_bp: sandbox.zone(SandboxZoneKind::Resource).level_bp,
+            threat_bp: sandbox.zone(SandboxZoneKind::Threat).level_bp,
+            uncertainty_bp: sandbox.zone(SandboxZoneKind::Uncertainty).level_bp,
+            maintenance_bp: sandbox.zone(SandboxZoneKind::Maintenance).level_bp,
+            idle_sequence: self.accepted_goal_ids.len(),
         };
-        let draft = GoalDraft {
-            kind,
-            origin,
-            priority_bp: priority,
-            target_bp: 5_000,
-            review_at_ns: now_ns.saturating_add(5 * NS_PER_SEC as u64),
-            abandon_after_ns: now_ns.saturating_add(120 * NS_PER_SEC as u64),
-            cost_budget_bp: 20_000,
-            parent_goal_id: None,
-            reason_code: match origin {
-                GoalOrigin::InternalDrive => 1,
-                GoalOrigin::WorldEvent => 2,
-                GoalOrigin::ActionOutcome => 3,
-                GoalOrigin::Maintenance => 4,
-            },
-            evidence: u64::from(threat)
-                | (u64::from(uncertainty) << 16)
-                | (u64::from(maintenance) << 32)
-                | (u64::from(resource) << 48),
-        };
-        let proposed = self.session.runtime.propose_goal(draft)?;
-        self.session
+        if self
+            .session
             .runtime
-            .activate_goal(proposed.goal_id, 10, self.content_id)?;
-        self.last_goal_at_ns = Some(now_ns);
-        self.content_id += 1;
+            .propose_motivation_goal(request)?
+            .is_some()
+        {
+            self.last_goal_at_ns = Some(now_ns);
+        }
         Ok(())
     }
 
@@ -630,6 +604,14 @@ impl AutonomyDriver {
             .iter()
             .filter(|goal| goal.status == GoalStatus::Abandoned)
             .count();
+        let idle_exploration_goals = final_goals
+            .iter()
+            .filter(|goal| goal.origin == GoalOrigin::IdleExploration)
+            .count();
+        let internal_drive_goals = final_goals
+            .iter()
+            .filter(|goal| goal.origin == GoalOrigin::InternalDrive)
+            .count();
         let lost_goals = self
             .accepted_goal_ids
             .iter()
@@ -659,6 +641,8 @@ impl AutonomyDriver {
             decision_safety_denied: self.totals.decision_safety_denied,
             audit_faults: self.audit_faults,
             accepted_goals: self.accepted_goal_ids.len(),
+            idle_exploration_goals,
+            internal_drive_goals,
             completed_goals,
             abandoned_goals,
             completed_transitions: self.completed_transitions,

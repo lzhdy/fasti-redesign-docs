@@ -65,6 +65,8 @@ fn same_script_and_restarts_produce_identical_trace() {
     assert_eq!(first.learning_updates, second.learning_updates);
     assert_eq!(first.goal_proposals, second.goal_proposals);
     assert_eq!(first.goal_transitions, second.goal_transitions);
+    assert!(first.idle_exploration_goals > 0);
+    assert_eq!(first.internal_drive_goals, 0);
     assert_eq!(first.completed_goals, second.completed_goals);
     assert_eq!(first.final_zones, second.final_zones);
 }

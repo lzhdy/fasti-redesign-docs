@@ -2,7 +2,10 @@ use crate::action::{ActionCandidate, ActionGate};
 use crate::audit::AuditRing;
 use crate::endocrine::{EndocrineChannel, EndocrineSnapshot, EndocrineState};
 use crate::event::{Event, Payload};
-use crate::motivation::MotivationState;
+use crate::motivation::{
+    MotivationGoalRequest, MotivationGoalRevision, MotivationOutcomeRequest, MotivationPlanner,
+    MotivationProposal, MotivationState,
+};
 use crate::ports::PortError;
 use crate::somatic::{SomaticField, SomaticSnapshot, SomaticState};
 pub use crate::world_boundary::{WorldAction, WorldInput, WorldOutcome, WorldPort};
@@ -124,9 +127,10 @@ pub fn all_port_contracts() -> &'static [PortContract] {
             outputs: &["自我打断候选", "目标变更", "压力释放事件"],
             time_scale: TimeScale::L3,
             side_effects: &[PortSideEffect::RequestChange, PortSideEffect::BoundedEvent],
-            failure_semantics: "压力和打断候选有界；目标依据快照与 ActionOutcome 修订链路留 M28。",
-            audit_event: "motivation.interrupt",
-            status: PortStatus::Partial,
+            failure_semantics:
+                "压力、打断和释放有界；目标提议携带四区依据快照，非法 InternalDrive 零依据拒绝；ActionOutcome 只由真实行动反馈触发。",
+            audit_event: "motivation.interrupt/pressure.released/goal.proposed/goal.revised",
+            status: PortStatus::Implemented,
         },
         PortContract {
             name: "ActionPort",
@@ -283,6 +287,15 @@ impl EndocrinePort for EndocrineState {
 pub trait MotivationPort {
     fn pressure(&self) -> f32;
     fn propose_interrupt(&mut self, urgency: f32) -> Result<bool, PortError>;
+    fn release_pressure(&mut self, amount: f32) -> Result<f32, PortError>;
+
+    fn plan_goal(request: MotivationGoalRequest) -> Option<MotivationProposal> {
+        MotivationPlanner::plan_goal(request)
+    }
+
+    fn revise_goal_from_outcome(request: MotivationOutcomeRequest) -> MotivationGoalRevision {
+        MotivationPlanner::revise_goal_from_outcome(request)
+    }
 }
 
 impl MotivationPort for MotivationState {
@@ -292,6 +305,10 @@ impl MotivationPort for MotivationState {
 
     fn propose_interrupt(&mut self, urgency: f32) -> Result<bool, PortError> {
         MotivationState::propose_interrupt(self, urgency).map_err(|_| PortError::InvalidInput)
+    }
+
+    fn release_pressure(&mut self, amount: f32) -> Result<f32, PortError> {
+        MotivationState::release_pressure(self, amount).map_err(|_| PortError::InvalidInput)
     }
 }
 
@@ -414,8 +431,29 @@ mod tests {
     #[test]
     fn motivation_port_is_bounded() {
         let mut state = MotivationState::default();
-        assert!(MotivationPort::propose_interrupt(&mut state, 0.2).unwrap() == false);
+        assert!(!MotivationPort::propose_interrupt(&mut state, 0.2).unwrap());
         assert!(MotivationPort::propose_interrupt(&mut state, 0.9).unwrap());
+        state.add_pressure(0.6).unwrap();
+        assert_eq!(
+            MotivationPort::release_pressure(&mut state, 0.2).unwrap(),
+            0.2
+        );
+        assert!((state.pressure() - 0.4).abs() < f32::EPSILON);
+
+        let proposal = <MotivationState as MotivationPort>::plan_goal(MotivationGoalRequest {
+            now_ns: 0,
+            resource_bp: 1_000,
+            threat_bp: 0,
+            uncertainty_bp: 0,
+            maintenance_bp: 0,
+            idle_sequence: 0,
+        })
+        .unwrap();
+        assert_eq!(
+            proposal.draft.origin,
+            crate::goal::GoalOrigin::InternalDrive
+        );
+        assert_ne!(proposal.draft.evidence, 0);
     }
 
     #[test]

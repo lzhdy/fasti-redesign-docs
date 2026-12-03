@@ -18,21 +18,25 @@ use crate::event::{
     KIND_DECISION_DENIED, KIND_DECISION_MADE, KIND_DRIVE_CHANGED, KIND_ENDOCRINE_TRIGGERED,
     KIND_EXPLORATION, KIND_GOAL_PROPOSED, KIND_GOAL_RESTORED, KIND_GOAL_TRANSITION,
     KIND_LEARNING_UPDATED, KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED, KIND_MEMORY_REPLAYED,
-    KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT, KIND_PLAN_SELECTED,
-    KIND_PLAN_STEP, KIND_PLAN_TRUNCATED, KIND_PROGRESS_WITNESS, KIND_SANDBOX_EVENT,
-    KIND_VALUE_CONFLICT, KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION, MODULE_ATTENTION,
-    MODULE_AUDIT, MODULE_BRAIN, MODULE_DECISION, MODULE_ENDOCRINE, MODULE_GOAL, MODULE_LEARNING,
-    MODULE_MEMORY, MODULE_MOTIVATION, MODULE_NEURAL, MODULE_SANDBOX, MODULE_SOMATIC, MODULE_WORLD,
+    KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT,
+    KIND_MOTIVATION_PRESSURE_RELEASED, KIND_PLAN_SELECTED, KIND_PLAN_STEP, KIND_PLAN_TRUNCATED,
+    KIND_PROGRESS_WITNESS, KIND_SANDBOX_EVENT, KIND_VALUE_CONFLICT, KIND_WORLD_ACTION,
+    KIND_WORLD_EVENT, MODULE_ACTION, MODULE_ATTENTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_DECISION,
+    MODULE_ENDOCRINE, MODULE_GOAL, MODULE_LEARNING, MODULE_MEMORY, MODULE_MOTIVATION,
+    MODULE_NEURAL, MODULE_SANDBOX, MODULE_SOMATIC, MODULE_WORLD,
 };
 use crate::goal::{
-    Goal, GoalDraft, GoalError, GoalLedger, GoalLedgerSnapshot, GoalStatus, GoalTransition,
-    GoalTransitionKind,
+    Goal, GoalDraft, GoalError, GoalKind, GoalLedger, GoalLedgerSnapshot, GoalStatus,
+    GoalTransition, GoalTransitionKind,
 };
 use crate::goal_store::{GoalStorePort, InMemoryGoalStore};
 use crate::learning::{LearningFeedback, LearningLedger, LearningUpdate};
 use crate::learning_store::{InMemoryLearningStore, LearningStorePort};
 use crate::memory::{MemoryHistory, MemoryRecord};
-use crate::motivation::MotivationState;
+use crate::motivation::{
+    MotivationGoalRequest, MotivationGoalRevision, MotivationOutcomeRequest, MotivationPlanner,
+    MotivationState, MotivationTrigger,
+};
 use crate::ports::{
     InMemoryStore, MaintenanceOutcome, MaintenanceResumeOutcome, MemoryStorePort, PortError,
 };
@@ -576,6 +580,41 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
     pub fn propose_goal(&mut self, draft: GoalDraft) -> Result<GoalTransition, RuntimeGoalError> {
         let time_ns = self.clock.now_ns();
         self.apply_goal_mutation(|ledger| ledger.propose(draft, time_ns))
+    }
+
+    pub fn propose_motivation_goal(
+        &mut self,
+        request: MotivationGoalRequest,
+    ) -> Result<Option<(GoalTransition, GoalTransition)>, RuntimeGoalError> {
+        let Some(proposal) = MotivationPlanner::plan_goal(request) else {
+            return Ok(None);
+        };
+        let proposed = self.propose_goal(proposal.draft.clone())?;
+        let activated = self.activate_goal(
+            proposed.goal_id,
+            proposal.draft.reason_code,
+            proposal.draft.evidence,
+        )?;
+        if proposal.evidence.trigger == MotivationTrigger::WorldSignal
+            && proposal.draft.kind == GoalKind::Safety
+        {
+            let released = self.motivation.release_pressure(0.2).unwrap_or(0.0);
+            if released > 0.0 {
+                let event = self.clock.make_event(
+                    MODULE_MOTIVATION,
+                    MODULE_AUDIT,
+                    KIND_MOTIVATION_PRESSURE_RELEASED,
+                    Payload::new(
+                        released.to_bits() as u64,
+                        self.motivation.pressure().to_bits() as u64,
+                        0,
+                        0,
+                    ),
+                );
+                self.audit.push(event);
+            }
+        }
+        Ok(Some((proposed, activated)))
     }
 
     pub fn activate_goal(
@@ -1952,7 +1991,26 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
 
         // 驱动四区 + 目标进度/完成在同一副本账本内原子提交；失败时真实账本完全不变，
         // 学习 next_outcome_id 不推进，sandbox 不回写，重试不会双驱动或双进度。
-        if self.commit_outcome_ledger(&outcome, &candidate).is_err() {
+        if let Err(error) = self.commit_outcome_ledger(&outcome, &candidate) {
+            if let RuntimeGoalError::Goal(goal_error) = &error {
+                self.stats.drive_update_failures += 1;
+                let port_code = match goal_error {
+                    GoalError::Capacity(_) => PortError::Capacity.code(),
+                    _ => PortError::InvalidInput.code(),
+                };
+                let event = self.clock.make_event(
+                    MODULE_GOAL,
+                    MODULE_AUDIT,
+                    KIND_AUDIT_FAULT,
+                    Payload::new(
+                        outcome.goal_id.unwrap_or(0),
+                        port_code,
+                        u64::from(outcome.action_kind.code()),
+                        outcome.evidence,
+                    ),
+                );
+                self.audit.push(event);
+            }
             return true;
         }
 
@@ -2009,6 +2067,26 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
     ) -> Result<(), RuntimeGoalError> {
         let previous = self.goals.drives();
         let mut staged = self.goals.clone();
+        let now_ns = self.clock.now_ns();
+        let has_resource_goal = self
+            .goals
+            .goals()
+            .any(|goal| goal.kind == GoalKind::Resource && !goal.status.is_terminal());
+        let parent_exists = outcome
+            .goal_id
+            .is_some_and(|goal_id| self.goals.goal(goal_id).is_some());
+        let revision: MotivationGoalRevision =
+            MotivationPlanner::revise_goal_from_outcome(MotivationOutcomeRequest {
+                now_ns,
+                goal_id: outcome.goal_id,
+                action_kind: outcome.action_kind,
+                success: outcome.success,
+                goal_progress_delta_bp: outcome.goal_progress_delta_bp,
+                resource_bp: candidate.zone(SandboxZoneKind::Resource).level_bp,
+                outcome_evidence: outcome.evidence,
+                has_resource_goal,
+                parent_exists,
+            });
 
         // 驱动以 sandbox 绝对水位镜像，不做 delta 累加；Commitment 保留。
         let mut mirrored = staged.drives();
@@ -2017,13 +2095,13 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
 
         let mut transitions: Vec<GoalTransition> = Vec::new();
         let mut completed_goal: Option<u64> = None;
+        let mut follow_up_goal: Option<u64> = None;
         if let Some(goal_id) = outcome.goal_id {
-            if outcome.goal_progress_delta_bp > 0 {
+            if revision.progress_delta_bp > 0 {
                 let reason_code = outcome.action_kind.code();
-                let now_ns = self.clock.now_ns();
                 let progress = staged.record_progress(
                     goal_id,
-                    outcome.goal_progress_delta_bp,
+                    revision.progress_delta_bp,
                     now_ns,
                     reason_code,
                     outcome.evidence,
@@ -2040,6 +2118,18 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
                 }
             }
         }
+        if let Some(draft) = revision.follow_up {
+            let proposed = staged.propose(draft, now_ns)?;
+            let activated = staged.activate(
+                proposed.goal_id,
+                now_ns,
+                proposed.reason_code,
+                proposed.evidence,
+            )?;
+            follow_up_goal = Some(activated.goal_id);
+            transitions.push(proposed);
+            transitions.push(activated);
+        }
 
         let snapshot = staged.snapshot();
         if let Err(error) = self.goal_store.replace_goal_snapshot(&snapshot) {
@@ -2051,7 +2141,13 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
 
         self.goals = staged;
         self.stats.drive_updates += 1;
-        self.stats.goal_transitions += transitions.len() as u64;
+        for transition in &transitions {
+            if transition.kind == GoalTransitionKind::Proposed {
+                self.stats.goal_proposals += 1;
+            } else {
+                self.stats.goal_transitions += 1;
+            }
+        }
         // 账本提交成功后补发目标过渡事件，保持审计因果链。
         for transition in &transitions {
             self.record_goal_event(transition);
@@ -2077,6 +2173,9 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
                 self.committed_goal_id = None;
                 self.sync_commitment_from_goals();
             }
+        }
+        if follow_up_goal.is_some() {
+            self.sync_commitment_from_goals();
         }
         Ok(())
     }

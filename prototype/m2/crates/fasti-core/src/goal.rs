@@ -34,6 +34,7 @@ pub enum GoalOrigin {
     WorldEvent = 1,
     ActionOutcome = 2,
     Maintenance = 3,
+    IdleExploration = 4,
 }
 
 impl GoalOrigin {
@@ -47,6 +48,7 @@ impl GoalOrigin {
             1 => Some(Self::WorldEvent),
             2 => Some(Self::ActionOutcome),
             3 => Some(Self::Maintenance),
+            4 => Some(Self::IdleExploration),
             _ => None,
         }
     }
@@ -248,6 +250,9 @@ impl GoalLedger {
         }
         if draft.target_bp == 0 || draft.target_bp > 10_000 {
             return Err(GoalError::InvalidTarget(draft.target_bp));
+        }
+        if draft.origin == GoalOrigin::InternalDrive && draft.evidence == 0 {
+            return Err(GoalError::InvalidEvidence);
         }
         if let Some(parent_goal_id) = draft.parent_goal_id {
             if !self.goals.contains_key(&parent_goal_id) {
@@ -608,6 +613,7 @@ pub enum GoalError {
     },
     InvalidPriority(u16),
     InvalidTarget(u16),
+    InvalidEvidence,
     InvalidTime {
         goal_id: u64,
         time_ns: u64,
@@ -651,6 +657,15 @@ mod tests {
         assert_eq!(goal.version, 4);
         assert_eq!(goal.progress_bp, 4_000);
         assert_eq!(ledger.transitions().count(), 4);
+    }
+
+    #[test]
+    fn internal_drive_requires_nonzero_evidence() {
+        let mut ledger = GoalLedger::new(4, 16);
+        let mut invalid = draft();
+        invalid.evidence = 0;
+        assert_eq!(ledger.propose(invalid, 10), Err(GoalError::InvalidEvidence));
+        assert_eq!(ledger.goals().count(), 0);
     }
 
     #[test]
