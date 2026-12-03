@@ -74,7 +74,8 @@ cargo test --workspace
 - M26 workflow 与 M27 提交已推送到 `origin/main`；推送 `.github/workflows/ci.yml` 需要 GitHub OAuth `workflow` scope。
 - 首次远端 run `47098339297` 失败于 Rust 1.75 兼容限制，而不是 WorldBoundary 行为测试：`ActionGate::authorize` 在 `const fn` 中做 `f32` 比较，`Payload::f64_at` 在 `const fn` 中调用当时尚未稳定为 const 的 `f64::from_bits`。
 - 修复提交 `283fbe5` 将这两个运行时方法改为普通方法；不改变事件线格式、门控阈值、队列容量、FIFO/淘汰或 WorldBoundary 边界语义。
-- 本地 Rust 1.75 与当前稳定工具链均完成 fmt/test，253 项通过、0 失败、0 跳过；远端 run `47099126832` 通过。
+- 后续远端 run `47099648145` 暴露既有维护监督器的 clean-exit stdout 竞态：worker 已退出时，最后一行 `ok\tbye` 可能还没经读取线程转发。修复提交 `12502e1` 在监督器退出前 join 输出线程并排空剩余 stdout；该修复属于 M16 维护进程可靠性补强，不改变 WorldBoundary 语义。
+- 本地 Rust 1.75 与当前稳定工具链均完成 fmt/test，253 项通过、0 失败、0 跳过；监督器进程测试连续 10 轮通过，最终远端 run `47101495190` 通过。
 
 ## 4. 明确未实现边界
 
