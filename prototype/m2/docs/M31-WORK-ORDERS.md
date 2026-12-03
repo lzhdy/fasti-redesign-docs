@@ -180,7 +180,7 @@ cargo build --workspace --all-targets
 ## 6. 收口记录
 
 - 代码提交：`a4588709643b3999ea6205475df51150214cd5b9`。
-- 文档提交：待填。
+- 文档提交：`68db5f17b305a4b0272b04e073eb0d500703527c`。
 - 本地验证：通过。`cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace --no-fail-fast -- --test-threads=1`、`cargo build --workspace --all-targets` 均通过。
 - 远端 CI：待填。
 - 最终测试数量：308 passed / 0 failed / 0 ignored（166 fasti-core unit + 117 fasti-core integration + 6 autonomy + 19 maintenance）。
