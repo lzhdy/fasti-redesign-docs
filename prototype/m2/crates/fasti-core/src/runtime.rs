@@ -15,25 +15,31 @@ use crate::decision::{
 use crate::drive::{DriveError, DriveKind, DriveState};
 use crate::endocrine::{EndocrineChannel, EndocrineState};
 use crate::event::{
-    Event, Payload, KIND_ACTION_AUTHORIZATION, KIND_ATTENTION_DECISION, KIND_ATTENTION_SLEEP,
-    KIND_AUDIT_FAULT, KIND_CLARIFICATION_REQUESTED, KIND_COMMITMENT_SWITCH, KIND_DECISION_DENIED,
-    KIND_DECISION_MADE, KIND_DRIVE_CHANGED, KIND_ENDOCRINE_TRIGGERED, KIND_EXPLORATION,
-    KIND_GOAL_PROPOSED, KIND_GOAL_RESTORED, KIND_GOAL_TRANSITION, KIND_MEMORY_CONSOLIDATED,
-    KIND_MEMORY_RECALLED, KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN,
-    KIND_MOTIVATION_INTERRUPT, KIND_PLAN_SELECTED, KIND_PLAN_STEP, KIND_PLAN_TRUNCATED,
-    KIND_PROGRESS_WITNESS, KIND_VALUE_CONFLICT, KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION,
-    MODULE_ATTENTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_DECISION, MODULE_ENDOCRINE, MODULE_GOAL,
-    MODULE_MEMORY, MODULE_MOTIVATION, MODULE_NEURAL, MODULE_SOMATIC, MODULE_WORLD,
+    Event, Payload, KIND_ACTION_AUTHORIZATION, KIND_ACTION_OUTCOME, KIND_ATTENTION_DECISION,
+    KIND_ATTENTION_SLEEP, KIND_AUDIT_FAULT, KIND_CLARIFICATION_REQUESTED, KIND_COMMITMENT_SWITCH,
+    KIND_DECISION_DENIED, KIND_DECISION_MADE, KIND_DRIVE_CHANGED, KIND_ENDOCRINE_TRIGGERED,
+    KIND_EXPLORATION, KIND_GOAL_PROPOSED, KIND_GOAL_RESTORED, KIND_GOAL_TRANSITION,
+    KIND_LEARNING_UPDATED, KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED, KIND_MEMORY_REPLAYED,
+    KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT, KIND_PLAN_SELECTED,
+    KIND_PLAN_STEP, KIND_PLAN_TRUNCATED, KIND_PROGRESS_WITNESS, KIND_SANDBOX_EVENT,
+    KIND_VALUE_CONFLICT, KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION, MODULE_ATTENTION,
+    MODULE_AUDIT, MODULE_BRAIN, MODULE_DECISION, MODULE_ENDOCRINE, MODULE_GOAL, MODULE_LEARNING,
+    MODULE_MEMORY, MODULE_MOTIVATION, MODULE_NEURAL, MODULE_SANDBOX, MODULE_SOMATIC, MODULE_WORLD,
 };
 use crate::goal::{
     Goal, GoalDraft, GoalError, GoalLedger, GoalLedgerSnapshot, GoalStatus, GoalTransition,
     GoalTransitionKind,
 };
 use crate::goal_store::{GoalStorePort, InMemoryGoalStore};
+use crate::learning::{LearningFeedback, LearningLedger, LearningUpdate};
+use crate::learning_store::{InMemoryLearningStore, LearningStorePort};
 use crate::memory::{MemoryHistory, MemoryRecord};
 use crate::motivation::MotivationState;
 use crate::ports::{
     InMemoryStore, MaintenanceOutcome, MaintenanceResumeOutcome, MemoryStorePort, PortError,
+};
+use crate::sandbox::{
+    DeterministicSandbox, SandboxError, SandboxEventKind, SandboxOutcome, SandboxZoneKind,
 };
 use crate::scheduler::{LaneId, MultiRateScheduler};
 use crate::somatic::{SomaticField, SomaticSnapshot, SomaticState};
@@ -60,6 +66,10 @@ pub struct RuntimeSnapshot {
     pub last_decision_explored: bool,
     pub decision_explorations: u64,
     pub decision_clarifications: u64,
+    pub sandbox_zones: Option<[u16; 4]>,
+    pub learning_entries: usize,
+    pub learning_updates: u64,
+    pub learning_progress_bp: u16,
 }
 
 pub const DEFAULT_PUMP_BATCH: usize = 1_024;
@@ -133,6 +143,11 @@ pub struct RuntimeStats {
     pub decision_nodes: u64,
     pub decision_truncated: u64,
     pub commitment_switches: u64,
+    pub sandbox_actions: u64,
+    pub sandbox_action_failures: u64,
+    pub learning_updates: u64,
+    pub learning_duplicates: u64,
+    pub learning_store_failures: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,7 +176,11 @@ impl From<PortError> for RuntimeGoalError {
 }
 
 #[derive(Debug)]
-pub struct Runtime<S: MemoryStorePort = InMemoryStore, G: GoalStorePort = InMemoryGoalStore> {
+pub struct Runtime<
+    S: MemoryStorePort = InMemoryStore,
+    G: GoalStorePort = InMemoryGoalStore,
+    L: LearningStorePort = InMemoryLearningStore,
+> {
     clock: LogicalClock,
     publisher: Publisher,
     subscriber: Subscriber,
@@ -172,6 +191,9 @@ pub struct Runtime<S: MemoryStorePort = InMemoryStore, G: GoalStorePort = InMemo
     memory_store: S,
     goals: GoalLedger,
     goal_store: G,
+    learning: LearningLedger,
+    learning_store: L,
+    sandbox: Option<DeterministicSandbox>,
     attention: AttentionManager,
     decision_engine: DecisionEngine,
     committed_goal_id: Option<u64>,
@@ -188,21 +210,23 @@ pub struct Runtime<S: MemoryStorePort = InMemoryStore, G: GoalStorePort = InMemo
     stats: RuntimeStats,
     next_action_id: u32,
     scheduler: MultiRateScheduler,
+    last_learning_progress_bp: u16,
 }
 
 impl Runtime {
     pub fn new(bus_capacity: usize, audit_capacity: usize, memory_capacity: usize) -> Self {
-        Runtime::<InMemoryStore, InMemoryGoalStore>::with_stores(
+        Runtime::<InMemoryStore, InMemoryGoalStore, InMemoryLearningStore>::with_all_stores(
             bus_capacity,
             audit_capacity,
             memory_capacity,
             InMemoryStore::new(memory_capacity),
             InMemoryGoalStore::new(DEFAULT_GOAL_HISTORY_CAPACITY),
+            InMemoryLearningStore::new(),
         )
     }
 }
 
-impl<S: MemoryStorePort> Runtime<S, InMemoryGoalStore> {
+impl<S: MemoryStorePort> Runtime<S, InMemoryGoalStore, InMemoryLearningStore> {
     pub fn with_store(
         bus_capacity: usize,
         audit_capacity: usize,
@@ -219,13 +243,33 @@ impl<S: MemoryStorePort> Runtime<S, InMemoryGoalStore> {
     }
 }
 
-impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
+impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G, InMemoryLearningStore> {
     pub fn with_stores(
         bus_capacity: usize,
         audit_capacity: usize,
         memory_capacity: usize,
         memory_store: S,
         goal_store: G,
+    ) -> Self {
+        Self::with_all_stores(
+            bus_capacity,
+            audit_capacity,
+            memory_capacity,
+            memory_store,
+            goal_store,
+            InMemoryLearningStore::new(),
+        )
+    }
+}
+
+impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L> {
+    pub fn with_all_stores(
+        bus_capacity: usize,
+        audit_capacity: usize,
+        memory_capacity: usize,
+        memory_store: S,
+        goal_store: G,
+        learning_store: L,
     ) -> Self {
         let (publisher, subscriber) = bounded_channel(bus_capacity);
         Runtime {
@@ -239,6 +283,9 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
             memory_store,
             goals: GoalLedger::new(DEFAULT_GOAL_CAPACITY, DEFAULT_GOAL_HISTORY_CAPACITY),
             goal_store,
+            learning: LearningLedger::new(),
+            learning_store,
+            sandbox: None,
             attention: AttentionManager::default(),
             decision_engine: DecisionEngine::default(),
             committed_goal_id: None,
@@ -255,7 +302,37 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
             progress_witness_generation: 0,
             next_action_id: 1,
             scheduler: MultiRateScheduler::default(),
+            last_learning_progress_bp: 0,
         }
+    }
+
+    pub fn with_sandbox(mut self, sandbox: DeterministicSandbox) -> Self {
+        // 配置时即把 sandbox 四区绝对水位镜像到内存驱动，保证首次 decide 前就看到初始水位；
+        // 持久化在首次行动/注入时经账本提交完成。
+        let mut drives = self.goals.drives();
+        Self::apply_sandbox_mirror(&mut drives, &sandbox);
+        *self.goals.drives_mut() = drives;
+        self.sandbox = Some(sandbox);
+        self
+    }
+
+    /// 以 sandbox 四区为权威源镜像驱动：Threat/Uncertainty/Maintenance 取对应区域绝对水位，
+    /// Energy = 10_000 - Resource；Commitment 保持不变。
+    fn apply_sandbox_mirror(drives: &mut DriveState, sandbox: &DeterministicSandbox) {
+        let _ = drives.set(
+            DriveKind::Threat,
+            sandbox.zone(SandboxZoneKind::Threat).level_bp,
+        );
+        let _ = drives.set(
+            DriveKind::Uncertainty,
+            sandbox.zone(SandboxZoneKind::Uncertainty).level_bp,
+        );
+        let _ = drives.set(
+            DriveKind::Maintenance,
+            sandbox.zone(SandboxZoneKind::Maintenance).level_bp,
+        );
+        let energy = 10_000u16.saturating_sub(sandbox.zone(SandboxZoneKind::Resource).level_bp);
+        let _ = drives.set(DriveKind::Energy, energy);
     }
 
     pub fn with_attention_config(mut self, config: AttentionConfig) -> Self {
@@ -270,6 +347,87 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
 
     pub fn decision_engine(&self) -> &DecisionEngine {
         &self.decision_engine
+    }
+
+    pub fn sandbox(&self) -> Option<&DeterministicSandbox> {
+        self.sandbox.as_ref()
+    }
+
+    pub fn sandbox_mut(&mut self) -> Option<&mut DeterministicSandbox> {
+        self.sandbox.as_mut()
+    }
+
+    pub fn learning(&self) -> &LearningLedger {
+        &self.learning
+    }
+
+    /// Restores the learning ledger from the durable store. Returns the
+    /// number of recovered entries.
+    pub fn restore_learning(&mut self) -> Result<usize, PortError> {
+        let snapshot = match self.learning_store.load_learning() {
+            Ok(Some(snapshot)) => snapshot,
+            Ok(None) => return Ok(0),
+            Err(error) => {
+                self.stats.learning_store_failures += 1;
+                self.record_learning_fault(error, 0);
+                return Err(error);
+            }
+        };
+        match self.learning.restore(snapshot) {
+            Ok(entries) => {
+                let event = self.clock.make_event(
+                    MODULE_LEARNING,
+                    MODULE_AUDIT,
+                    KIND_LEARNING_UPDATED,
+                    Payload::new(entries as u64, self.learning.last_outcome_id(), 0, 0),
+                );
+                self.audit.push(event);
+                Ok(entries)
+            }
+            Err(_) => {
+                self.stats.learning_store_failures += 1;
+                let error = PortError::Corrupted;
+                self.record_learning_fault(error, 0);
+                Err(error)
+            }
+        }
+    }
+
+    /// Injects a bounded zone event into the sandbox and audits it. Returns the
+    /// sandbox evidence token, or `0` when no sandbox is configured or the durable
+    /// ledger commit fails (the sandbox candidate is rolled back and nothing advances).
+    pub fn inject_sandbox_event(&mut self, kind: SandboxEventKind, amount_bp: u16) -> u64 {
+        let Some(original) = self.sandbox else {
+            return 0;
+        };
+        let mut candidate = original;
+        let evidence = candidate.inject_event(kind, amount_bp, self.clock.now_ns());
+
+        // 副本账本按新沙箱水位镜像，一次 `replace_goal_snapshot` 原子提交；失败时真实
+        // 账本与 sandbox 候选都不落地，记 goal store fault 并返回 0。
+        let mut staged = self.goals.clone();
+        let mut mirrored = staged.drives();
+        Self::apply_sandbox_mirror(&mut mirrored, &candidate);
+        *staged.drives_mut() = mirrored;
+        let snapshot = staged.snapshot();
+        if let Err(error) = self.goal_store.replace_goal_snapshot(&snapshot) {
+            self.stats.goal_store_failures += 1;
+            self.stats.drive_update_failures += 1;
+            self.record_goal_fault(error, 0, kind.code() as u64);
+            return 0;
+        }
+        self.goals = staged;
+        self.stats.drive_updates += 1;
+        *self.sandbox.as_mut().expect("sandbox present") = candidate;
+
+        let event = self.clock.make_event(
+            MODULE_SANDBOX,
+            MODULE_NEURAL,
+            KIND_SANDBOX_EVENT,
+            Payload::new(kind.code() as u64, amount_bp as u64, evidence, 0),
+        );
+        self.audit.push(event);
+        evidence
     }
 
     pub fn publisher(&self) -> Publisher {
@@ -305,7 +463,7 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
     }
 
     pub fn drives(&self) -> DriveState {
-        self.goals.drives()
+        self.effective_drives()
     }
 
     pub fn attention(&self) -> &AttentionManager {
@@ -793,7 +951,7 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
             goal_len: self.goals.len(),
             active_goal_len: self.goals.active_len(),
             goal_transition_len: self.goals.transitions().count(),
-            drive_total_pressure: self.goals.drives().total_pressure(),
+            drive_total_pressure: self.drives().total_pressure(),
             attention_focus_len: self.attention.focus_len(),
             attention_queue_len: self.attention.queue_len(),
             attention_no_progress_cycles: self.attention.stats().no_progress_cycles,
@@ -803,6 +961,13 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
             last_decision_explored: self.last_decision_explored,
             decision_explorations: self.stats.decision_explorations,
             decision_clarifications: self.stats.decision_clarifications,
+            sandbox_zones: self
+                .sandbox
+                .as_ref()
+                .map(|sandbox| sandbox.zones().map(|zone| zone.level_bp)),
+            learning_entries: self.learning.len(),
+            learning_updates: self.learning.updates_count(),
+            learning_progress_bp: self.last_learning_progress_bp,
         }
     }
 
@@ -941,6 +1106,7 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
                     self.stats.outputs_dropped += 1;
                 }
                 self.outputs.push_back(event);
+                self.handle_sandbox_action(event);
             }
             _ => {}
         }
@@ -1160,8 +1326,19 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
         outcome
     }
 
+    /// 只读兜底：克隆当前驱动后，若配置沙箱则用沙箱四区绝对水位覆盖。决策上下文与
+    /// 学习反馈上下文都以它为准，避免 with_sandbox 初始值、restore_goals 覆盖后、首次
+    /// 反馈之间漏掉 zone 水位。
+    fn effective_drives(&self) -> DriveState {
+        let mut drives = self.goals.drives();
+        if let Some(sandbox) = self.sandbox {
+            Self::apply_sandbox_mirror(&mut drives, &sandbox);
+        }
+        drives
+    }
+
     fn decision_context(&self, world_threat_bp: u16, novel_evidence: bool) -> DecisionContext {
-        let drives = self.goals.drives();
+        let drives = self.effective_drives();
         let mut active_goal: Option<Goal> = None;
         for goal in self
             .goals
@@ -1182,35 +1359,50 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
             progress_bp: goal.progress_bp,
             review_at_ns: goal.review_at_ns,
         });
-        let energy_bp =
+        // 配置沙箱时以 sandbox 三区为权威源：Threat 仍与外部世界威胁取 max（外部威胁
+        // 不能被沙箱低值覆盖）；Uncertainty/Maintenance 取沙箱镜像。能量可用度仍取躯体
+        // 能量（驱动区 Energy 是压力水位，语义相反，不进决策可用度门槛）。
+        let somatic_energy =
             ((self.somatic.snapshot().energy.clamp(0.0, 100.0) / 100.0) * 10_000.0).round() as u16;
         let threat_bp = drives.get(DriveKind::Threat).max(world_threat_bp);
-        let uncertainty_bp = if novel_evidence {
-            drives.get(DriveKind::Uncertainty).max(5_000)
-        } else {
-            drives.get(DriveKind::Uncertainty)
-        };
+        let uncertainty_bp = drives.get(DriveKind::Uncertainty);
         let maintenance_bp = drives.get(DriveKind::Maintenance);
+        let energy_bp = somatic_energy;
+        let uncertainty_bp = if novel_evidence {
+            uncertainty_bp.max(5_000)
+        } else {
+            uncertainty_bp
+        };
         let abandon_recommended = active_goal.is_some_and(|goal| {
             goal.progress_bp < 10_000
                 && ((energy_bp < 1_000 && maintenance_bp >= 8_000)
                     || (threat_bp >= 9_000 && goal.priority_bp <= 5_000))
         });
+        let state = PlanState {
+            goal_progress_bp: active_goal.map_or(0, |goal| goal.progress_bp),
+            threat_bp: drives.get(DriveKind::Threat).max(world_threat_bp),
+            uncertainty_bp,
+            energy_bp,
+            maintenance_bp,
+            evidence: self.memory.len() as u64,
+        };
+        let learning = self.learning.hint(
+            ActionKind::Observe,
+            active_goal.and_then(|goal| self.goals.goal(goal.id).map(|goal| goal.kind)),
+            state.threat_bp,
+            state.uncertainty_bp,
+            state.energy_bp,
+            state.maintenance_bp,
+        );
         DecisionContext {
             now_ns: self.clock.now_ns(),
-            state: PlanState {
-                goal_progress_bp: active_goal.map_or(0, |goal| goal.progress_bp),
-                threat_bp: drives.get(DriveKind::Threat).max(world_threat_bp),
-                uncertainty_bp,
-                energy_bp,
-                maintenance_bp,
-                evidence: self.memory.len() as u64,
-            },
+            state,
             active_goal,
             committed_goal_id: self.committed_goal_id,
             next_review_ns: self.next_decision_review_ns,
             memory_evidence: self.memory.len() as u64,
             abandon_recommended,
+            learning,
         }
     }
 
@@ -1382,13 +1574,14 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
                     }
                     self.audit.push(authorization);
                     if authorized {
+                        let reversible_bit = if option.reversible { 1u64 << 32 } else { 0 };
                         let mut action = self.clock.make_event(
                             MODULE_ACTION,
                             MODULE_WORLD,
                             KIND_WORLD_ACTION,
                             Payload::new(
                                 candidate.id as u64,
-                                candidate.risk.to_bits() as u64,
+                                reversible_bit | candidate.risk.to_bits() as u64,
                                 option.kind.code() as u64,
                                 option.goal_id.unwrap_or(0),
                             ),
@@ -1551,7 +1744,22 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
             }
         }
 
-        let context = self.decision_context(threat_bp, novelty_bp > 0);
+        // 配置沙箱时先把世界事件镜像进沙箱区域：威胁注入 Threat，新证据注入
+        // Uncertainty=5_000（与 novel 决策门槛一致）。注入返回 0（账本提交失败）时，
+        // 对应上下文输入按未注入处理，避免选择零效果动作。
+        let mut context_threat_bp = threat_bp;
+        let mut context_novel = novelty_bp > 0;
+        if self.sandbox.is_some() {
+            if threat_bp > 0 && self.inject_sandbox_event(SandboxEventKind::Threat, threat_bp) == 0
+            {
+                context_threat_bp = 0;
+            }
+            if context_novel && self.inject_sandbox_event(SandboxEventKind::Uncertainty, 5_000) == 0
+            {
+                context_novel = false;
+            }
+        }
+        let context = self.decision_context(context_threat_bp, context_novel);
         let outcome = self.decision_engine.decide(context);
         self.record_decision_outcome(&outcome, event.id);
         if outcome.disposition.is_effective() {
@@ -1561,6 +1769,352 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
             witness = witness.union(ProgressWitness::TERMINATED);
         }
         self.record_progress_witness(witness);
+    }
+
+    /// Decodes a published world action against the configured sandbox, runs the
+    /// second safety gate, feeds the outcome back into the learning ledger, and
+    /// commits the resulting physical state. Without a sandbox configured the
+    /// action remains an audit/output entry only.
+    ///
+    /// The sandbox is `Copy`: the action executes against a detached candidate.
+    /// The durable learning update and ledger `apply` both succeed before the
+    /// real sandbox (and its `last_action_id` / `next_outcome_id`) is written
+    /// back, so a store failure leaves the real sandbox untouched and the action
+    /// can be retried without a `DuplicateAction`.
+    fn handle_sandbox_action(&mut self, event: Event) {
+        let Some(original) = self.sandbox else {
+            return;
+        };
+        let mut candidate = original;
+        let action_id = event.payload.word(0) as u32;
+        let encoded_risk = event.payload.word(1);
+        let risk = f32::from_bits(encoded_risk as u32);
+        // bit32 携带 reversible；旧事件无该位，按不可逆安全默认。
+        let reversible = (encoded_risk >> 32) & 1 == 1;
+        let kind = match ActionKind::from_code(event.payload.word(2) as u16) {
+            Some(kind) => kind,
+            None => {
+                self.stats.sandbox_action_failures += 1;
+                self.record_sandbox_fault(action_id as u64, event.payload.word(2));
+                return;
+            }
+        };
+        let goal_id = match event.payload.word(3) {
+            0 => None,
+            id => Some(id),
+        };
+        // 二次安全门：总线外再按同一动作候选校验一次，保留 reversible 信息。
+        let gate_candidate = ActionCandidate::new(action_id, kind.name(), risk, reversible);
+        if !self.action_gate.authorize(gate_candidate) {
+            self.stats.sandbox_action_failures += 1;
+            self.record_sandbox_fault(action_id as u64, kind.code() as u64);
+            return;
+        }
+        let goal = goal_id.and_then(|id| self.goals.goal(id));
+        // AdvanceGoal 必须指向存在且 Active 的目标；Proposed/Suspended/Completed/
+        // Abandoned 一律拒绝，且绝不写学习存储，避免候选反馈永久占位造成后续 mismatch。
+        if kind == ActionKind::AdvanceGoal
+            && !goal.is_some_and(|candidate_goal| candidate_goal.status == GoalStatus::Active)
+        {
+            self.stats.sandbox_action_failures += 1;
+            self.record_sandbox_fault(action_id as u64, kind.code() as u64);
+            self.record_outcome_failure(event.id, action_id, kind, SandboxError::InvalidGoal);
+            return;
+        }
+        let goal_kind = goal.map(|candidate_goal| candidate_goal.kind);
+        let now_ns = self.clock.now_ns();
+        let outcome = match candidate.execute(action_id, kind, goal_id, goal_kind, now_ns) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                self.stats.sandbox_action_failures += 1;
+                self.record_sandbox_fault(action_id as u64, kind.code() as u64);
+                self.record_outcome_failure(event.id, action_id, kind, error);
+                return;
+            }
+        };
+
+        let drives = self.effective_drives();
+        let energy_bp =
+            ((self.somatic.snapshot().energy.clamp(0.0, 100.0) / 100.0) * 10_000.0).round() as u16;
+        // 跨会话唯一反馈编号取自学习账本；沙箱 outcome_id 仅作本地审计引用。
+        let feedback = LearningFeedback {
+            outcome_id: self.learning.next_outcome_id(),
+            time_ns: now_ns,
+            action_kind: outcome.action_kind,
+            goal_kind,
+            threat_bp: drives.get(DriveKind::Threat),
+            uncertainty_bp: drives.get(DriveKind::Uncertainty),
+            energy_bp,
+            maintenance_bp: drives.get(DriveKind::Maintenance),
+            reward_bp: outcome.reward_bp as i32,
+            success: outcome.success,
+        };
+
+        // 提交顺序：预览 -> 追加幂等候选更新 -> 账本原子提交（驱动镜像 + 目标进度/完成）
+        // -> 学习账本 apply -> 回写 sandbox。任一步失败都不回写真实 sandbox，
+        // 同 feedback id 可由存储幂等吸收，动作可安全重试。
+        let preview = self.learning.preview(&feedback);
+        let Some(update) = &preview.update else {
+            // 预览未产生候选更新：记故障并返回，不写驱动、不推进学习水位。
+            self.stats.learning_store_failures += 1;
+            self.record_learning_fault(PortError::InvalidTask, feedback.outcome_id);
+            return;
+        };
+        match self.learning_store.append_learning_update(update) {
+            Ok(true) => {}
+            Ok(false) => {
+                // 幂等回放：盘上快照必须与候选更新逐项一致，否则中止，避免盘上/热状态分叉。
+                if !self.learning_store_matches(update) {
+                    self.stats.learning_store_failures += 1;
+                    self.record_learning_fault(PortError::Corrupted, update.outcome_id);
+                    return;
+                }
+            }
+            Err(error) => {
+                self.stats.learning_store_failures += 1;
+                self.record_learning_fault(error, update.outcome_id);
+                return;
+            }
+        }
+
+        // 驱动四区 + 目标进度/完成在同一副本账本内原子提交；失败时真实账本完全不变，
+        // 学习 next_outcome_id 不推进，sandbox 不回写，重试不会双驱动或双进度。
+        if self.commit_outcome_ledger(&outcome, &candidate).is_err() {
+            return;
+        }
+
+        let applied = match self.learning.apply(&feedback) {
+            Ok(applied) => applied,
+            Err(_) => {
+                self.stats.learning_store_failures += 1;
+                self.record_learning_fault(PortError::Corrupted, feedback.outcome_id);
+                return;
+            }
+        };
+
+        // 全部持久化成功后才回写 sandbox 并计数；结果失败（如资源不足）仍计一次尝试。
+        *self.sandbox.as_mut().expect("sandbox present") = candidate;
+        self.stats.sandbox_actions += 1;
+        if !outcome.success {
+            self.stats.sandbox_action_failures += 1;
+        }
+        if applied.duplicate {
+            self.stats.learning_duplicates += 1;
+        } else if applied.update.is_some() {
+            self.stats.learning_updates += 1;
+        }
+        self.last_learning_progress_bp = applied.hint.progress_bp;
+
+        self.commit_sandbox_outcome(&outcome);
+
+        let learning_event = self
+            .clock
+            .make_event(
+                MODULE_LEARNING,
+                MODULE_AUDIT,
+                KIND_LEARNING_UPDATED,
+                Payload::new(
+                    feedback.outcome_id,
+                    applied.hint.progress_bp as u64,
+                    applied.duplicate as u64,
+                    outcome.evidence,
+                ),
+            )
+            .with_parent(event.id);
+        self.audit.push(learning_event);
+    }
+
+    /// 原子提交驱动四区 + 目标进度/完成：克隆账本副本，在副本内按 sandbox 绝对水位镜像
+    /// 驱动，再 `record_progress` 并在同一副本内按需 `complete`（达标只持久化最终快照），最后一次
+    /// `replace_goal_snapshot` 提交；成功后才赋回 `self.goals`。失败时真实账本完全不变，
+    /// sandbox/learning 均不提交，重试不会双驱动或双进度。返回错误时调用方不得回写 sandbox。
+    fn commit_outcome_ledger(
+        &mut self,
+        outcome: &SandboxOutcome,
+        candidate: &DeterministicSandbox,
+    ) -> Result<(), RuntimeGoalError> {
+        let previous = self.goals.drives();
+        let mut staged = self.goals.clone();
+
+        // 驱动以 sandbox 绝对水位镜像，不做 delta 累加；Commitment 保留。
+        let mut mirrored = staged.drives();
+        Self::apply_sandbox_mirror(&mut mirrored, candidate);
+        *staged.drives_mut() = mirrored;
+
+        let mut transitions: Vec<GoalTransition> = Vec::new();
+        let mut completed_goal: Option<u64> = None;
+        if let Some(goal_id) = outcome.goal_id {
+            if outcome.goal_progress_delta_bp > 0 {
+                let reason_code = outcome.action_kind.code();
+                let now_ns = self.clock.now_ns();
+                let progress = staged.record_progress(
+                    goal_id,
+                    outcome.goal_progress_delta_bp,
+                    now_ns,
+                    reason_code,
+                    outcome.evidence,
+                )?;
+                transitions.push(progress);
+                // 达到 target 必须显式完成，不能只截断进度；完成与进度同副本提交。
+                if let Some(goal) = staged.goal(goal_id) {
+                    if goal.status == GoalStatus::Active && goal.progress_bp >= goal.target_bp {
+                        let completed =
+                            staged.complete(goal_id, now_ns, reason_code, outcome.evidence)?;
+                        transitions.push(completed);
+                        completed_goal = Some(goal_id);
+                    }
+                }
+            }
+        }
+
+        let snapshot = staged.snapshot();
+        if let Err(error) = self.goal_store.replace_goal_snapshot(&snapshot) {
+            self.stats.drive_update_failures += 1;
+            self.stats.goal_store_failures += 1;
+            self.record_goal_fault(error, outcome.goal_id.unwrap_or(0), DriveKind::COUNT as u64);
+            return Err(RuntimeGoalError::Store(error));
+        }
+
+        self.goals = staged;
+        self.stats.drive_updates += 1;
+        self.stats.goal_transitions += transitions.len() as u64;
+        // 账本提交成功后补发目标过渡事件，保持审计因果链。
+        for transition in &transitions {
+            self.record_goal_event(transition);
+        }
+
+        let total_delta =
+            i64::from(self.goals.drives().total_pressure()) - i64::from(previous.total_pressure());
+        let drive_event = self.clock.make_event(
+            MODULE_GOAL,
+            MODULE_AUDIT,
+            KIND_DRIVE_CHANGED,
+            Payload::new(
+                DriveKind::COUNT as u64,
+                total_delta as u64,
+                self.goals.drives().total_pressure() as u64,
+                previous.total_pressure() as u64,
+            ),
+        );
+        self.audit.push(drive_event);
+
+        if let Some(goal_id) = completed_goal {
+            if self.committed_goal_id == Some(goal_id) {
+                self.committed_goal_id = None;
+                self.sync_commitment_from_goals();
+            }
+        }
+        Ok(())
+    }
+
+    fn commit_sandbox_outcome(&mut self, outcome: &SandboxOutcome) {
+        let now_ns = self.clock.now_ns();
+
+        let energy_percent = outcome.energy_cost_bp as f32 / 100.0;
+        if energy_percent > 0.0 {
+            self.consume_energy(energy_percent);
+        }
+
+        let record = self
+            .memory
+            .write(now_ns, KIND_ACTION_OUTCOME, outcome.evidence);
+        self.stats.memory_writes += 1;
+        if let Err(error) = self.memory_store.write(record) {
+            self.record_port_fault(error, 0, record);
+        }
+
+        let outcome_event = self.clock.make_event(
+            MODULE_SANDBOX,
+            MODULE_AUDIT,
+            KIND_ACTION_OUTCOME,
+            Payload::new(
+                outcome.outcome_id,
+                outcome.goal_progress_delta_bp as u64,
+                (outcome.success as u64) | ((outcome.action_kind.code() as u64) << 16),
+                outcome.evidence,
+            ),
+        );
+        self.audit.push(outcome_event);
+
+        // 有效见证要求成功且至少有一类状态水位发生实际变化；零水位外部动作不产生有效见证。
+        let has_effect = outcome.success
+            && (outcome.goal_progress_delta_bp > 0
+                || outcome.threat_delta_bp != 0
+                || outcome.uncertainty_delta_bp != 0
+                || outcome.maintenance_delta_bp != 0
+                || outcome.resource_delta_bp != 0);
+        let mut witness = ProgressWitness::NEW_EVIDENCE;
+        if has_effect {
+            witness = witness.union(ProgressWitness::EFFECTIVE_DECISION);
+        }
+        self.record_progress_witness(witness);
+    }
+
+    fn record_sandbox_fault(&mut self, action_id: u64, content: u64) {
+        let event = self.clock.make_event(
+            MODULE_SANDBOX,
+            MODULE_AUDIT,
+            KIND_AUDIT_FAULT,
+            Payload::new(action_id, 0, content, 0),
+        );
+        self.audit.push(event);
+    }
+
+    fn record_outcome_failure(
+        &mut self,
+        parent_id: u32,
+        action_id: u32,
+        kind: ActionKind,
+        error: SandboxError,
+    ) {
+        let mut event = self.clock.make_event(
+            MODULE_SANDBOX,
+            MODULE_AUDIT,
+            KIND_ACTION_OUTCOME,
+            Payload::new(
+                0,
+                action_id as u64,
+                (kind.code() as u64) << 16 | (error as u64),
+                0,
+            ),
+        );
+        if parent_id != 0 {
+            event = event.with_parent(parent_id);
+        }
+        self.audit.push(event);
+    }
+
+    /// 校验盘上学习快照与候选更新逐项一致：水位编号、情境 key、期望奖励、快/慢误差、
+    /// 尝试次数与更新时间全部匹配，才允许按幂等回放继续；任一不符返回 false 中止提交。
+    fn learning_store_matches(&mut self, update: &LearningUpdate) -> bool {
+        let Ok(Some(snapshot)) = self.learning_store.load_learning() else {
+            return false;
+        };
+        if snapshot.last_outcome_id != update.outcome_id {
+            return false;
+        }
+        let Some(entry) = snapshot
+            .entries
+            .iter()
+            .find(|entry| entry.key == update.key)
+        else {
+            return false;
+        };
+        entry.expected_reward_bp == update.expected_reward_bp
+            && entry.fast_error_bp == update.fast_error_bp
+            && entry.slow_error_bp == update.slow_error_bp
+            && entry.attempts == update.attempts
+            && entry.updated_at_ns == update.time_ns
+    }
+
+    fn record_learning_fault(&mut self, error: PortError, record_id: u64) {
+        let event = self.clock.make_event(
+            MODULE_LEARNING,
+            MODULE_AUDIT,
+            KIND_AUDIT_FAULT,
+            Payload::new(record_id, error.code(), 0, 0),
+        );
+        self.audit.push(event);
     }
 }
 

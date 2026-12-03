@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 
 use crate::action::{ActionCandidate, ActionGate};
+use crate::learning::LearningHint;
 
 pub const DEFAULT_MAX_DEPTH: usize = 3;
 pub const DEFAULT_MAX_NODES: usize = 64;
@@ -415,6 +416,7 @@ pub struct DecisionContext {
     pub next_review_ns: u64,
     pub memory_evidence: u64,
     pub abandon_recommended: bool,
+    pub learning: LearningHint,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -627,13 +629,52 @@ impl DecisionEngine {
                         ambiguity_bp: u16,
                         consequence_bp: u16,
                         clarification: Option<ClarificationRequest>,
-                        ledgers: ValueLedgers,
+                        mut ledgers: ValueLedgers,
                         effect: StateEffect| {
             let repeat_key = ((kind.code() as u64) << 32)
                 ^ goal_id.unwrap_or(0)
                 ^ clarification.map_or(0, |request| request.question_code as u64)
                 ^ context.now_ns
                 ^ context.memory_evidence.rotate_left(17);
+            // 学习指导以 5_000 bp 为中性点：偏差按该动作置信度缩放后只并入主账本。
+            // 默认提示（无学习）价值 5_000、置信度 0，偏差为 0，保持 M23 基线不变。
+            let index = kind.code() as usize;
+            let learned_value = context
+                .learning
+                .action_value_bp
+                .get(index)
+                .copied()
+                .unwrap_or(5_000);
+            let learned_confidence = context
+                .learning
+                .action_confidence_bp
+                .get(index)
+                .copied()
+                .unwrap_or(0);
+            let deviation = learned_value as i32 - 5_000;
+            let scaled = deviation.saturating_mul(learned_confidence as i32) / 10_000;
+            let primary = match kind {
+                ActionKind::AdvanceGoal | ActionKind::MitigateThreat => Some(LedgerKind::Goal),
+                ActionKind::Observe | ActionKind::RequestConfirmation => {
+                    Some(LedgerKind::Information)
+                }
+                ActionKind::Maintain => Some(LedgerKind::Maintenance),
+                _ => None,
+            };
+            if let Some(primary) = primary {
+                let current = ledgers.get(primary);
+                let next = if scaled >= 0 {
+                    current.saturating_add(scaled as u16).min(10_000)
+                } else {
+                    current.saturating_sub((-scaled) as u16)
+                };
+                match primary {
+                    LedgerKind::Goal => ledgers.goal_bp = next,
+                    LedgerKind::Information => ledgers.information_bp = next,
+                    LedgerKind::Maintenance => ledgers.maintenance_bp = next,
+                    _ => {}
+                }
+            }
             let option = ActionOption {
                 id: next_id,
                 kind,
@@ -701,8 +742,10 @@ impl DecisionEngine {
             );
         }
         if context.state.uncertainty_bp >= 2_000 && context.state.energy_bp >= 300 {
-            let information_bp =
-                3_000u16.saturating_sub((context.memory_evidence.min(100) as u16) * 10);
+            let information_bp = 3_000u16
+                .saturating_sub((context.memory_evidence.min(100) as u16) * 10)
+                .saturating_add(context.learning.progress_bp)
+                .min(10_000);
             push(
                 ActionKind::Observe,
                 None,
@@ -1249,6 +1292,7 @@ mod tests {
             next_review_ns: 0,
             memory_evidence: 0,
             abandon_recommended: false,
+            learning: LearningHint::default(),
         }
     }
 

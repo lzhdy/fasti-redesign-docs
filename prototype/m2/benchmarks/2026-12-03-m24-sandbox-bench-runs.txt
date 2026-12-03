@@ -1,0 +1,35 @@
+FasTI M24 sandbox+learning benchmark raw output
+Date: 2026-12-03
+Environment: 云主机 Linux x86_64 (Debian 6.6.95), 4 vCPU, 8128 MiB RAM, Rust 1.100.1 / Cargo 1.100.1
+Command: cargo run --release -p fasti-bench -- --mode sandbox --iterations 20000
+Bench mode: direct DeterministicSandbox + LearningLedger microbench (execute -> preview/apply),
+             four action kinds rotated; zones refilled before a resource-exhausted action.
+
+=== Final acceptance rounds (final code tree) ===
+Round 1:
+FasTI M24 sandbox+learning benchmark
+iterations=20000
+sandbox_actions=20000
+learning_updates=20000
+sandbox_cycle: count=20000 p50=0.429us p95=0.530us p99=0.656us p99.9=4.029us max=17.036us throughput=1989183/s
+
+=== Final acceptance round 2 ===
+FasTI M24 sandbox+learning benchmark
+iterations=20000
+sandbox_actions=20000
+learning_updates=20000
+sandbox_cycle: count=20000 p50=0.430us p95=0.529us p99=0.664us p99.9=4.102us max=40.841us throughput=1971641/s
+
+=== Final acceptance round 3 ===
+FasTI M24 sandbox+learning benchmark
+iterations=20000
+sandbox_actions=20000
+learning_updates=20000
+sandbox_cycle: count=20000 p50=0.434us p95=0.629us p99=0.740us p99.9=4.546us max=20.555us throughput=1908922/s
+
+p99 range: 0.656-0.740 us
+
+=== Final verify result ===
+verify.sh exit 0: cargo fmt check, 222 tests (123 unit + 80 integration + 19 maintenance),
+all existing benchmarks, M24 20k smoke (sandbox_actions=20000 learning_updates=20000),
+and maintenance/Python self-tests passed. Verify smoke p99 was 0.699 us.

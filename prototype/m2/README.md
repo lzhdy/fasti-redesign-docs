@@ -61,11 +61,14 @@ prototype/m2/
 │   │   │   ├── action.rs      行动候选与门控
 │   │   │   ├── attention.rs   Appraisal、有界注意工作记忆与进展见证
 │   │   │   ├── decision.rs    八账本决策、受限短程规划、仲裁与种子探索
+│   │   │   ├── sandbox.rs      确定性四区沙箱、有界动作效果与证据令牌
+│   │   │   ├── learning.rs     情境分桶期望奖励/快慢误差 EMA 账本与有界淘汰
+│   │   │   ├── learning_store.rs  学习存储端口、内存/文件假实现与有界压缩
 │   │   │   ├── audit.rs       有界只读审计环
-│   │   │   └── runtime.rs     最小闭环组合根
+│   │   │   └── runtime.rs     最小闭环组合根（记忆/目标/学习三存储泛型）
 │   │   └── tests/             跨模块契约测试（含过载/断连/有界输出/真实进程崩溃）
 │   └── fasti-bench/
-│       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal/maintenance-journal-compact/goals/attention/decision 十六种基准模式
+│       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal/maintenance-journal-compact/goals/attention/decision/sandbox 十七种基准模式
 │   └── fasti-maintenance/
 │       ├── src/main.rs             L5 独立维护进程入口（支持 --detached）
 │       ├── src/lib.rs              accept/resume/compact/status/health/quit 行协议
@@ -180,6 +183,14 @@ cargo run --release -p fasti-bench -- --mode attention --iterations 200000
 ```powershell
 cargo run --release -p fasti-bench -- --mode decision --iterations 200000
 ```
+
+沙箱行动与情境学习基准：
+
+```powershell
+cargo run --release -p fasti-bench -- --mode sandbox --iterations 20000
+```
+
+烟测要求输出包含 `iterations=20000`，且 `sandbox_actions`、`learning_updates` 与迭代数同量级；若计数仍停留在个位数/低十位（Runtime 空转模式），判定基准未覆盖真实行动与学习路径，不得视为通过。
 
 L5 独立维护进程与 Python 编排：
 
@@ -435,6 +446,22 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】Runtime 已接入决策上下文、世界事件行动选择、计划/逐步/拒绝/冲突/截断/探索/询问/承诺切换审计、快照和统计；Wait/Sleep/Drop 不再伪造有效决策见证。154 项测试及全量 verify 通过，其中 10 项决策 Runtime 集成测试覆盖安全拒绝不达总线、目标计划、截断、询问、回放、空决策、放弃和承诺切换。20 万次决策周期 Release 基准连续 3 轮 p99 为 11.630–12.632 μs，p99.9 为 18.157–19.756 μs。详细报告见 `benchmarks/2026-12-03-m23-decision.md`，原始输出见 `benchmarks/m23-decision-bench-runs.txt` 与 `benchmarks/m23-lifecycle-verify.txt`。
 
 【工程约束】M23 只执行计划首步，后续步骤按新状态重新规划；询问使用稳定问题码而非自然语言。行动结果反馈、信用分配和在线学习留待 M24。当前不引入大模型、自然语言、网络、多智能体、真实机器人或多写者。
+
+## M24 确定性四区沙箱与有界情境学习（2026-12-03）
+
+【实读】新增 `DeterministicSandbox`：维护 Resource、Threat、Uncertainty、Maintenance 四个水位区，取值 0..=10,000 bp，只做确定性整数运算，无 I/O、无随机数、无浮点。可执行动作覆盖 Observe、AdvanceGoal、MitigateThreat、Maintain；每类动作产生奖励基点、目标进度增量、各区水位增量、能量成本与 FNV-1a 证据令牌。重复或回退的动作编号返回 `DuplicateAction`，Wait/Sleep/RequestConfirmation/AbandonGoal 返回 `UnsupportedAction`，缺目标信息的推进动作返回 `InvalidGoal`，状态不前进。
+
+【实读】新增 `LearningLedger`：情境 key 由动作（4bit）、目标类型（3bit，缺失占 7）与四区水位各 2bit 打包；条目维护期望奖励、快速/慢速误差 EMA、尝试次数和创建/更新时间。置信度由尝试次数有界增长到 10,000 bp；指导解析逐级回退到精确情境、同动作同目标、同动作全局，回退层按尝试次数最多 → 最近更新 → key 最小确定性选取单条，不做跨情境统计聚合；各动作槽位独立解析，不跨动作混桶。条目容量默认 256、近期更新窗口默认 64；容量满时按尝试次数最少 → 更新时间最旧 → key 最小确定性淘汰。快照携带 `next_outcome_id`/`last_outcome_id`/`updates_count` 与条目，恢复时校验编号水位、条目升序和 key 位段一致。
+
+【实读】`Runtime` 扩展为 `Runtime<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort>` 第三存储泛型；`LearningStorePort` 提供 `load_learning`、`append_learning_update`、`replace_learning_snapshot`，配套 `InMemoryLearningStore` 与 `FileLearningStore`。文件格式头为 `FASTI-LEARNING-V1`，追加 `U` 更新行、镜像 `E` 条目行；重复 `outcome_id`（<= last）幂等返回 `Ok(false)`；追加按行同步，快照替换走临时文件 + `sync_all` + 原子 rename；追加日志达到 1,024 行后 best-effort 压缩为条目镜像；压缩失败保留高水位计数，下次追加再试，且当前无 compaction failure 计数，持续失败时 `U` 行可能无界增长，需运维监控。条目容量与近期更新窗口有界。`Runtime::restore_learning` 从存储恢复账本，失败只记 `learning_store_failures` 与因果审计故障，不覆盖热状态。`sandbox_mut()` 是低层逃生口；直接改动沙箱后，`drives()` 与决策上下文会按最新四区水位镜像，但审计、学习候选与目标账本仍须通过正规 Runtime 动作/注入路径更新。
+
+【实读】反馈编号取自学习账本 `next_outcome_id`（跨会话持久、单调递增）；沙箱 `outcome_id` 仅作本地审计引用，重启后从 1 开始。动作离开总线后在沙箱执行前再过一次同一 `ActionGate`（二次安全门），保留可逆性位。驱动以沙箱四区为权威源镜像：Threat/Uncertainty/Maintenance 取绝对水位，Energy = 10,000 − Resource，Threat 取沙箱水位与世界威胁的较大者，Commitment 保留；驱动按绝对水位镜像，不做 delta 累加。目标推进达到 target 时，在同一副本账本内先 `record_progress` 再显式 `complete`，完成与进度同副本提交，不只截断进度。
+
+【实读】提交顺序为：学习预览 → 追加幂等候选更新 → 驱动四区与目标进度/完成在副本账本内批量落盘 → 学习账本 apply → 全部成功后才回写真实沙箱并计数。学习追加或目标提交失败时，真实沙箱与热目标/驱动账本均不提交，热学习编号不推进；`learning.apply` 位于目标提交之后，若其失败则目标可能已提交（preview 已校验，正常路径不应触发），真实沙箱仍不回写。学习存储可能已保留幂等候选更新，重试时逐项校验后吸收，同反馈可安全重试且不会触发 `DuplicateAction`；结果失败（如资源不足）仍计一次尝试。`RuntimeStats` 新增 `sandbox_actions`、`sandbox_action_failures`、`learning_updates`、`learning_duplicates`、`learning_store_failures`；`RuntimeSnapshot` 新增 `sandbox_zones`、`learning_entries`、`learning_updates`、`learning_progress_bp`。审计事件覆盖 `KIND_SANDBOX_EVENT`、`KIND_ACTION_OUTCOME`、`KIND_LEARNING_UPDATED`、`KIND_DRIVE_CHANGED` 与 `KIND_AUDIT_FAULT`。
+
+【实读】222 项测试及全量 `verify.sh` 通过；20,000 次沙箱+学习 Release 基准连续 3 轮均执行 20,000 次真实动作与学习更新，p50 为 0.429–0.434 μs、p95 为 0.529–0.629 μs、p99 为 0.656–0.740 μs、吞吐为 1.91–1.99 M 次/秒。详细报告与原始输出见 `benchmarks/2026-12-03-m24-sandbox-learning.md` 和 `benchmarks/2026-12-03-m24-sandbox-bench-runs.txt`。
+
+【工程约束】沙箱是纯内存确定性假实现，不接大模型、自然语言、网络、真实机器人、多智能体或多写者；文件学习端口仍只作为 L5/独立维护进程的持久化边界，不进入 L0/L1 热路径，不宣称父目录 fsync 或断电级持久化。Sandbox Resource 没有自动恢复或 Rest 动作，长时间运行必须由外部 `inject_sandbox_event(Resource, ...)` 回补；当前实现不是资源自持闭环。
 
 ## 与 M1 的关系
 

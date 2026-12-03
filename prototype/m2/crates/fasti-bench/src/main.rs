@@ -7,11 +7,13 @@ use std::thread;
 use std::time::Instant;
 
 use fasti_core::{
-    bounded_channel, Appraisal, AttentionCandidate, AttentionConfig, AttentionDecisionKind,
-    AttentionManager, AttentionSource, DecisionContext, DecisionEngine, DecisionPolicy, Event,
-    FileMemoryStore, GoalDraft, GoalKind, GoalLedger, GoalOrigin, InMemoryStore, MemoryHistory,
+    bounded_channel, ActionKind, Appraisal, AttentionCandidate, AttentionConfig,
+    AttentionDecisionKind, AttentionManager, AttentionSource, DecisionContext, DecisionEngine,
+    DecisionPolicy, DeterministicSandbox, Event, FileMemoryStore, GoalDraft, GoalKind, GoalLedger,
+    GoalOrigin, InMemoryStore, LearningFeedback, LearningHint, LearningLedger, MemoryHistory,
     MemoryRecord, MemoryStorePort, MultiRateScheduler, Payload, PlanState, ProgressWitness,
-    Runtime, RuntimeStats, KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_NEURAL, MODULE_WORLD,
+    Runtime, RuntimeStats, SandboxEventKind, SandboxZoneKind, KIND_WORLD_ACTION, KIND_WORLD_EVENT,
+    MODULE_NEURAL, MODULE_WORLD,
 };
 
 #[derive(Debug)]
@@ -57,6 +59,7 @@ enum Mode {
     Goals,
     Attention,
     Decision,
+    Sandbox,
 }
 
 impl Default for BenchArgs {
@@ -246,6 +249,7 @@ fn bench_decision(iterations: usize) {
             next_review_ns: index as u64 * 1_000_000 + 1_000_000,
             memory_evidence: index as u64,
             abandon_recommended: index % 257 == 0,
+            learning: LearningHint::default(),
         };
         let tick = Instant::now();
         let outcome = engine.decide(context);
@@ -264,6 +268,104 @@ fn bench_decision(iterations: usize) {
     println!(
         "decision_state: nodes={nodes} truncated={truncated} explorations={explorations} last={last:?}"
     );
+}
+
+fn bench_sandbox(iterations: usize) {
+    assert!(iterations > 0, "iterations must be > 0");
+    // 直连确定性沙箱 + 学习账本微基准：四类动作轮换，按需回补区域水位，保证每次迭代都
+    // 有真实 execute 与学习反馈；Runtime 闭环烟测放在 verify，避免目标完成后空转。
+    let mut sandbox = DeterministicSandbox::with_levels(10_000, 2_000, 2_000, 2_000);
+    let mut ledger = LearningLedger::new();
+    let rotation = [
+        ActionKind::AdvanceGoal,
+        ActionKind::MitigateThreat,
+        ActionKind::Observe,
+        ActionKind::Maintain,
+    ];
+
+    let mut samples = Vec::with_capacity(iterations);
+    let mut actions_executed = 0usize;
+    let mut learning_updates = 0usize;
+    let mut now_ns = 1u64;
+    let start = Instant::now();
+
+    for i in 0..iterations {
+        let kind = rotation[i % rotation.len()];
+        // 回补将要被消耗的区域，避免动作因水位不足失败。
+        match kind {
+            ActionKind::AdvanceGoal => {
+                if sandbox.zone(SandboxZoneKind::Resource).level_bp < 1_000 {
+                    sandbox.inject_event(SandboxEventKind::Resource, 5_000, now_ns);
+                }
+            }
+            ActionKind::MitigateThreat => {
+                if sandbox.zone(SandboxZoneKind::Threat).level_bp < 1_000 {
+                    sandbox.inject_event(SandboxEventKind::Threat, 3_000, now_ns);
+                }
+            }
+            ActionKind::Maintain => {
+                if sandbox.zone(SandboxZoneKind::Maintenance).level_bp < 1_000 {
+                    sandbox.inject_event(SandboxEventKind::Maintenance, 3_000, now_ns);
+                }
+            }
+            ActionKind::Observe => {
+                if sandbox.zone(SandboxZoneKind::Uncertainty).level_bp < 1_000 {
+                    sandbox.inject_event(SandboxEventKind::Uncertainty, 3_000, now_ns);
+                }
+            }
+            _ => {}
+        }
+
+        let goal_id = if kind == ActionKind::AdvanceGoal {
+            Some(1)
+        } else {
+            None
+        };
+        let goal_kind = if kind == ActionKind::AdvanceGoal {
+            Some(GoalKind::Resource)
+        } else {
+            None
+        };
+
+        let tick = Instant::now();
+        let outcome = match sandbox.execute(i as u32 + 1, kind, goal_id, goal_kind, now_ns) {
+            Ok(outcome) => outcome,
+            Err(_) => {
+                samples.push(tick.elapsed().as_nanos());
+                now_ns += 1;
+                continue;
+            }
+        };
+        actions_executed += 1;
+
+        let feedback = LearningFeedback {
+            outcome_id: ledger.next_outcome_id(),
+            time_ns: now_ns,
+            action_kind: outcome.action_kind,
+            goal_kind,
+            threat_bp: sandbox.zone(SandboxZoneKind::Threat).level_bp,
+            uncertainty_bp: sandbox.zone(SandboxZoneKind::Uncertainty).level_bp,
+            energy_bp: sandbox.zone(SandboxZoneKind::Resource).level_bp,
+            maintenance_bp: sandbox.zone(SandboxZoneKind::Maintenance).level_bp,
+            reward_bp: outcome.reward_bp as i32,
+            success: outcome.success,
+        };
+        let applied = ledger.apply(&feedback).expect("valid benchmark feedback");
+        if applied.update.is_some() {
+            learning_updates += 1;
+        }
+        black_box(&applied.hint);
+        samples.push(tick.elapsed().as_nanos());
+        now_ns += 1;
+    }
+
+    let elapsed = start.elapsed().as_nanos();
+    let stats = summarize(samples, elapsed);
+    println!("FasTI M24 sandbox+learning benchmark");
+    println!("iterations={iterations}");
+    println!("sandbox_actions={actions_executed}");
+    println!("learning_updates={learning_updates}");
+    print_stats("sandbox_cycle", &stats);
 }
 
 fn bench_attention(iterations: usize) {
@@ -1246,7 +1348,7 @@ fn run_ipc_echo() {
 
 fn print_runtime_stats(name: &str, stats: &RuntimeStats) {
     println!(
-        "{name}: injected={} enqueued={} dropped={} handled={} actions_enqueued={} actions_dropped={} outputs_dropped={} scheduler_ticks={} overload_ticks={} memory_writes={} memory_write_failures={} memory_recalls={} memory_replays={} memory_replay_failures={} memory_restores={} memory_restore_failures={} memory_consolidations={} memory_consolidation_failures={} memory_consolidation_duplicates={} memory_consolidation_batches={} memory_consolidation_batch_failures={} memory_maintenance_journal_failures={} drive_updates={} drive_update_failures={} goal_proposals={} goal_transitions={} goal_restores={} goal_restore_failures={} goal_store_failures={} attention_submitted={} attention_admitted={} attention_preempted={} attention_queued={} attention_degraded={} attention_dropped={} attention_expired={} attention_starvation_promotions={} attention_sleeps={} attention_shelved={} decisions={} decisions_executed={} decisions_waited={} decisions_slept={} decisions_confirmation={} decisions_abandoned={} decisions_dropped={} decision_safety_denied={} decision_ambiguity_denied={} decision_explorations={} decision_clarifications={} decision_nodes={} decision_truncated={} commitment_switches={}",
+        "{name}: injected={} enqueued={} dropped={} handled={} actions_enqueued={} actions_dropped={} outputs_dropped={} scheduler_ticks={} overload_ticks={} memory_writes={} memory_write_failures={} memory_recalls={} memory_replays={} memory_replay_failures={} memory_restores={} memory_restore_failures={} memory_consolidations={} memory_consolidation_failures={} memory_consolidation_duplicates={} memory_consolidation_batches={} memory_consolidation_batch_failures={} memory_maintenance_journal_failures={} drive_updates={} drive_update_failures={} goal_proposals={} goal_transitions={} goal_restores={} goal_restore_failures={} goal_store_failures={} attention_submitted={} attention_admitted={} attention_preempted={} attention_queued={} attention_degraded={} attention_dropped={} attention_expired={} attention_starvation_promotions={} attention_sleeps={} attention_shelved={} decisions={} decisions_executed={} decisions_waited={} decisions_slept={} decisions_confirmation={} decisions_abandoned={} decisions_dropped={} decision_safety_denied={} decision_ambiguity_denied={} decision_explorations={} decision_clarifications={} decision_nodes={} decision_truncated={} commitment_switches={} sandbox_actions={} sandbox_action_failures={} learning_updates={} learning_duplicates={} learning_store_failures={}",
         stats.world_events_injected,
         stats.world_events_enqueued,
         stats.world_events_dropped,
@@ -1300,6 +1402,11 @@ fn print_runtime_stats(name: &str, stats: &RuntimeStats) {
         stats.decision_nodes,
         stats.decision_truncated,
         stats.commitment_switches,
+        stats.sandbox_actions,
+        stats.sandbox_action_failures,
+        stats.learning_updates,
+        stats.learning_duplicates,
+        stats.learning_store_failures,
     );
 }
 
@@ -1329,6 +1436,7 @@ fn parse_args() -> BenchArgs {
                     "goals" => Mode::Goals,
                     "attention" => Mode::Attention,
                     "decision" => Mode::Decision,
+                    "sandbox" => Mode::Sandbox,
                     other => panic!("unknown mode: {other}"),
                 };
                 index += 2;
@@ -1466,6 +1574,10 @@ fn main() {
         Mode::Decision => {
             let iterations = args.iterations.unwrap_or(200_000);
             bench_decision(iterations);
+        }
+        Mode::Sandbox => {
+            let iterations = args.iterations.unwrap_or(20_000);
+            bench_sandbox(iterations);
         }
     }
 }

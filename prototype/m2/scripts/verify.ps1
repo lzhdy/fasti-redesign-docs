@@ -30,6 +30,30 @@ cargo run --release -p fasti-bench -- --mode attention --iterations 20000
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 cargo run --release -p fasti-bench -- --mode decision --iterations 20000
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# M24 sandbox+learning 20,000 次烟测：行动数/学习更新数必须与迭代数同量级。
+# 若 bench 仍是 Runtime 空转模式（计数停留在个位数/低十位），明确失败并报告主控，不得判通过。
+$sandboxOut = Join-Path $env:TEMP "fasti-m24-sandbox-verify.txt"
+& cargo run --release -p fasti-bench -- --mode sandbox --iterations 20000 | Tee-Object -FilePath $sandboxOut
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$sandboxText = Get-Content -LiteralPath $sandboxOut -Raw
+if ($sandboxText -notmatch '(?m)^iterations=20000$') {
+  Write-Error "SANDBOX SMOKE: 输出缺少 iterations=20000"
+  exit 1
+}
+$actions = 0
+$updates = 0
+$am = [regex]::Matches($sandboxText, 'sandbox_actions=(\d+)')
+if ($am.Count) { $actions = [int64]$am[$am.Count - 1].Groups[1].Value }
+$um = [regex]::Matches($sandboxText, 'learning_updates=(\d+)')
+if ($um.Count) { $updates = [int64]$um[$um.Count - 1].Groups[1].Value }
+if ($actions -lt 2000 -or $updates -lt 2000) {
+  Write-Error "SANDBOX SMOKE: sandbox_actions=$actions learning_updates=$updates 未与 iterations=20000 同量级（阈值 2000），疑似 Runtime 空转模式，停止并报告主控"
+  exit 1
+}
+Write-Host "SANDBOX SMOKE: iterations=20000 sandbox_actions=$actions learning_updates=$updates OK"
+Remove-Item -LiteralPath $sandboxOut -ErrorAction SilentlyContinue
+
 cargo build --release -p fasti-maintenance --bins
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 python .\scripts\maintenance_client.py --self-test

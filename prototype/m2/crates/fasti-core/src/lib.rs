@@ -9,10 +9,13 @@ pub mod endocrine;
 pub mod event;
 pub mod goal;
 pub mod goal_store;
+pub mod learning;
+pub mod learning_store;
 pub mod memory;
 pub mod motivation;
 pub mod ports;
 pub mod runtime;
+pub mod sandbox;
 pub mod scheduler;
 pub mod somatic;
 
@@ -37,22 +40,31 @@ pub use decision::{
 pub use drive::{DriveError, DriveKind, DriveState};
 pub use endocrine::{EndocrineChannel, EndocrineSnapshot, EndocrineState};
 pub use event::{
-    Event, Payload, KIND_ACTION_AUTHORIZATION, KIND_ATTENTION_DECISION, KIND_ATTENTION_SLEEP,
-    KIND_AUDIT_FAULT, KIND_CLARIFICATION_REQUESTED, KIND_COMMITMENT_SWITCH, KIND_DECISION_DENIED,
-    KIND_DECISION_MADE, KIND_DRIVE_CHANGED, KIND_ENDOCRINE_TRIGGERED, KIND_EXPLORATION,
-    KIND_GOAL_PROPOSED, KIND_GOAL_RESTORED, KIND_GOAL_TRANSITION, KIND_MEMORY_CONSOLIDATED,
-    KIND_MEMORY_RECALLED, KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN,
-    KIND_MOTIVATION_INTERRUPT, KIND_PLAN_SELECTED, KIND_PLAN_STEP, KIND_PLAN_TRUNCATED,
-    KIND_PROGRESS_WITNESS, KIND_SOMATIC_CHANGED, KIND_VALUE_CONFLICT, KIND_WORLD_ACTION,
-    KIND_WORLD_EVENT, MODULE_ACTION, MODULE_ATTENTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_DECISION,
-    MODULE_ENDOCRINE, MODULE_GOAL, MODULE_MEMORY, MODULE_MOTIVATION, MODULE_NEURAL, MODULE_SOMATIC,
-    MODULE_WORLD,
+    Event, Payload, KIND_ACTION_AUTHORIZATION, KIND_ACTION_OUTCOME, KIND_ATTENTION_DECISION,
+    KIND_ATTENTION_SLEEP, KIND_AUDIT_FAULT, KIND_CLARIFICATION_REQUESTED, KIND_COMMITMENT_SWITCH,
+    KIND_DECISION_DENIED, KIND_DECISION_MADE, KIND_DRIVE_CHANGED, KIND_ENDOCRINE_TRIGGERED,
+    KIND_EXPLORATION, KIND_GOAL_PROPOSED, KIND_GOAL_RESTORED, KIND_GOAL_TRANSITION,
+    KIND_LEARNING_UPDATED, KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED, KIND_MEMORY_REPLAYED,
+    KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT, KIND_PLAN_SELECTED,
+    KIND_PLAN_STEP, KIND_PLAN_TRUNCATED, KIND_PROGRESS_WITNESS, KIND_SANDBOX_EVENT,
+    KIND_SOMATIC_CHANGED, KIND_VALUE_CONFLICT, KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION,
+    MODULE_ATTENTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_DECISION, MODULE_ENDOCRINE, MODULE_GOAL,
+    MODULE_LEARNING, MODULE_MEMORY, MODULE_MOTIVATION, MODULE_NEURAL, MODULE_SANDBOX,
+    MODULE_SOMATIC, MODULE_WORLD,
 };
 pub use goal::{
     Goal, GoalDraft, GoalError, GoalKind, GoalLedger, GoalLedgerSnapshot, GoalOrigin, GoalStatus,
     GoalTransition, GoalTransitionKind,
 };
 pub use goal_store::{FileGoalStore, GoalStorePort, InMemoryGoalStore};
+pub use learning::{
+    pack_key, LearningApplication, LearningEntryState, LearningError, LearningFallback,
+    LearningFeedback, LearningHint, LearningLedger, LearningSnapshot, LearningUpdate,
+    DEFAULT_LEARNING_CAPACITY,
+};
+pub use learning_store::{
+    FileLearningStore, InMemoryLearningStore, LearningStorePort, COMPACT_JOURNAL_LINES,
+};
 pub use memory::{MemoryHistory, MemoryRecord, MemoryRestoreError};
 pub use motivation::MotivationState;
 pub use ports::{
@@ -62,6 +74,10 @@ pub use ports::{
 pub use runtime::{
     Runtime, RuntimeGoalError, RuntimeSnapshot, RuntimeStats, TickReport, DEFAULT_GOAL_CAPACITY,
     DEFAULT_GOAL_HISTORY_CAPACITY, DEFAULT_PUMP_BATCH, OVERLOAD_HIGH_WATERMARK_PERCENT,
+};
+pub use sandbox::{
+    DeterministicSandbox, SandboxError, SandboxEventKind, SandboxOutcome, SandboxZone,
+    SandboxZoneKind, SANDBOX_ZONE_COUNT,
 };
 pub use scheduler::{LaneId, MultiRateScheduler};
 pub use somatic::{SomaticField, SomaticSnapshot, SomaticState};

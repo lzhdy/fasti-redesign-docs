@@ -1,7 +1,7 @@
 # FasTI L5 维护子系统运维手册
 
 日期：2026-12-03
-适用范围：M16–M20 L5 维护子系统工程化闭环；M21 目标账本与 M22 注意分配持久化/观测边界
+适用范围：M16–M20 L5 维护子系统工程化闭环；M21 目标账本、M22 注意分配与 M24 沙箱/学习账本持久化/观测边界
 
 ## 1. 组件与边界
 
@@ -11,6 +11,8 @@
 - `fasti-maintenancectl`：`start / stop / status` 运维入口。
 - Python `MaintenanceClient`：本机 stdin/stdout 客户端。
 - `GoalStorePort` / `FileGoalStore`：目标账本存储端口与文件持久化实现；当前由 Runtime API 使用，未接入 `fasti-maintenancectl` 命令。
+- `LearningStorePort` / `FileLearningStore`：情境学习账本存储端口与文件持久化实现；`Runtime` 第三存储泛型，当前由 Runtime API 使用，未接入 `fasti-maintenancectl` 命令。
+- `DeterministicSandbox`：纯内存确定性四区沙箱（Resource/Threat/Uncertainty/Maintenance），不持久化；`LearningLedger`：有界情境 EMA 账本，跨会话水位经学习存储恢复。
 
 文件端口只属于 L5/独立维护进程，不进入 L0/L1。系统维持单写者部署模型，不提供多写者锁、fencing、网络服务、认证、加密或多租户隔离。
 
@@ -193,3 +195,37 @@ M22 新增三类审计事件：
 M23 将世界事件路径从固定 observe 改为决策引擎选行动。建议围绕 `decision_nodes`、`decision_truncated`、`decision_ambiguity_denied`、`decision_explorations`、`decision_clarifications` 和 `decisions_slept` 观察负载；审计中应能关联 `DECISION_MADE`、`VALUE_CONFLICT`、`DECISION_DENIED`、`PLAN_TRUNCATED`、`EXPLORATION`、`CLARIFICATION_REQUESTED`、`COMMITMENT_SWITCH`、`PLAN_SELECTED` 与 `PLAN_STEP`。原始负载定义见 `crates/fasti-core/src/event.rs`。
 
 【工程约束】Wait/Sleep/Drop 不写有效决策见证，不能靠反复空决策重置 M22 的无进展计数。高模糊且高后果候选会以 `AmbiguityConfirmationRequired` 被拒绝，并产生带问题码、证据位图、等待策略与超时的询问审计；不要把它当普通网络失败重试。若 `decision_truncated` 持续增长，优先减小候选规模或检查规划深度/节点预算，不要直接扩大无上界搜索。
+
+## 13. M24 沙箱行动与情境学习观测
+
+### 13.1 状态与统计
+
+`RuntimeStats` 与沙箱/学习相关的计数：
+
+| 字段 | 语义 |
+| --- | --- |
+| `sandbox_actions` | 已成功回写真实沙箱的行动次数；结果失败（如资源不足）也计一次尝试 |
+| `sandbox_action_failures` | 被二次安全门拒绝、沙箱判重/不支持/目标非法，或结果失败的行动次数 |
+| `learning_updates` | 成功应用到学习账本、且非重复编号的反馈次数 |
+| `learning_duplicates` | 重复 `outcome_id` 被幂等吸收的次数，不推进编号、不产生更新 |
+| `learning_store_failures` | 学习存储追加/恢复失败次数，同时写因果审计故障 |
+
+`RuntimeSnapshot` 相关字段：`sandbox_zones`（四区绝对水位，未配置沙箱为 `None`）、`learning_entries`（当前情境条目数）、`learning_updates`（累计成功应用次数）、`learning_progress_bp`（最近一次指导的慢误差 − 快误差进度基点）。
+
+### 13.2 审计事件
+
+- `KIND_SANDBOX_EVENT`：沙箱四区注入事件，载荷为事件码、注入量与证据令牌。
+- `KIND_ACTION_OUTCOME`：行动结果，载荷为沙箱本地 outcome_id、目标进度增量、成功位与动作码（高低 16 位分装）、证据令牌；失败结果以动作码高 16 位、错误枚举低 16 位记录。
+- `KIND_LEARNING_UPDATED`：学习账本更新，载荷为跨会话反馈编号、进度基点、是否重复、证据令牌，父节点为对应世界行动事件。
+- `KIND_DRIVE_CHANGED`：驱动四区随沙箱镜像批量落盘后的变化事件。
+- `KIND_AUDIT_FAULT`：沙箱/学习/目标存储故障，载荷含记录编号与错误码。
+
+### 13.3 提交与故障语义
+
+行动提交顺序为：学习预览 → 追加幂等候选更新 → 驱动与目标进度/完成在副本账本内批量落盘 → 学习账本 apply → 回写真实沙箱。学习追加或目标提交失败时不回写真实沙箱与热目标账本，热学习编号不推进；学习账本 apply 位于目标提交之后，若 apply 失败则目标可能已提交（preview 已校验，正常路径不应触发），真实沙箱仍不回写。学习存储可能已保留候选 N（热账本仍为 N−1），重试时按编号逐项校验、幂等吸收，同反馈可安全重试，不会触发 `DuplicateAction`。若在学习追加后、目标提交前崩溃，重启会恢复学习 N，但目标进度可能丢失且不会自动重放，这是避免重复计奖的 at-most-once 选择。候选 N 写入后若目标被 abandon/切换或原动作已不可重试，可能持续阻塞后续不同动作；此时必须显式恢复或人工处置，prepared/abort 记录留待后续里程碑。运维排查时应先看 `learning_store_failures` 与 `KIND_AUDIT_FAULT`，再核对沙箱 `last_action_id` 是否仍为初始值；不要在失败后手动补发同一行动，重试由存储编号幂等吸收重复候选。
+
+### 13.4 文件学习存储
+
+`FileLearningStore` 文件头为 `FASTI-LEARNING-V1`，条目镜像 `E,` 行、追加更新 `U,` 行；追加按行同步，快照替换走临时文件 + `sync_all` + 原子 rename；追加日志达到 1,024 行后 best-effort 压缩为条目镜像，压缩失败保留高水位计数，下次追加再试。条目与近期更新窗口有界，但压缩失败被吞掉且当前没有 compaction failure 计数，持续失败时 `U` 行可能无界增长，需由外部运维监控日志大小。跨会话启动时调用 `Runtime::restore_learning()` 恢复学习水位与条目；沙箱本身不持久化，本地编号重启后从 1 开始。Sandbox Resource 没有自动恢复或 Rest 动作，长时间运行必须由外部 `inject_sandbox_event(Resource, ...)` 回补，否则会耗尽并持续产生负奖励。
+
+【工程约束】学习文件仍属于 L5/独立维护进程持久化边界，不进入 L0/L1；同一学习文件必须维持单写者。沙箱是纯内存确定性假实现，不接大模型、自然语言、网络、真实机器人、多智能体或多写者；不宣称父目录 fsync、机器断电或文件系统掉数据后的持久性。
