@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -260,24 +260,58 @@ impl FileMemoryStore {
         if !self.path.exists() {
             return Ok(());
         }
-        let reader = BufReader::new(std::fs::File::open(&self.path).map_err(|_| PortError::Io)?);
-        let mut lines = reader.lines();
+        let mut bytes = std::fs::read(&self.path).map_err(|_| PortError::Io)?;
+        let complete_len = if bytes.last() == Some(&b'\n') {
+            bytes.len()
+        } else {
+            bytes
+                .iter()
+                .rposition(|byte| *byte == b'\n')
+                .map(|index| index + 1)
+                .unwrap_or(0)
+        };
+        let has_torn_tail = complete_len != bytes.len();
+        if has_torn_tail {
+            bytes.truncate(complete_len);
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|_| PortError::Corrupted)?;
+        let mut lines = text.lines();
         if let Some(first) = lines.next() {
-            let first = first.map_err(|_| PortError::Io)?;
             if let Some(task_id) = first.strip_prefix("FASTI-MEMORY-V2,") {
                 self.last_task_id = task_id.parse::<u64>().map_err(|_| PortError::Corrupted)?;
             } else if !first.trim().is_empty() {
-                self.records.push(parse_record_line(&first)?);
+                self.records.push(parse_record_line(first)?);
             }
         }
         for line in lines {
-            let line = line.map_err(|_| PortError::Io)?;
             if line.trim().is_empty() {
                 continue;
             }
-            self.records.push(parse_record_line(&line)?);
+            self.records.push(parse_record_line(line)?);
+        }
+        if has_torn_tail {
+            self.truncate_and_sync(complete_len as u64)?;
         }
         Ok(())
+    }
+
+    fn append_and_sync(&self, bytes: &[u8]) -> Result<(), PortError> {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .map_err(|_| PortError::Io)?;
+        file.write_all(bytes).map_err(|_| PortError::Io)?;
+        file.sync_all().map_err(|_| PortError::Io)
+    }
+
+    fn truncate_and_sync(&self, len: u64) -> Result<(), PortError> {
+        let file = OpenOptions::new()
+            .write(true)
+            .open(&self.path)
+            .map_err(|_| PortError::Io)?;
+        file.set_len(len).map_err(|_| PortError::Io)?;
+        file.sync_all().map_err(|_| PortError::Io)
     }
 
     fn rewrite_all_atomic(
@@ -323,32 +357,35 @@ impl FileMemoryStore {
 impl MemoryStorePort for FileMemoryStore {
     fn write(&mut self, record: MemoryRecord) -> Result<(), PortError> {
         match self.fault_mode {
-            FaultMode::None => {}
+            FaultMode::None | FaultMode::PartialWrite => {}
             FaultMode::Unavailable => return Err(PortError::Unavailable),
             FaultMode::Corrupted => return Err(PortError::Corrupted),
             FaultMode::Timeout => return Err(PortError::Timeout),
-            FaultMode::PartialWrite => {
-                let mut file = OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&self.path)
-                    .map_err(|_| PortError::Io)?;
-                writeln!(
-                    file,
+        }
+        let original_len = match std::fs::metadata(&self.path) {
+            Ok(metadata) => metadata.len(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(_) => return Err(PortError::Io),
+        };
+        let (bytes, injected_failure) = match self.fault_mode {
+            FaultMode::None => (format!("{}\n", format_record_line(&record)), None),
+            FaultMode::PartialWrite => (
+                format!(
                     "{},{},{},{},",
                     record.id, record.time_ns, record.kind, record.content
-                )
-                .map_err(|_| PortError::Io)?;
-                return Err(PortError::PartialWrite);
-            }
+                ),
+                Some(PortError::PartialWrite),
+            ),
+            _ => unreachable!("non-write fault modes returned above"),
+        };
+        if let Err(error) = self.append_and_sync(bytes.as_bytes()) {
+            let _ = self.truncate_and_sync(original_len);
+            return Err(error);
         }
-
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .map_err(|_| PortError::Io)?;
-        writeln!(file, "{}", format_record_line(&record)).map_err(|_| PortError::Io)?;
+        if let Some(error) = injected_failure {
+            let _ = self.truncate_and_sync(original_len);
+            return Err(error);
+        }
         self.records.push(record);
         Ok(())
     }
@@ -627,6 +664,53 @@ mod tests {
     }
 
     #[test]
+    fn file_store_recovers_torn_tail_on_load() {
+        let path = temp_path();
+        std::fs::write(&path, "FASTI-MEMORY-V2,7\n1,0,1,10,6000\n2,1,1,20,").unwrap();
+
+        let store = FileMemoryStore::new(&path).unwrap();
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.last_task_id(), 7);
+        assert_eq!(store.replay(0).unwrap()[0].content, 10);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "FASTI-MEMORY-V2,7\n1,0,1,10,6000\n"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_store_does_not_hide_complete_corruption_with_torn_tail() {
+        let path = temp_path();
+        let before = "1,0,1,10,5000\nnot,a,valid,line\n2,1,1,20,";
+        std::fs::write(&path, before).unwrap();
+
+        let result = FileMemoryStore::new(&path);
+        assert_eq!(result.err(), Some(PortError::Corrupted));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_store_partial_append_rolls_back_to_previous_length() {
+        let path = temp_path();
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        store.write(record(1, 0, 10)).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        store.set_fault_mode(FaultMode::PartialWrite);
+        assert_eq!(store.write(record(2, 1, 20)), Err(PortError::PartialWrite));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(store.len(), 1);
+
+        store.set_fault_mode(FaultMode::None);
+        drop(store);
+        let reopened = FileMemoryStore::new(&path).unwrap();
+        assert_eq!(reopened.len(), 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn maintenance_tasks_require_nonzero_ids_and_are_idempotent() {
         let mut store = InMemoryStore::new(4);
         store.write(record(1, 0, 10)).unwrap();
@@ -864,12 +948,10 @@ mod tests {
         store.set_fault_mode(FaultMode::PartialWrite);
         assert_eq!(store.write(record(1, 0, 10)), Err(PortError::PartialWrite));
         assert_eq!(store.len(), 0);
+        assert_eq!(std::fs::read(&path).unwrap(), Vec::<u8>::new());
         drop(store);
 
-        assert_eq!(
-            FileMemoryStore::new(&path).err(),
-            Some(PortError::Corrupted)
-        );
+        assert_eq!(FileMemoryStore::new(&path).unwrap().len(), 0);
         let _ = std::fs::remove_file(&path);
     }
 }
