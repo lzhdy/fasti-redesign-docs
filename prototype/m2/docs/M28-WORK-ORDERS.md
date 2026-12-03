@@ -179,3 +179,10 @@ rustup run 1.75 cargo test --workspace -- --nocapture
 3. ActionOutcome 后续目标只来自真实沙箱 `AdvanceGoal` 失败反馈，成功行动不伪造后续目标。
 4. 已有未终止 Resource 目标时不重复提议；容量错误沿 `GoalLedger::propose` 的既有 `GoalError::Capacity` 返回，并由 Runtime 记录 `KIND_AUDIT_FAULT`，沙箱结果不提交、后续目标不落地，不静默吞掉。
 5. 未接自然语言、大模型、网络、记忆/关系证据、持久价值账本、自我模型或 M32 能力专属动作。
+
+### 7.4 Git 与远端 CI
+
+- M28 代码/测试/文档收口提交：`26f2db447ed664dc056ca2fe373f9e5182da34c2`（`feat(M28): move motivation goal planning into core`）。
+- 远端 GitHub Actions 代码收口验证 run：`47114113861`，结论 `success`。
+- CI 地址：<https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47114113861>。
+- CI 环境执行 `cargo fmt --all -- --check` 与 `cargo test --workspace -- --nocapture`；`actions/checkout@v4` 的 Node.js 20 deprecation 仅为 warning，不在 M28 修复范围内。

@@ -518,7 +518,7 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 【实读】Runtime 新增 `propose_motivation_goal` 组合根；autonomy harness 改为提交 `MotivationGoalRequest`，不再本地拼装 `GoalDraft`，空闲轮转不再标记为内部驱动。真实 `AdvanceGoal` 因资源不足失败且没有未终止 Resource 目标时，Runtime 在同一个 GoalLedger 副本和 `replace_goal_snapshot` 事务内提出并激活 `ActionOutcome` 来源的 Resource 后续目标，父目标和沙箱 outcome evidence 均可回链。
 
-【实读】新增 `tests/m28_motivation_tests.rs` 5 项集成测试，覆盖内部驱动依据、IdleExploration、ActionOutcome 后续目标去重、容量错误审计和文件存储 code=4 恢复；动机单元/端口测试扩展到 11 项，autonomy 报告新增 IdleExploration/InternalDrive 来源统计。Rust 1.75 与当前稳定工具链均通过 fmt 和 workspace 全量测试：267 项、0 失败、0 跳过。
+【实读】新增 `tests/m28_motivation_tests.rs` 5 项集成测试，覆盖内部驱动依据、IdleExploration、ActionOutcome 后续目标去重、容量错误审计和文件存储 code=4 恢复；动机单元/端口测试扩展到 11 项，autonomy 报告新增 IdleExploration/InternalDrive 来源统计。Rust 1.75 与当前稳定工具链均通过 fmt 和 workspace 全量测试：267 项、0 失败、0 跳过；远端 Ubuntu/Rust 1.75 CI 代码收口 run `47114113861` 通过。
 
 【工程约束】M28 的依据仍只是确定性四区水位和真实沙箱反馈，不包含记忆叙事、关系事件、持久价值账本、长期承诺权衡、自我模型或自然语言意图；`IdleExploration` 是验收 harness 的非内生空闲来源，不宣称好奇心或人格偏好已经形成。
 
