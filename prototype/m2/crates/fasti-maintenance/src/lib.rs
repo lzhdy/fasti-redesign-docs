@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 
 use fasti_core::{FileMemoryStore, PortError};
 
+pub mod supervisor;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResumeSummary {
     pub applied: usize,
@@ -111,6 +113,7 @@ impl MaintenanceWorker {
                     status.last_task_id, status.pending, status.journal_bytes
                 ))
             }
+            "health" => RequestOutcome::Continue("ok\thealth".to_string()),
             "quit" => RequestOutcome::Quit("ok\tbye".to_string()),
             "" => RequestOutcome::Continue("err\tinvalid_command".to_string()),
             _ => RequestOutcome::Continue("err\tinvalid_command".to_string()),
@@ -184,6 +187,10 @@ mod tests {
         assert_eq!(
             worker.handle_line("status"),
             RequestOutcome::Continue("ok\tlast_task_id=2\tpending=0\tjournal_bytes=23".to_string())
+        );
+        assert_eq!(
+            worker.handle_line("health"),
+            RequestOutcome::Continue("ok\thealth".to_string())
         );
         assert_eq!(
             worker.handle_line("quit"),

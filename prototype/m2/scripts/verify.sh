@@ -13,7 +13,7 @@ cargo run --release -p fasti-bench -- --mode maintenance --iterations 100
 cargo run --release -p fasti-bench -- --mode maintenance-batch --iterations 20 --batch-size 8
 cargo run --release -p fasti-bench -- --mode maintenance-journal --iterations 20 --batch-size 8
 cargo run --release -p fasti-bench -- --mode maintenance-journal-compact --iterations 20 --journal-tasks 50000
-cargo build --release -p fasti-maintenance
+cargo build --release -p fasti-maintenance --bins
 python3 scripts/maintenance_client.py --self-test
 python3 scripts/bench-python-maintenance.py --self-test
 python3 scripts/bench-python-maintenance.py --iterations 200 --warmup 20 --batch-size 8

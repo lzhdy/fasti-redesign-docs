@@ -62,8 +62,11 @@ prototype/m2/
 │   └── fasti-bench/
 │       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal/maintenance-journal-compact 十三种基准模式
 │   └── fasti-maintenance/
-│       ├── src/main.rs        L5 独立维护进程入口
-│       └── src/lib.rs         accept/resume/compact/status/quit 行协议
+│       ├── src/main.rs             L5 独立维护进程入口
+│       ├── src/lib.rs              accept/resume/compact/status/health/quit 行协议
+│       ├── src/supervisor.rs      健康探测、重启退避与崩溃循环熔断
+│       └── src/bin/fasti-maintenance-supervisor.rs
+│                                  独立维护进程监督器入口
 ├── benchmarks/                实机基准报告与原始输出
 └── scripts/                   Windows/Linux 验证、soak、Python IPC 与维护进程基准脚本
 ```
@@ -152,9 +155,10 @@ cargo run --release -p fasti-bench -- --mode maintenance-journal-compact --itera
 L5 独立维护进程与 Python 编排：
 
 ```powershell
-cargo build --release -p fasti-maintenance
+cargo build --release -p fasti-maintenance --bins
 python .\scripts\maintenance_client.py --self-test
 python .\scripts\bench-python-maintenance.py --iterations 200 --warmup 20 --batch-size 8
+cargo run --release -p fasti-maintenance --bin fasti-maintenance-supervisor -- --memory-file .\target\release\memory.txt
 ```
 
 带内存高水位采样的 soak（Windows）：
@@ -312,6 +316,16 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】连续 3 轮 IPC 基准：Python→worker `status` p99 为 26.168–27.269 μs，`accept + resume`（batch=8）p99 为 1.097–1.919 ms。全量 verify 通过：56 项核心单元 + 15 项契约 + 6 项真实崩溃 + 5 项过载 + 3 项维护进程单元 + 2 项维护进程集成测试。
 
 【工程约束】文件端口仍不进入 L0/L1，只作为 L5/独立维护进程的持久化边界。当前为单写者部署模型，不引入多写者锁协议；stdin/stdout 仅用于本机可信进程，不提供网络服务、认证或多租户隔离，也不宣称父目录 fsync 或断电级持久化。报告见 `benchmarks/2026-12-03-m15-maintenance-worker.md`，原始输出见 `benchmarks/m15-maintenance-ipc-runs.txt` 与 `benchmarks/m15-lifecycle-verify.txt`。
+
+## M16 维护进程监督器（2026-12-03）
+
+【实读】新增 `fasti-maintenance-supervisor` 二进制与 `supervisor` 库模块。监督器独占 worker stdin/stdout，对外沿用 M15 行协议；保留命令 `health` 的专用响应由监督器过滤，不转发给客户端。
+
+【实读】支持正常退出不重启、异常退出自动重启、启动失败重试、健康超时终止重启、指数退避与抖动、稳定运行后退避重置、崩溃循环超限后非零退出。客户端输入在重启期间进入有界队列，超限返回 `err\tsupervisor_backpressure`。
+
+【实读】维护进程测试共 12 项通过，其中 5 项 supervisor 真实子进程集成测试覆盖正常退出、SIGKILL、启动失败、健康超时和连续崩溃；全量 verify 通过。报告见 `benchmarks/2026-12-03-m16-supervisor.md`，原始输出见 `benchmarks/m16-lifecycle-verify.txt`。
+
+【工程约束】文件端口仍不进入 L0/L1；维持单写者和本机可信 IPC，不引入网络、认证、多租户、多写者或断电级持久化承诺。
 
 ## 与 M1 的关系
 
