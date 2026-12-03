@@ -297,6 +297,7 @@ impl Supervisor {
         let mut generation = 0u64;
         let mut child: Option<Child> = None;
         let mut input: Option<ChildStdin> = None;
+        let mut output_handle: Option<thread::JoinHandle<()>> = None;
         let mut pending_inputs: VecDeque<String> = VecDeque::new();
         let mut next_start = Instant::now();
         let mut started_at = Instant::now();
@@ -376,7 +377,10 @@ impl Supervisor {
                         generation += 1;
                         child = Some(started);
                         input = Some(started_input);
-                        spawn_output_reader(BufReader::new(started_output), tx.clone());
+                        output_handle = Some(spawn_output_reader(
+                            BufReader::new(started_output),
+                            tx.clone(),
+                        ));
                         started_at = Instant::now();
                         last_health_ok = started_at;
                         last_health_sent = started_at;
@@ -460,6 +464,10 @@ impl Supervisor {
                         input = None;
                         health_in_flight = false;
                         if status.success() {
+                            if let Some(handle) = output_handle.take() {
+                                let _ = handle.join();
+                                drain_worker_output(&rx, &mut stdout)?;
+                            }
                             self.emit(
                                 "supervisor_stopped",
                                 exited_generation,
@@ -677,7 +685,10 @@ fn spawn_input_reader(tx: Sender<RuntimeEvent>) {
     });
 }
 
-fn spawn_output_reader<R: BufRead + Send + 'static>(reader: R, tx: Sender<RuntimeEvent>) {
+fn spawn_output_reader<R: BufRead + Send + 'static>(
+    reader: R,
+    tx: Sender<RuntimeEvent>,
+) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         for line in reader.lines() {
             match line {
@@ -690,7 +701,27 @@ fn spawn_output_reader<R: BufRead + Send + 'static>(reader: R, tx: Sender<Runtim
             }
         }
         let _ = tx.send(RuntimeEvent::OutputClosed);
-    });
+    })
+}
+
+fn drain_worker_output(
+    rx: &mpsc::Receiver<RuntimeEvent>,
+    stdout: &mut impl Write,
+) -> io::Result<()> {
+    loop {
+        match rx.try_recv() {
+            Ok(RuntimeEvent::Output(line)) => {
+                if line != "ok\thealth" {
+                    writeln!(stdout, "{line}")?;
+                    stdout.flush()?;
+                }
+            }
+            Ok(RuntimeEvent::OutputClosed) => break,
+            Ok(RuntimeEvent::Input(_)) | Ok(RuntimeEvent::InputClosed) => {}
+            Err(mpsc::TryRecvError::Empty) | Err(mpsc::TryRecvError::Disconnected) => break,
+        }
+    }
+    Ok(())
 }
 
 fn write_line(writer: &mut impl Write, line: &str) -> io::Result<()> {
