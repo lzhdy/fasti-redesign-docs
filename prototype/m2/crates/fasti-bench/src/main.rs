@@ -49,6 +49,7 @@ enum Mode {
     Memory,
     Maintenance,
     MaintenanceBatch,
+    MaintenanceJournal,
 }
 
 impl Default for BenchArgs {
@@ -460,6 +461,124 @@ fn bench_maintenance_batch(batches: usize, batch_size: usize) {
     );
 }
 
+fn bench_maintenance_journal(batches: usize, batch_size: usize) {
+    assert!(batches > 0, "iterations must be > 0");
+    assert!(batch_size > 0, "batch-size must be > 0");
+    const RECORDS: usize = 256;
+    let total_tasks = batches
+        .checked_mul(batch_size)
+        .expect("batch task count overflow");
+    let direct_path = std::env::temp_dir().join(format!(
+        "fasti-maintenance-journal-direct-{}.txt",
+        std::process::id()
+    ));
+    let journal_path = std::env::temp_dir().join(format!(
+        "fasti-maintenance-journal-{}.txt",
+        std::process::id()
+    ));
+    let journal_sidecar = std::env::temp_dir().join(format!(
+        "fasti-maintenance-journal-{}.txt.tasks",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&direct_path);
+    let _ = std::fs::remove_file(&journal_path);
+    let _ = std::fs::remove_file(&journal_sidecar);
+
+    let mut direct = FileMemoryStore::new(&direct_path).unwrap();
+    let mut journaled = FileMemoryStore::new(&journal_path).unwrap();
+    for id in 0..RECORDS as u32 {
+        let record = port_record(id);
+        direct.write(record).unwrap();
+        journaled.write(record).unwrap();
+    }
+
+    let mut direct_samples = Vec::with_capacity(batches);
+    let mut journaled_samples = Vec::with_capacity(batches);
+    let mut next_task_id = 1_u64;
+    let direct_start = Instant::now();
+    for _ in 0..batches {
+        let task_ids = (0..batch_size)
+            .map(|_| {
+                let task_id = next_task_id;
+                next_task_id += 1;
+                task_id
+            })
+            .collect::<Vec<_>>();
+        let tick = Instant::now();
+        let outcomes = direct.consolidate_batch(&task_ids).unwrap();
+        assert!(outcomes.iter().all(|outcome| !outcome.duplicate));
+        black_box(outcomes);
+        direct_samples.push(tick.elapsed().as_nanos());
+    }
+    let direct_elapsed = direct_start.elapsed().as_nanos();
+
+    next_task_id = 1;
+    let journaled_start = Instant::now();
+    for _ in 0..batches {
+        let task_ids = (0..batch_size)
+            .map(|_| {
+                let task_id = next_task_id;
+                next_task_id += 1;
+                task_id
+            })
+            .collect::<Vec<_>>();
+        let tick = Instant::now();
+        journaled.accept_maintenance_batch(&task_ids).unwrap();
+        let resumed = journaled.resume_maintenance_batch().unwrap();
+        assert_eq!(resumed.journal_error, None);
+        assert!(resumed.outcomes.iter().all(|outcome| !outcome.duplicate));
+        black_box(resumed);
+        journaled_samples.push(tick.elapsed().as_nanos());
+    }
+    let journaled_elapsed = journaled_start.elapsed().as_nanos();
+    let last_task_id = next_task_id - 1;
+    assert!(journaled.pending_maintenance_tasks().is_empty());
+    drop(direct);
+    drop(journaled);
+
+    let direct_reopened = FileMemoryStore::new(&direct_path).unwrap();
+    let journaled_reopened = FileMemoryStore::new(&journal_path).unwrap();
+    assert_eq!(direct_reopened.last_task_id(), last_task_id);
+    assert_eq!(journaled_reopened.last_task_id(), last_task_id);
+    assert!(journaled_reopened.pending_maintenance_tasks().is_empty());
+    assert_eq!(
+        direct_reopened.replay(0).unwrap()[0].strength_bp,
+        journaled_reopened.replay(0).unwrap()[0].strength_bp
+    );
+    drop(direct_reopened);
+    drop(journaled_reopened);
+    let _ = std::fs::remove_file(&direct_path);
+    let _ = std::fs::remove_file(&journal_path);
+    let _ = std::fs::remove_file(&journal_sidecar);
+
+    let direct_stats = summarize(direct_samples, direct_elapsed);
+    let journaled_stats = summarize(journaled_samples, journaled_elapsed);
+    let p99_ratio = if direct_stats.p99_ns == 0 {
+        0.0
+    } else {
+        journaled_stats.p99_ns as f64 / direct_stats.p99_ns as f64
+    };
+    let journaled_per_task_p99_us = journaled_stats.p99_ns as f64 / batch_size as f64 / 1_000.0;
+    let journaled_tasks_per_sec = if journaled_elapsed == 0 {
+        0.0
+    } else {
+        total_tasks as f64 * 1_000_000_000.0 / journaled_elapsed as f64
+    };
+    println!("FasTI M12 maintenance journal benchmark");
+    println!("batches={batches} batch_size={batch_size} tasks={total_tasks} records={RECORDS}");
+    println!(
+        "maintenance_journal_direct: {}",
+        format_stats_line(&direct_stats)
+    );
+    println!(
+        "maintenance_journal_accept_resume: {}",
+        format_stats_line(&journaled_stats)
+    );
+    println!(
+        "maintenance_journal_summary: p99_ratio={p99_ratio:.2}x per_task_p99_us={journaled_per_task_p99_us:.3} tasks_per_sec={journaled_tasks_per_sec:.0}"
+    );
+}
+
 fn bench_memory(iterations: usize) {
     assert!(iterations > 0, "iterations must be > 0");
     const CAPACITY: usize = 4_096;
@@ -867,7 +986,7 @@ fn run_ipc_echo() {
 
 fn print_runtime_stats(name: &str, stats: &RuntimeStats) {
     println!(
-        "{name}: injected={} enqueued={} dropped={} handled={} actions_enqueued={} actions_dropped={} outputs_dropped={} scheduler_ticks={} overload_ticks={} memory_writes={} memory_write_failures={} memory_recalls={} memory_replays={} memory_replay_failures={} memory_restores={} memory_restore_failures={} memory_consolidations={} memory_consolidation_failures={} memory_consolidation_duplicates={} memory_consolidation_batches={} memory_consolidation_batch_failures={}",
+        "{name}: injected={} enqueued={} dropped={} handled={} actions_enqueued={} actions_dropped={} outputs_dropped={} scheduler_ticks={} overload_ticks={} memory_writes={} memory_write_failures={} memory_recalls={} memory_replays={} memory_replay_failures={} memory_restores={} memory_restore_failures={} memory_consolidations={} memory_consolidation_failures={} memory_consolidation_duplicates={} memory_consolidation_batches={} memory_consolidation_batch_failures={} memory_maintenance_journal_failures={}",
         stats.world_events_injected,
         stats.world_events_enqueued,
         stats.world_events_dropped,
@@ -889,6 +1008,7 @@ fn print_runtime_stats(name: &str, stats: &RuntimeStats) {
         stats.memory_consolidation_duplicates,
         stats.memory_consolidation_batches,
         stats.memory_consolidation_batch_failures,
+        stats.memory_maintenance_journal_failures,
     );
 }
 
@@ -913,6 +1033,7 @@ fn parse_args() -> BenchArgs {
                     "memory" => Mode::Memory,
                     "maintenance" => Mode::Maintenance,
                     "maintenance-batch" => Mode::MaintenanceBatch,
+                    "maintenance-journal" => Mode::MaintenanceJournal,
                     other => panic!("unknown mode: {other}"),
                 };
                 index += 2;
@@ -1026,6 +1147,10 @@ fn main() {
         Mode::MaintenanceBatch => {
             let batches = args.iterations.unwrap_or(1_000);
             bench_maintenance_batch(batches, args.batch_size);
+        }
+        Mode::MaintenanceJournal => {
+            let batches = args.iterations.unwrap_or(256);
+            bench_maintenance_journal(batches, args.batch_size);
         }
     }
 }

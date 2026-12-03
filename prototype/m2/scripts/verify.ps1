@@ -20,6 +20,8 @@ cargo run --release -p fasti-bench -- --mode maintenance --iterations 100
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 cargo run --release -p fasti-bench -- --mode maintenance-batch --iterations 20 --batch-size 8
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+cargo run --release -p fasti-bench -- --mode maintenance-journal --iterations 20 --batch-size 8
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 python .\scripts\bench-python-ipc.py --self-test
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 python .\scripts\bench-python-ipc.py --iterations 1000 --warmup 100

@@ -1,0 +1,18 @@
+=== round=1 ports ===
+FasTI M7 port write benchmark
+iterations=50000
+port_memory_write: count=50000 p50=0.027us p95=0.029us p99=0.037us p99.9=1.401us max=28.704us throughput=13478113/s
+port_file_write: count=50000 p50=170.800us p95=228.143us p99=353.434us p99.9=3600.581us max=16800.858us throughput=5229/s
+port_summary: file_p99_ratio=9552.3x memory_p99_ns=37 file_p99_ns=353434 file_max_ns=16800858
+=== round=2 ports ===
+FasTI M7 port write benchmark
+iterations=50000
+port_memory_write: count=50000 p50=0.027us p95=0.034us p99=0.039us p99.9=1.498us max=20.905us throughput=13254988/s
+port_file_write: count=50000 p50=149.990us p95=200.203us p99=273.973us p99.9=2628.271us max=28767.811us throughput=6051/s
+port_summary: file_p99_ratio=7024.9x memory_p99_ns=39 file_p99_ns=273973 file_max_ns=28767811
+=== round=3 ports ===
+FasTI M7 port write benchmark
+iterations=50000
+port_memory_write: count=50000 p50=0.027us p95=0.028us p99=0.034us p99.9=1.330us max=15.294us throughput=13599706/s
+port_file_write: count=50000 p50=156.811us p95=212.240us p99=279.664us p99.9=2329.999us max=42819.874us throughput=5742/s
+port_summary: file_p99_ratio=8225.4x memory_p99_ns=34 file_p99_ns=279664 file_max_ns=42819874

@@ -1,0 +1,18 @@
+=== round=1 micro ===
+FasTI M2/M3 microbenchmark
+iterations=200000
+bus_roundtrip: count=200000 p50=0.063us p95=0.075us p99=0.084us p99.9=0.114us max=23.131us throughput=9546268/s
+runtime_closed_loop: count=200000 p50=0.290us p95=0.458us p99=0.621us p99.9=1.387us max=29.422us throughput=2739040/s
+scheduler_poll: count=200000 p50=0.034us p95=0.043us p99=0.057us p99.9=0.077us max=33.065us throughput=13602821/s
+=== round=2 micro ===
+FasTI M2/M3 microbenchmark
+iterations=200000
+bus_roundtrip: count=200000 p50=0.076us p95=0.105us p99=0.117us p99.9=0.176us max=20.772us throughput=8358863/s
+runtime_closed_loop: count=200000 p50=0.285us p95=0.410us p99=0.529us p99.9=1.193us max=14.213us throughput=2875193/s
+scheduler_poll: count=200000 p50=0.029us p95=0.040us p99=0.049us p99.9=0.070us max=17.647us throughput=15682280/s
+=== round=3 micro ===
+FasTI M2/M3 microbenchmark
+iterations=200000
+bus_roundtrip: count=200000 p50=0.063us p95=0.067us p99=0.079us p99.9=0.098us max=22.590us throughput=9706205/s
+runtime_closed_loop: count=200000 p50=0.284us p95=0.418us p99=0.569us p99.9=1.207us max=32.850us throughput=2855425/s
+scheduler_poll: count=200000 p50=0.028us p95=0.030us p99=0.048us p99.9=0.058us max=15.155us throughput=16164867/s

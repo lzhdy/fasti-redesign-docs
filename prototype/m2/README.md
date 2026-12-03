@@ -60,7 +60,7 @@ prototype/m2/
 │   │   │   └── runtime.rs     最小闭环组合根
 │   │   └── tests/             跨模块契约测试（含过载/断连/有界输出）
 │   └── fasti-bench/
-│       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch 十一种基准模式
+│       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal 十二种基准模式
 ├── benchmarks/                实机基准报告与原始输出
 └── scripts/                   Windows/Linux 验证、soak 与 Python IPC 基准脚本
 ```
@@ -133,6 +133,12 @@ cargo run --release -p fasti-bench -- --mode maintenance-batch --iterations 32 -
 ```
 
 `--iterations` 在批量模式下表示批次数；以上四种命令各处理 4,096 个任务，便于比较单任务摊薄成本。
+
+维护接受/完成日志与崩溃续跑基准：
+
+```powershell
+cargo run --release -p fasti-bench -- --mode maintenance-journal --iterations 128 --batch-size 8
+```
 
 带内存高水位采样的 soak（Windows）：
 
@@ -247,6 +253,18 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】连续 3 轮、每轮 50,000 次端口写穿：内存 p99 为 0.034–0.037 μs，文件 p99 为 0.298–0.405 ms，文件吞吐为 5,020–5,538 次/秒。相对 M7 未同步追加的 18.270–19.124 μs，文件 p99 约增加 15.6–22.2 倍。最小闭环连续 3 轮、每轮 200,000 次 p99 为 0.537–0.570 μs。原始输出见 `benchmarks/m11-port-runs.txt`、`benchmarks/m11-micro-runs.txt` 与 `benchmarks/m11-lifecycle-verify.txt`，报告见 `benchmarks/2026-12-03-m11-persistence-recovery.md`。
 
 【工程约束】文件端口仍不进入 L0/L1，只作为 L5 或独立维护进程的持久化边界。当前保证单条追加返回前的文件同步和进程中断后的撕裂尾恢复，不宣称父目录 fsync、首次创建目录项或断电级持久化。
+
+## M12 维护任务日志与崩溃续跑（2026-12-03）
+
+【实读】`FileMemoryStore` 新增 `<memory-file>.tasks` 侧车日志，首行为 `FASTI-MAINTENANCE-V1`，后续使用 `A,<task_id>` 记录接受、`C,<task_id>` 记录完成。`accept_maintenance_batch` 先同步写接受日志；`resume_maintenance_batch` 读取 pending 任务，调用 M10 批量巩固后同步写完成标记。重复接受不重复入队，重复完成幂等。
+
+【实读】`MaintenanceResumeOutcome` 同时返回 `outcomes` 与 `journal_error`。若记忆已经提交但完成日志写入失败，接口返回 `Ok` 并携带 `journal_error`，任务保持 pending；下次续跑由 M9/M10 检查点判为 duplicate，不二次增强。运行时仍按实际新增任务数增强热记忆，并单独记录日志失败统计与审计故障。
+
+【实读】测试覆盖接受后崩溃、记忆提交后完成标记前崩溃、完成标记后重开、重复接受、零 ID 原子拒绝、撕裂尾恢复、完整坏行拒绝、空日志重初始化，以及完成日志失败后的安全重试。M12 收口时为 51 项单元测试 + 15 项契约测试 + 5 项过载测试，全量 `verify.sh` 通过。
+
+【实读】连续 3 轮、每轮 128 批、256 条记录，batch=1/8/32/128 的日志任务吞吐分别为 350–402 / 2,806–3,044 / 5,647–12,174 / 31,481–32,682 任务/秒；batch=128 的日志 p99 为直接批量巩固的 2.26–3.14 倍。最小闭环连续 3 轮、每轮 200,000 次 p99 为 0.529–0.621 μs；端口写穿内存 p99 为 0.034–0.039 μs、文件 p99 为 0.274–0.353 ms。原始输出见 `benchmarks/m12-maintenance-journal-runs.txt`、`benchmarks/m12-micro-runs.txt`、`benchmarks/m12-port-runs.txt` 与 `benchmarks/m12-lifecycle-verify.txt`，报告见 `benchmarks/2026-12-03-m12-maintenance-journal.md`。
+
+【工程约束】文件端口仍不进入 L0/L1，只作为 L5 或独立维护进程的持久化边界。当前不压缩日志，不引入线程或异步 worker，也不宣称父目录 fsync 或断电级持久化；日志压缩与批量回收留待后续里程碑。
 
 ## 与 M1 的关系
 

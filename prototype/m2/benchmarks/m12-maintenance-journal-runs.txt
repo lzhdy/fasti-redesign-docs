@@ -1,0 +1,72 @@
+=== round=1 batch_size=1 ===
+FasTI M12 maintenance journal benchmark
+batches=128 batch_size=1 tasks=128 records=256
+maintenance_journal_direct: count=128 p50=2021.324us p95=2482.840us p99=3638.256us p99.9=3779.429us max=3858.410us throughput=475/s
+maintenance_journal_accept_resume: count=128 p50=2374.584us p95=3342.175us p99=3932.673us p99.9=4309.992us max=4628.410us throughput=402/s
+maintenance_journal_summary: p99_ratio=1.08x per_task_p99_us=3932.673 tasks_per_sec=402
+=== round=1 batch_size=8 ===
+FasTI M12 maintenance journal benchmark
+batches=128 batch_size=8 tasks=1024 records=256
+maintenance_journal_direct: count=128 p50=2140.399us p95=2344.166us p99=2992.152us p99.9=3510.618us max=4198.369us throughput=455/s
+maintenance_journal_accept_resume: count=128 p50=2574.463us p95=3150.043us p99=4938.930us p99.9=5112.451us max=7597.842us throughput=371/s
+maintenance_journal_summary: p99_ratio=1.65x per_task_p99_us=617.366 tasks_per_sec=2969
+=== round=1 batch_size=32 ===
+FasTI M12 maintenance journal benchmark
+batches=128 batch_size=32 tasks=4096 records=256
+maintenance_journal_direct: count=128 p50=2007.315us p95=2088.824us p99=3115.220us p99.9=3546.088us max=3748.302us throughput=486/s
+maintenance_journal_accept_resume: count=128 p50=2545.978us p95=3147.164us p99=4094.052us p99.9=4328.362us max=4423.517us throughput=380/s
+maintenance_journal_summary: p99_ratio=1.31x per_task_p99_us=127.939 tasks_per_sec=12174
+=== round=1 batch_size=128 ===
+FasTI M12 maintenance journal benchmark
+batches=128 batch_size=128 tasks=16384 records=256
+maintenance_journal_direct: count=128 p50=2074.625us p95=2196.767us p99=2308.962us p99.9=2358.738us max=2373.503us throughput=483/s
+maintenance_journal_accept_resume: count=128 p50=4011.340us p95=5212.011us p99=7248.119us p99.9=7891.887us max=9637.838us throughput=246/s
+maintenance_journal_summary: p99_ratio=3.14x per_task_p99_us=56.626 tasks_per_sec=31481
+=== round=2 batch_size=1 ===
+FasTI M12 maintenance journal benchmark
+batches=128 batch_size=1 tasks=128 records=256
+maintenance_journal_direct: count=128 p50=2072.301us p95=2245.080us p99=3741.479us p99.9=3908.355us max=4505.292us throughput=468/s
+maintenance_journal_accept_resume: count=128 p50=2551.021us p95=2892.732us p99=4381.101us p99.9=4737.250us max=33487.571us throughput=350/s
+maintenance_journal_summary: p99_ratio=1.17x per_task_p99_us=4381.101 tasks_per_sec=350
+=== round=2 batch_size=8 ===
+FasTI M12 maintenance journal benchmark
+batches=128 batch_size=8 tasks=1024 records=256
+maintenance_journal_direct: count=128 p50=2273.288us p95=2826.696us p99=3254.917us p99.9=4980.266us max=11068.125us throughput=400/s
+maintenance_journal_accept_resume: count=128 p50=2662.759us p95=2996.062us p99=3635.558us p99.9=5167.534us max=18479.229us throughput=351/s
+maintenance_journal_summary: p99_ratio=1.12x per_task_p99_us=454.445 tasks_per_sec=2806
+=== round=2 batch_size=32 ===
+FasTI M12 maintenance journal benchmark
+batches=128 batch_size=32 tasks=4096 records=256
+maintenance_journal_direct: count=128 p50=2142.669us p95=2485.936us p99=2910.928us p99.9=3283.561us max=4192.450us throughput=455/s
+maintenance_journal_accept_resume: count=128 p50=2702.700us p95=25974.271us p99=45639.201us p99.9=51959.907us max=56397.706us throughput=176/s
+maintenance_journal_summary: p99_ratio=15.68x per_task_p99_us=1426.225 tasks_per_sec=5647
+=== round=2 batch_size=128 ===
+FasTI M12 maintenance journal benchmark
+batches=128 batch_size=128 tasks=16384 records=256
+maintenance_journal_direct: count=128 p50=2115.983us p95=2211.431us p99=2259.470us p99.9=2260.541us max=2278.075us throughput=469/s
+maintenance_journal_accept_resume: count=128 p50=3911.484us p95=4994.768us p99=5103.760us p99.9=5128.794us max=8751.948us throughput=255/s
+maintenance_journal_summary: p99_ratio=2.26x per_task_p99_us=39.873 tasks_per_sec=32682
+=== round=3 batch_size=1 ===
+FasTI M12 maintenance journal benchmark
+batches=128 batch_size=1 tasks=128 records=256
+maintenance_journal_direct: count=128 p50=1979.804us p95=2056.004us p99=2126.359us p99.9=2147.722us max=2202.848us throughput=502/s
+maintenance_journal_accept_resume: count=128 p50=2491.772us p95=2636.436us p99=2833.155us p99.9=2877.005us max=4652.800us throughput=399/s
+maintenance_journal_summary: p99_ratio=1.33x per_task_p99_us=2833.155 tasks_per_sec=399
+=== round=3 batch_size=8 ===
+FasTI M12 maintenance journal benchmark
+batches=128 batch_size=8 tasks=1024 records=256
+maintenance_journal_direct: count=128 p50=2141.988us p95=2274.987us p99=2374.891us p99.9=2391.135us max=2571.347us throughput=464/s
+maintenance_journal_accept_resume: count=128 p50=2576.703us p95=2723.184us p99=2810.954us p99.9=3376.386us max=6693.499us throughput=381/s
+maintenance_journal_summary: p99_ratio=1.18x per_task_p99_us=351.369 tasks_per_sec=3044
+=== round=3 batch_size=32 ===
+FasTI M12 maintenance journal benchmark
+batches=128 batch_size=32 tasks=4096 records=256
+maintenance_journal_direct: count=128 p50=2048.526us p95=3096.825us p99=4771.892us p99.9=4877.801us max=5396.620us throughput=451/s
+maintenance_journal_accept_resume: count=128 p50=2620.318us p95=2834.181us p99=3150.555us p99.9=4801.529us max=8129.436us throughput=373/s
+maintenance_journal_summary: p99_ratio=0.66x per_task_p99_us=98.455 tasks_per_sec=11927
+=== round=3 batch_size=128 ===
+FasTI M12 maintenance journal benchmark
+batches=128 batch_size=128 tasks=16384 records=256
+maintenance_journal_direct: count=128 p50=2056.357us p95=2167.354us p99=2228.583us p99.9=2486.709us max=2719.655us throughput=485/s
+maintenance_journal_accept_resume: count=128 p50=3861.574us p95=5723.715us p99=6750.152us p99.9=7680.086us max=10513.383us throughput=250/s
+maintenance_journal_summary: p99_ratio=3.03x per_task_p99_us=52.736 tasks_per_sec=31962
