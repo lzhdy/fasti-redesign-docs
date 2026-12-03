@@ -271,6 +271,6 @@ Runtime 新增只读查询组合方法：
 
 ### 6.3 文档与最终 CI
 
-- 文档回写提交：待本轮文档提交后补齐。
-- 文档 CI：待文档提交推送后跟进 GitHub Actions。
+- 文档回写提交：`08f100146c20fabc544d97fee28f5768beae4031`（`M34: document layered memory closure`）。
+- 文档 CI：GitHub Actions run `47177010855` success，URL `https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47177010855`。
 - 最终 HEAD 与最终 CI 复核记录由随后的 CI 记录提交补齐。
