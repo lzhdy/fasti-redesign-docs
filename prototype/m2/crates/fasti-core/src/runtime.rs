@@ -19,11 +19,13 @@ use crate::event::{
     KIND_EXPLORATION, KIND_GOAL_PROPOSED, KIND_GOAL_RESTORED, KIND_GOAL_TRANSITION,
     KIND_LEARNING_UPDATED, KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED, KIND_MEMORY_REPLAYED,
     KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT,
-    KIND_MOTIVATION_PRESSURE_RELEASED, KIND_PLAN_SELECTED, KIND_PLAN_STEP, KIND_PLAN_TRUNCATED,
-    KIND_PROGRESS_WITNESS, KIND_SANDBOX_EVENT, KIND_VALUE_CONFLICT, KIND_WORLD_ACTION,
-    KIND_WORLD_EVENT, MODULE_ACTION, MODULE_ATTENTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_DECISION,
-    MODULE_ENDOCRINE, MODULE_GOAL, MODULE_LEARNING, MODULE_MEMORY, MODULE_MOTIVATION,
-    MODULE_NEURAL, MODULE_SANDBOX, MODULE_SOMATIC, MODULE_WORLD,
+    KIND_MOTIVATION_PRESSURE_RELEASED, KIND_NEURAL_AUTONOMIC_CHANGED, KIND_NEURAL_HANDLER_FAULT,
+    KIND_NEURAL_MODE_BROADCAST, KIND_NEURAL_REFLEX, KIND_NEURAL_SALIENCE, KIND_PLAN_SELECTED,
+    KIND_PLAN_STEP, KIND_PLAN_TRUNCATED, KIND_PROGRESS_WITNESS, KIND_SANDBOX_EVENT,
+    KIND_SOMATIC_CHANGED, KIND_VALUE_CONFLICT, KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION,
+    MODULE_ATTENTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_DECISION, MODULE_ENDOCRINE, MODULE_GOAL,
+    MODULE_LEARNING, MODULE_MEMORY, MODULE_MOTIVATION, MODULE_NEURAL, MODULE_SANDBOX,
+    MODULE_SOMATIC, MODULE_WORLD,
 };
 use crate::goal::{
     Goal, GoalDraft, GoalError, GoalKind, GoalLedger, GoalLedgerSnapshot, GoalStatus,
@@ -37,6 +39,11 @@ use crate::motivation::{
     MotivationGoalRequest, MotivationGoalRevision, MotivationOutcomeRequest, MotivationPlanner,
     MotivationState, MotivationTrigger,
 };
+use crate::neural::{
+    NeuralDeliveryReport, NeuralPlane, NeuralPlaneSnapshot, NeuralReflexDecision,
+    NeuralReflexRequest,
+};
+use crate::port_contracts::NeuralSignal;
 use crate::ports::{
     InMemoryStore, MaintenanceOutcome, MaintenanceResumeOutcome, MemoryStorePort, PortError,
 };
@@ -57,6 +64,7 @@ pub enum WorldEventError {
 pub struct RuntimeSnapshot {
     pub time_ns: u64,
     pub somatic: SomaticSnapshot,
+    pub neural: NeuralPlaneSnapshot,
     pub hpa: f64,
     pub motivation_pressure: f32,
     pub memory_len: usize,
@@ -194,6 +202,7 @@ pub struct Runtime<
     publisher: Publisher,
     subscriber: Subscriber,
     somatic: SomaticState,
+    neural: NeuralPlane,
     endocrine: EndocrineState,
     motivation: MotivationState,
     memory: MemoryHistory,
@@ -285,6 +294,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             publisher,
             subscriber,
             somatic: SomaticState::default(),
+            neural: NeuralPlane::new(),
             endocrine: EndocrineState::default(),
             motivation: MotivationState::default(),
             memory: MemoryHistory::new(memory_capacity),
@@ -447,6 +457,40 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
 
     pub fn audit(&self) -> &AuditRing {
         &self.audit
+    }
+
+    pub fn neural_plane(&self) -> &NeuralPlane {
+        &self.neural
+    }
+
+    pub fn neural_plane_mut(&mut self) -> &mut NeuralPlane {
+        &mut self.neural
+    }
+
+    pub fn subscribe_neural(&mut self, kind: u16) -> Result<u32, PortError> {
+        self.neural.subscribe(kind)
+    }
+
+    pub fn publish_neural(
+        &mut self,
+        signal: NeuralSignal,
+    ) -> Result<NeuralDeliveryReport, PortError> {
+        let report = self.neural.publish(signal)?;
+        for fault in &report.faults {
+            let event = self.clock.make_event(
+                MODULE_NEURAL,
+                MODULE_AUDIT,
+                KIND_NEURAL_HANDLER_FAULT,
+                Payload::new(
+                    u64::from(fault.subscriber_id),
+                    u64::from(fault.event_kind),
+                    fault.reason as u64,
+                    u64::from(signal.source),
+                ),
+            );
+            self.audit.push(event);
+        }
+        Ok(report)
     }
 
     pub fn outputs(&self) -> impl Iterator<Item = &Event> {
@@ -985,6 +1029,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         RuntimeSnapshot {
             time_ns: self.clock.now_ns(),
             somatic: self.somatic.snapshot(),
+            neural: self.neural.snapshot(),
             hpa: self.endocrine.snapshot().hpa,
             motivation_pressure: self.motivation.pressure(),
             memory_len: self.memory.len(),
@@ -1073,8 +1118,9 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
 
     pub fn advance_ns(&mut self, delta_ns: u64) {
         self.clock.advance_ns(delta_ns);
-        self.endocrine
-            .advance_ticks((delta_ns / 100_000_000).max(1));
+        let ticks = (delta_ns / 100_000_000).max(1);
+        self.endocrine.advance_ticks(ticks);
+        self.neural.advance(ticks);
     }
 
     pub fn consume_energy(&mut self, amount: f32) {
@@ -1769,6 +1815,147 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         }
     }
 
+    fn record_neural_salience(&mut self, parent_event: Event, threat_bp: u16) {
+        let Some(broadcast) = self.neural.observe_salience(threat_bp) else {
+            return;
+        };
+        let event = self
+            .clock
+            .make_event(
+                MODULE_NEURAL,
+                MODULE_BRAIN,
+                KIND_NEURAL_SALIENCE,
+                Payload::new(u64::from(broadcast.salience_bp), 0, 0, 0),
+            )
+            .with_parent(parent_event.id);
+        self.audit.push(event);
+    }
+
+    fn record_protective_reflex(&mut self, parent_event: Event, decision: &NeuralReflexDecision) {
+        for mode in decision.modes {
+            let event = self
+                .clock
+                .make_event(
+                    MODULE_NEURAL,
+                    MODULE_BRAIN,
+                    KIND_NEURAL_MODE_BROADCAST,
+                    Payload::new(
+                        u64::from(mode.modulator.code()),
+                        u64::from(mode.value_bp),
+                        u64::from(decision.parent_event_id),
+                        0,
+                    ),
+                )
+                .with_parent(parent_event.id);
+            self.audit.push(event);
+        }
+
+        let autonomic = self
+            .clock
+            .make_event(
+                MODULE_NEURAL,
+                MODULE_BRAIN,
+                KIND_NEURAL_AUTONOMIC_CHANGED,
+                Payload::new(
+                    u64::from(decision.autonomic.sympathetic_bp),
+                    u64::from(decision.autonomic.parasympathetic_bp),
+                    u64::from(decision.autonomic.arousal_bp),
+                    u64::from(decision.parent_event_id),
+                ),
+            )
+            .with_parent(parent_event.id);
+        self.audit.push(autonomic);
+
+        self.somatic
+            .record_reflex_snapshot(
+                decision.action_kind_code,
+                decision.reflex_state,
+                decision.time_ns,
+            )
+            .expect("M29 reflex constants form a valid somatic snapshot");
+        let somatic_event = self
+            .clock
+            .make_event(
+                MODULE_SOMATIC,
+                MODULE_BRAIN,
+                KIND_SOMATIC_CHANGED,
+                Payload::new(
+                    u64::from(decision.action_kind_code),
+                    u64::from(decision.reflex_state),
+                    decision.time_ns,
+                    u64::from(decision.parent_event_id),
+                ),
+            )
+            .with_parent(parent_event.id);
+        self.audit.push(somatic_event);
+
+        let reflex_event = self
+            .clock
+            .make_event(
+                MODULE_NEURAL,
+                MODULE_BRAIN,
+                KIND_NEURAL_REFLEX,
+                Payload::new(
+                    u64::from(decision.action_kind_code),
+                    u64::from(decision.reflex_state),
+                    u64::from(decision.salience_bp),
+                    u64::from(decision.parent_event_id),
+                ),
+            )
+            .with_parent(parent_event.id);
+        self.audit.push(reflex_event);
+    }
+
+    fn enqueue_protective_reflex_action(
+        &mut self,
+        parent_event: Event,
+        decision: &NeuralReflexDecision,
+    ) {
+        let action_id = self.next_action_id;
+        self.next_action_id = self.next_action_id.wrapping_add(1);
+        let candidate = ActionCandidate::new(action_id, "protective_reflex", 0.1, true);
+        let authorized = self.action_gate.authorize(candidate);
+        let authorization = self
+            .clock
+            .make_event(
+                MODULE_ACTION,
+                MODULE_AUDIT,
+                KIND_ACTION_AUTHORIZATION,
+                Payload::new(
+                    u64::from(action_id),
+                    (1u64 << 32) | (0.1f32.to_bits() as u64),
+                    authorized as u64,
+                    u64::from(decision.action_kind_code),
+                ),
+            )
+            .with_parent(parent_event.id);
+        self.audit.push(authorization);
+        if !authorized {
+            self.stats.decision_safety_denied += 1;
+            return;
+        }
+
+        let action = self
+            .clock
+            .make_event(
+                MODULE_ACTION,
+                MODULE_WORLD,
+                KIND_WORLD_ACTION,
+                Payload::new(
+                    u64::from(action_id),
+                    (1u64 << 32) | (0.1f32.to_bits() as u64),
+                    u64::from(decision.action_kind_code),
+                    0,
+                ),
+            )
+            .with_parent(parent_event.id);
+        match self.publisher.publish(action) {
+            Ok(_) => self.stats.actions_enqueued += 1,
+            Err(_) => self.stats.actions_dropped += 1,
+        }
+        self.audit.push(action);
+    }
+
     fn handle_world_event(&mut self, event: Event) {
         let threat = f64::from_bits(event.payload.word(0));
         let content = event.payload.word(1);
@@ -1778,6 +1965,20 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         } else {
             0
         };
+        self.record_neural_salience(event, threat_bp);
+        if let Some(decision) = self.neural.trigger_reflex(NeuralReflexRequest {
+            parent_event_id: event.id,
+            threat_bp,
+            now_ns,
+        }) {
+            if self.sandbox.is_some() {
+                self.inject_sandbox_event(SandboxEventKind::Threat, threat_bp);
+            }
+            self.record_protective_reflex(event, &decision);
+            self.enqueue_protective_reflex_action(event, &decision);
+            return;
+        }
+
         let novelty_bp = if self.memory.contains_content(content) {
             0
         } else {

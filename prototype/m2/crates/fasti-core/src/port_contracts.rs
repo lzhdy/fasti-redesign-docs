@@ -6,6 +6,7 @@ use crate::motivation::{
     MotivationGoalRequest, MotivationGoalRevision, MotivationOutcomeRequest, MotivationPlanner,
     MotivationProposal, MotivationState,
 };
+use crate::neural::{NeuralDeliveryReport, NeuralPlane};
 use crate::ports::PortError;
 use crate::somatic::{SomaticField, SomaticSnapshot, SomaticState};
 pub use crate::world_boundary::{WorldAction, WorldInput, WorldOutcome, WorldPort};
@@ -91,9 +92,10 @@ pub fn all_port_contracts() -> &'static [PortContract] {
             outputs: &["模式广播", "反射动作", "显著性信号"],
             time_scale: TimeScale::L1,
             side_effects: &[PortSideEffect::BoundedEvent],
-            failure_semantics: "M26 仅保留发布/订阅契约；handler 隔离、反射弧和四类调质留 M29。",
-            audit_event: "neural.published",
-            status: PortStatus::Placeholder,
+            failure_semantics:
+                "M29 有界订阅邮箱按事件类型隔离；handler 故障或邮箱满只记录 neural fault，不阻断其他订阅者；反射不经高层决策但仍过动作门控。",
+            audit_event: "neural.handler_fault/mode/reflex/salience/autonomic",
+            status: PortStatus::Implemented,
         },
         PortContract {
             name: "EndocrinePort",
@@ -209,7 +211,7 @@ impl WorldPort for InMemoryWorldPort {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NeuralSignal {
     pub source: u16,
     pub kind: u16,
@@ -217,35 +219,17 @@ pub struct NeuralSignal {
 }
 
 pub trait NeuralPort {
-    fn publish(&mut self, signal: NeuralSignal) -> Result<(), PortError>;
+    fn publish(&mut self, signal: NeuralSignal) -> Result<NeuralDeliveryReport, PortError>;
     fn subscribe(&mut self, kind: u16) -> Result<u32, PortError>;
 }
 
-#[derive(Debug, Default)]
-pub struct InMemoryNeuralPort {
-    signals: Vec<NeuralSignal>,
-    subscriptions: u32,
-}
-
-impl InMemoryNeuralPort {
-    pub fn new() -> Self {
-        Self::default()
+impl NeuralPort for NeuralPlane {
+    fn publish(&mut self, signal: NeuralSignal) -> Result<NeuralDeliveryReport, PortError> {
+        NeuralPlane::publish(self, signal)
     }
 
-    pub fn signal_count(&self) -> usize {
-        self.signals.len()
-    }
-}
-
-impl NeuralPort for InMemoryNeuralPort {
-    fn publish(&mut self, signal: NeuralSignal) -> Result<(), PortError> {
-        self.signals.push(signal);
-        Ok(())
-    }
-
-    fn subscribe(&mut self, _kind: u16) -> Result<u32, PortError> {
-        self.subscriptions = self.subscriptions.saturating_add(1);
-        Ok(self.subscriptions)
+    fn subscribe(&mut self, kind: u16) -> Result<u32, PortError> {
+        NeuralPlane::subscribe(self, kind)
     }
 }
 
@@ -493,8 +477,12 @@ mod tests {
         });
         assert!(WorldPort::perceive(&mut world).unwrap().is_some());
 
-        let mut neural = InMemoryNeuralPort::new();
-        NeuralPort::publish(
+        let mut neural = NeuralPlane::new();
+        assert_eq!(
+            NeuralPort::subscribe(&mut neural, KIND_WORLD_EVENT).unwrap(),
+            1
+        );
+        let report = NeuralPort::publish(
             &mut neural,
             NeuralSignal {
                 source: MODULE_WORLD,
@@ -503,11 +491,8 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(neural.signal_count(), 1);
-        assert_eq!(
-            NeuralPort::subscribe(&mut neural, KIND_WORLD_EVENT).unwrap(),
-            1
-        );
+        assert_eq!(report.delivered_count(), 1);
+        assert_eq!(neural.snapshot().signals_published, 1);
 
         let social = InMemorySelfSocialPort::new();
         let snapshot = SelfSocialPort::query(

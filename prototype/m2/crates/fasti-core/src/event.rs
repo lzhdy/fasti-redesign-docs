@@ -48,6 +48,11 @@ pub const KIND_ACTION_OUTCOME: u16 = 30;
 pub const KIND_LEARNING_UPDATED: u16 = 31;
 pub const KIND_SANDBOX_EVENT: u16 = 32;
 pub const KIND_MOTIVATION_PRESSURE_RELEASED: u16 = 33;
+pub const KIND_NEURAL_HANDLER_FAULT: u16 = 34;
+pub const KIND_NEURAL_MODE_BROADCAST: u16 = 35;
+pub const KIND_NEURAL_REFLEX: u16 = 36;
+pub const KIND_NEURAL_SALIENCE: u16 = 37;
+pub const KIND_NEURAL_AUTONOMIC_CHANGED: u16 = 38;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Payload(pub [u64; 4]);
 

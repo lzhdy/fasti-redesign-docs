@@ -526,7 +526,13 @@ fn m26_port_contracts_register_expected_roles() {
         .filter(|contract| contract.status == PortStatus::Placeholder)
         .map(|contract| contract.name)
         .collect();
-    assert_eq!(placeholder, ["NeuralPort", "SelfSocialPort"]);
+    assert_eq!(placeholder, ["SelfSocialPort"]);
+
+    let neural = contracts
+        .iter()
+        .find(|contract| contract.name == "NeuralPort")
+        .unwrap();
+    assert_eq!(neural.status, PortStatus::Implemented);
 
     let world = contracts
         .iter()
@@ -552,7 +558,7 @@ fn brain_role_leaves_do_not_depend_on_memory_or_store_implementations() {
         "InMemoryStore",
     ];
 
-    for source in ["attention.rs", "decision.rs", "action.rs"] {
+    for source in ["attention.rs", "decision.rs", "action.rs", "neural.rs"] {
         let text = source_file(source);
         for token in forbidden {
             assert!(!text.contains(token), "{source} must not reference {token}");
@@ -577,13 +583,13 @@ fn audit_observer_is_append_only_and_does_not_expose_mutation() {
 }
 
 #[test]
-fn remaining_placeholder_ports_and_world_test_double_do_not_claim_real_semantics() {
+fn world_test_double_and_self_social_placeholder_do_not_claim_real_semantics() {
     let text = source_file("port_contracts.rs");
     for name in ["WorldPort", "NeuralPort", "SelfSocialPort"] {
         assert!(text.contains(name));
     }
     assert!(text.contains("M26 为无操作内存假实现"));
-    assert!(text.contains("handler 隔离、反射弧和四类调质留 M29"));
+    assert!(text.contains("M29 有界订阅邮箱按事件类型隔离"));
 
     let forbidden = [
         "MemoryHistory",
@@ -594,14 +600,11 @@ fn remaining_placeholder_ports_and_world_test_double_do_not_claim_real_semantics
         "InMemoryStore",
     ];
     let world = section(&text, "impl InMemoryWorldPort {", "pub trait NeuralPort");
-    let neural = section(&text, "impl InMemoryNeuralPort {", "pub trait SomaticPort");
-    for block in [world, neural] {
-        for token in forbidden {
-            assert!(
-                !block.contains(token),
-                "placeholder block must not reference {token}"
-            );
-        }
+    for token in forbidden {
+        assert!(
+            !world.contains(token),
+            "world test double must not reference {token}"
+        );
     }
 }
 

@@ -5,6 +5,9 @@ pub struct SomaticSnapshot {
     pub integrity: f32,
     pub fatigue: f32,
     pub sleep_pressure: f32,
+    pub current_action: u16,
+    pub reflex_state: u16,
+    pub reflex_updated_ns: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,7 +21,14 @@ pub enum SomaticField {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SomaticError {
-    OutOfRange { field: SomaticField, value: f32 },
+    OutOfRange {
+        field: SomaticField,
+        value: f32,
+    },
+    InvalidReflexSnapshot {
+        current_action: u16,
+        reflex_state: u16,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,6 +38,9 @@ pub struct SomaticState {
     integrity: f32,
     fatigue: f32,
     sleep_pressure: f32,
+    current_action: u16,
+    reflex_state: u16,
+    reflex_updated_ns: u64,
 }
 
 impl Default for SomaticState {
@@ -38,6 +51,9 @@ impl Default for SomaticState {
             integrity: 1.0,
             fatigue: 0.0,
             sleep_pressure: 0.0,
+            current_action: 0,
+            reflex_state: 0,
+            reflex_updated_ns: 0,
         }
     }
 }
@@ -50,6 +66,9 @@ impl SomaticState {
             integrity: self.integrity,
             fatigue: self.fatigue,
             sleep_pressure: self.sleep_pressure,
+            current_action: self.current_action,
+            reflex_state: self.reflex_state,
+            reflex_updated_ns: self.reflex_updated_ns,
         }
     }
 
@@ -65,6 +84,24 @@ impl SomaticState {
             SomaticField::Fatigue => self.fatigue = value,
             SomaticField::SleepPressure => self.sleep_pressure = value,
         }
+        Ok(())
+    }
+
+    pub fn record_reflex_snapshot(
+        &mut self,
+        current_action: u16,
+        reflex_state: u16,
+        now_ns: u64,
+    ) -> Result<(), SomaticError> {
+        if current_action == 0 || !matches!(reflex_state, 0 | 1) {
+            return Err(SomaticError::InvalidReflexSnapshot {
+                current_action,
+                reflex_state,
+            });
+        }
+        self.current_action = current_action;
+        self.reflex_state = reflex_state;
+        self.reflex_updated_ns = now_ns;
         Ok(())
     }
 

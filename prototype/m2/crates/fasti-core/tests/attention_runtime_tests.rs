@@ -80,6 +80,7 @@ fn repeated_content_reduces_novelty_and_salience() {
 fn high_threat_preempts_lower_salience_focus() {
     let config = AttentionConfig {
         focus_capacity: 1,
+        preempt_threshold_bp: 7_000,
         hysteresis_bp: 0,
         cooldown_ns: 0,
         ..AttentionConfig::default()
@@ -87,7 +88,8 @@ fn high_threat_preempts_lower_salience_focus() {
     let mut runtime = Runtime::new(16, 256, 16).with_attention_config(config);
     let first = runtime.inject_world_event(0.6, 1);
     runtime.pump();
-    let second = runtime.inject_world_event(1.0, 2);
+    // 0.7 仍低于 M29 反射阈值 0.8，因此验证的是高层注意抢占，而不是反射短路。
+    let second = runtime.inject_world_event(0.7, 2);
     runtime.pump();
 
     assert_eq!(runtime.stats().attention_preempted, 1);
@@ -205,7 +207,7 @@ fn attention_replay_is_deterministic() {
         let mut runtime = Runtime::new(16, 512, 16).with_attention_config(config);
         runtime.inject_world_event(0.2, 1);
         runtime.pump();
-        runtime.inject_world_event(0.9, 2);
+        runtime.inject_world_event(0.7, 2);
         runtime.pump();
         runtime.advance_ns(2_000_000_000);
         runtime.tick(2_000_000_000);

@@ -13,6 +13,7 @@ pub mod learning;
 pub mod learning_store;
 pub mod memory;
 pub mod motivation;
+pub mod neural;
 pub mod port_contracts;
 pub mod ports;
 pub mod runtime;
@@ -48,11 +49,13 @@ pub use event::{
     KIND_EXPLORATION, KIND_GOAL_PROPOSED, KIND_GOAL_RESTORED, KIND_GOAL_TRANSITION,
     KIND_LEARNING_UPDATED, KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED, KIND_MEMORY_REPLAYED,
     KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT,
-    KIND_MOTIVATION_PRESSURE_RELEASED, KIND_PLAN_SELECTED, KIND_PLAN_STEP, KIND_PLAN_TRUNCATED,
-    KIND_PROGRESS_WITNESS, KIND_SANDBOX_EVENT, KIND_SOMATIC_CHANGED, KIND_VALUE_CONFLICT,
-    KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION, MODULE_ATTENTION, MODULE_AUDIT,
-    MODULE_BRAIN, MODULE_DECISION, MODULE_ENDOCRINE, MODULE_GOAL, MODULE_LEARNING, MODULE_MEMORY,
-    MODULE_MOTIVATION, MODULE_NEURAL, MODULE_SANDBOX, MODULE_SOMATIC, MODULE_WORLD,
+    KIND_MOTIVATION_PRESSURE_RELEASED, KIND_NEURAL_AUTONOMIC_CHANGED, KIND_NEURAL_HANDLER_FAULT,
+    KIND_NEURAL_MODE_BROADCAST, KIND_NEURAL_REFLEX, KIND_NEURAL_SALIENCE, KIND_PLAN_SELECTED,
+    KIND_PLAN_STEP, KIND_PLAN_TRUNCATED, KIND_PROGRESS_WITNESS, KIND_SANDBOX_EVENT,
+    KIND_SOMATIC_CHANGED, KIND_VALUE_CONFLICT, KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION,
+    MODULE_ATTENTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_DECISION, MODULE_ENDOCRINE, MODULE_GOAL,
+    MODULE_LEARNING, MODULE_MEMORY, MODULE_MOTIVATION, MODULE_NEURAL, MODULE_SANDBOX,
+    MODULE_SOMATIC, MODULE_WORLD,
 };
 pub use goal::{
     Goal, GoalDraft, GoalError, GoalKind, GoalLedger, GoalLedgerSnapshot, GoalOrigin, GoalStatus,
@@ -75,11 +78,20 @@ pub use motivation::{
     MOTIVATION_REASON_IDLE_EXPLORATION, MOTIVATION_REASON_MAINTENANCE_DEBT,
     MOTIVATION_REASON_WORLD_SIGNAL,
 };
+pub use neural::{
+    AutonomicSnapshot, NeuralAutonomicBroadcast, NeuralDeliveryReport, NeuralFault,
+    NeuralFaultReason, NeuralModeBroadcast, NeuralPlane, NeuralPlaneSnapshot, NeuralReflexDecision,
+    NeuralReflexRequest, NeuralSalienceBroadcast, Neuromodulator, NeuromodulatorSnapshot,
+    MAX_NEURAL_SUBSCRIBERS, NEURAL_AUTONOMIC_DECAY_STEP_BP, NEURAL_BASELINE_BP,
+    NEURAL_MAILBOX_CAPACITY, NEURAL_MODE_DECAY_STEP_BP, NEURAL_MODULATOR_COUNT,
+    NEURAL_REFLEX_ACTION_KIND_CODE, NEURAL_REFLEX_STATE, NEURAL_REFLEX_THREAT_THRESHOLD_BP,
+    NEURAL_SALIENCE_THRESHOLD_BP,
+};
 pub use port_contracts::{
-    all_port_contracts, ActionOutcome, ActionPort, AuditPort, EndocrinePort, InMemoryNeuralPort,
-    InMemorySelfSocialPort, InMemoryWorldPort, MotivationPort, NeuralPort, PortContract,
-    PortSideEffect, PortStatus, SelfSocialPort, SelfSocialQuery, SelfSocialSnapshot, SomaticPort,
-    TimeScale,
+    all_port_contracts, ActionOutcome, ActionPort, AuditPort, EndocrinePort,
+    InMemorySelfSocialPort, InMemoryWorldPort, MotivationPort, NeuralPort, NeuralSignal,
+    PortContract, PortSideEffect, PortStatus, SelfSocialPort, SelfSocialQuery, SelfSocialSnapshot,
+    SomaticPort, TimeScale,
 };
 pub use ports::{
     FaultMode, FaultingStore, FileMemoryStore, InMemoryStore, MaintenanceOutcome,
