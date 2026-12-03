@@ -19,7 +19,6 @@ pub const KIND_MOTIVATION_INTERRUPT: u16 = 6;
 pub const KIND_ACTION_AUTHORIZATION: u16 = 7;
 pub const KIND_WORLD_ACTION: u16 = 8;
 pub const KIND_AUDIT_FAULT: u16 = 9;
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Payload(pub [u64; 4]);
 

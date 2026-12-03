@@ -1,5 +1,7 @@
 use fasti_core::{
-    bounded_channel, Event, Payload, Runtime, KIND_WORLD_EVENT, MODULE_NEURAL, MODULE_WORLD,
+    bounded_channel, Event, FaultMode, FaultingStore, FileMemoryStore, MemoryStorePort, Payload,
+    PortError, Runtime, KIND_AUDIT_FAULT, KIND_MEMORY_WRITTEN, KIND_WORLD_EVENT, MODULE_NEURAL,
+    MODULE_WORLD,
 };
 
 #[test]
@@ -41,4 +43,64 @@ fn runtime_replay_is_deterministic() {
     }
 
     assert_eq!(run(), run());
+}
+
+#[test]
+fn runtime_writes_through_injected_file_port() {
+    let path = std::env::temp_dir().join(format!(
+        "fasti-runtime-file-port-{}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    {
+        let mut runtime = Runtime::<FileMemoryStore>::with_store(
+            16,
+            128,
+            32,
+            FileMemoryStore::new(&path).unwrap(),
+        );
+        runtime.inject_world_event(0.0, 42);
+        assert_eq!(runtime.pump(), 2);
+        assert_eq!(runtime.stats().memory_writes, 1);
+        assert_eq!(runtime.stats().memory_write_failures, 0);
+        assert_eq!(runtime.snapshot().memory_len, 1);
+    }
+
+    let reopened = FileMemoryStore::new(&path).unwrap();
+    assert_eq!(reopened.len(), 1);
+    assert_eq!(reopened.replay(0).unwrap()[0].content, 42);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn runtime_isolates_port_failure_and_records_audit_fault() {
+    let mut runtime = Runtime::<FaultingStore>::with_store(
+        16,
+        128,
+        32,
+        FaultingStore::new(FaultMode::Unavailable),
+    );
+    runtime.inject_world_event(0.5, 42);
+    assert_eq!(runtime.pump(), 2);
+
+    assert_eq!(runtime.stats().memory_writes, 1);
+    assert_eq!(runtime.stats().memory_write_failures, 1);
+    assert_eq!(runtime.snapshot().memory_len, 1);
+    assert_eq!(runtime.snapshot().output_len, 1);
+
+    let faults: Vec<&Event> = runtime
+        .audit()
+        .iter()
+        .filter(|event| event.kind == KIND_AUDIT_FAULT)
+        .collect();
+    assert_eq!(faults.len(), 1);
+    assert_eq!(faults[0].payload.word(0), 1);
+    assert_eq!(faults[0].payload.word(1), PortError::Unavailable.code());
+    assert_eq!(faults[0].payload.word(2), 42);
+    let memory_event = runtime
+        .audit()
+        .iter()
+        .find(|event| event.kind == KIND_MEMORY_WRITTEN)
+        .unwrap();
+    assert_eq!(faults[0].parents[0], memory_event.id);
 }

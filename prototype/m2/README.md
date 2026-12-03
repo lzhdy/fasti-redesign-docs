@@ -141,7 +141,7 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 ## M3 过载与稳定性基准（2026-12-02）
 
-【实读】M3 增加 `RuntimeStats`、`try_inject_world_event`、有界输出队列和 `drain_outputs`，并用 4 项新集成测试覆盖队列满、输出溢出和断连场景。M3 当时为 19 项单元测试 + 2 项契约测试 + 4 项过载测试；M7 后当前为 26 + 2 + 5。
+【实读】M3 增加 `RuntimeStats`、`try_inject_world_event`、有界输出队列和 `drain_outputs`，并用 4 项新集成测试覆盖队列满、输出溢出和断连场景。M3 当时为 19 项单元测试 + 2 项契约测试 + 4 项过载测试；M7 第二工位后当前为 26 + 4 + 5。
 
 【实读】突发基准连续 3 轮、每轮 5,000 个 burst × 256 次注入：总线容量 64 时接收 320,000 次、丢弃 960,000 次，丢弃率 75%；pump p99 为 5.3–6.9 μs，p99.9 为 31.2–66.8 μs。60 秒 soak 完成 405,494,587 次闭环，0 丢弃，工作集峰值 7,479,296 字节。首次 1 小时 soak 因 stdout 管道阻塞被判定无效，`run-soak.ps1` 已改为异步排空输出；按用户决定以 1 分钟 soak 收口，复跑完成 466,528,854 次闭环，0 丢弃，工作集峰值 7,536,640 字节。原始结果见 `benchmarks/m3-burst-runs.txt`、`benchmarks/soak-60s-2026-12-02.txt` 与 `benchmarks/soak-1m-2026-12-03.txt`。
 
@@ -167,7 +167,9 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 【实读】`fasti-core/src/ports.rs` 定义 `MemoryStorePort`，最小方法为 `write`、`replay`、`consolidate`、`len`；配套三种假实现：`InMemoryStore`、`FileMemoryStore` 和 `FaultingStore`。文件实现使用逗号分行格式做最小持久化往返验证；损坏行会返回 `PortError::Corrupted`，文件 IO 失败返回 `PortError::Io`。
 
-【实读】故障注入支持 `FaultMode::Unavailable` 与 `FaultMode::Corrupted`，上层可依据显式错误类型做隔离和降级。该工位不接大模型、网络、数据库或生产级持久化；文件实现只验证端口边界，不承诺可靠性、并发写或崩溃恢复。当前为 26 项单元测试 + 2 项契约测试 + 5 项过载测试，全量 `verify.sh` 通过。
+【实读】故障注入支持 `FaultMode::Unavailable` 与 `FaultMode::Corrupted`，上层可依据显式错误类型做隔离和降级。该工位不接大模型、网络、数据库或生产级持久化；文件实现只验证端口边界，不承诺可靠性、并发写或崩溃恢复。M7 首工位当时为 26 项单元测试 + 2 项契约测试 + 5 项过载测试，全量 `verify.sh` 通过。
+
+【实读】第二工位新增 `Runtime::with_store(bus_capacity, audit_capacity, memory_capacity, store)`，默认 `Runtime::new` 仍装配 `InMemoryStore`。运行时先更新有界热记忆索引，再通过端口写穿同一 `MemoryRecord`；端口失败时增加 `memory_write_failures`，并写入父节点为记忆写入事件的 `KIND_AUDIT_FAULT`，载荷包含记忆编号、错误码与内容。失败不会阻断后续动作输出。当前为 26 项单元测试 + 4 项契约测试 + 5 项过载测试。
 
 ## 与 M1 的关系
 

@@ -13,6 +13,17 @@ pub enum PortError {
     Io,
 }
 
+impl PortError {
+    pub const fn code(self) -> u64 {
+        match self {
+            Self::Unavailable => 1,
+            Self::Corrupted => 2,
+            Self::Capacity => 3,
+            Self::Io => 4,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FaultMode {
     None,

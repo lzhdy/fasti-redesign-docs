@@ -6,13 +6,14 @@ use crate::bus::{bounded_channel, PublishError, Publisher, Subscriber};
 use crate::clock::LogicalClock;
 use crate::endocrine::{EndocrineChannel, EndocrineState};
 use crate::event::{
-    Event, Payload, KIND_ACTION_AUTHORIZATION, KIND_ENDOCRINE_TRIGGERED, KIND_MEMORY_WRITTEN,
-    KIND_MOTIVATION_INTERRUPT, KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION, MODULE_AUDIT,
-    MODULE_BRAIN, MODULE_ENDOCRINE, MODULE_MEMORY, MODULE_MOTIVATION, MODULE_NEURAL,
-    MODULE_SOMATIC, MODULE_WORLD,
+    Event, Payload, KIND_ACTION_AUTHORIZATION, KIND_AUDIT_FAULT, KIND_ENDOCRINE_TRIGGERED,
+    KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT, KIND_WORLD_ACTION, KIND_WORLD_EVENT,
+    MODULE_ACTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_ENDOCRINE, MODULE_MEMORY, MODULE_MOTIVATION,
+    MODULE_NEURAL, MODULE_SOMATIC, MODULE_WORLD,
 };
-use crate::memory::MemoryHistory;
+use crate::memory::{MemoryHistory, MemoryRecord};
 use crate::motivation::MotivationState;
+use crate::ports::{InMemoryStore, MemoryStorePort, PortError};
 use crate::scheduler::{LaneId, MultiRateScheduler};
 use crate::somatic::{SomaticField, SomaticSnapshot, SomaticState};
 
@@ -52,10 +53,12 @@ pub struct RuntimeStats {
     pub outputs_dropped: u64,
     pub scheduler_ticks: u64,
     pub overload_ticks: u64,
+    pub memory_writes: u64,
+    pub memory_write_failures: u64,
 }
 
 #[derive(Debug)]
-pub struct Runtime {
+pub struct Runtime<S: MemoryStorePort = InMemoryStore> {
     clock: LogicalClock,
     publisher: Publisher,
     subscriber: Subscriber,
@@ -63,6 +66,7 @@ pub struct Runtime {
     endocrine: EndocrineState,
     motivation: MotivationState,
     memory: MemoryHistory,
+    memory_store: S,
     audit: AuditRing,
     action_gate: ActionGate,
     outputs: VecDeque<Event>,
@@ -74,8 +78,24 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new(bus_capacity: usize, audit_capacity: usize, memory_capacity: usize) -> Self {
+        Runtime::<InMemoryStore>::with_store(
+            bus_capacity,
+            audit_capacity,
+            memory_capacity,
+            InMemoryStore::new(memory_capacity),
+        )
+    }
+}
+
+impl<S: MemoryStorePort> Runtime<S> {
+    pub fn with_store(
+        bus_capacity: usize,
+        audit_capacity: usize,
+        memory_capacity: usize,
+        memory_store: S,
+    ) -> Self {
         let (publisher, subscriber) = bounded_channel(bus_capacity);
-        Self {
+        Runtime {
             clock: LogicalClock::new(),
             publisher,
             subscriber,
@@ -83,6 +103,7 @@ impl Runtime {
             endocrine: EndocrineState::default(),
             motivation: MotivationState::default(),
             memory: MemoryHistory::new(memory_capacity),
+            memory_store,
             audit: AuditRing::new(audit_capacity),
             action_gate: ActionGate,
             outputs: VecDeque::with_capacity(bus_capacity),
@@ -265,6 +286,20 @@ impl Runtime {
         }
     }
 
+    fn record_port_fault(&mut self, error: PortError, parent_id: u32, record: MemoryRecord) {
+        self.stats.memory_write_failures += 1;
+        let fault = self
+            .clock
+            .make_event(
+                MODULE_MEMORY,
+                MODULE_AUDIT,
+                KIND_AUDIT_FAULT,
+                Payload::new(record.id as u64, error.code(), record.content, 0),
+            )
+            .with_parent(parent_id);
+        self.audit.push(fault);
+    }
+
     fn handle_world_event(&mut self, event: Event) {
         let threat = f64::from_bits(event.payload.word(0));
         let content = event.payload.word(1);
@@ -277,9 +312,14 @@ impl Runtime {
                 Payload::new(content, 0, 0, 0),
             )
             .with_parent(event.id);
-        self.memory
+        let record = self
+            .memory
             .write(self.clock.now_ns(), memory_event.kind as u16, content);
+        self.stats.memory_writes += 1;
         self.audit.push(memory_event);
+        if let Err(error) = self.memory_store.write(record) {
+            self.record_port_fault(error, memory_event.id, record);
+        }
 
         if threat > 0.0 {
             let _ = self.endocrine.trigger(EndocrineChannel::Hpa, threat);

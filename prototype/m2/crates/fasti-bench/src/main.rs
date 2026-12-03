@@ -544,7 +544,7 @@ fn run_ipc_echo() {
 
 fn print_runtime_stats(name: &str, stats: &RuntimeStats) {
     println!(
-        "{name}: injected={} enqueued={} dropped={} handled={} actions_enqueued={} actions_dropped={} outputs_dropped={} scheduler_ticks={} overload_ticks={}",
+        "{name}: injected={} enqueued={} dropped={} handled={} actions_enqueued={} actions_dropped={} outputs_dropped={} scheduler_ticks={} overload_ticks={} memory_writes={} memory_write_failures={}",
         stats.world_events_injected,
         stats.world_events_enqueued,
         stats.world_events_dropped,
@@ -554,6 +554,8 @@ fn print_runtime_stats(name: &str, stats: &RuntimeStats) {
         stats.outputs_dropped,
         stats.scheduler_ticks,
         stats.overload_ticks,
+        stats.memory_writes,
+        stats.memory_write_failures,
     );
 }
 
