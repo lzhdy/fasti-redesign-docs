@@ -104,3 +104,53 @@ fn runtime_isolates_port_failure_and_records_audit_fault() {
         .unwrap();
     assert_eq!(faults[0].parents[0], memory_event.id);
 }
+
+#[test]
+fn runtime_isolates_timeout_and_partial_write_faults() {
+    let cases = [
+        (FaultMode::Timeout, PortError::Timeout),
+        (FaultMode::PartialWrite, PortError::PartialWrite),
+    ];
+    for (mode, expected) in cases {
+        let path = std::env::temp_dir().join(format!(
+            "fasti-runtime-{:?}-{}.txt",
+            mode,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        {
+            let mut runtime = Runtime::<FileMemoryStore>::with_store(
+                16,
+                128,
+                32,
+                FileMemoryStore::with_faults(&path, mode).unwrap(),
+            );
+            runtime.inject_world_event(0.5, 99);
+            assert_eq!(runtime.pump(), 2);
+            assert_eq!(runtime.stats().memory_writes, 1);
+            assert_eq!(runtime.stats().memory_write_failures, 1);
+            assert_eq!(runtime.snapshot().memory_len, 1);
+            assert_eq!(runtime.snapshot().output_len, 1);
+
+            let fault = runtime
+                .audit()
+                .iter()
+                .find(|event| event.kind == KIND_AUDIT_FAULT)
+                .unwrap();
+            assert_eq!(fault.payload.word(1), expected.code());
+            assert_eq!(fault.payload.word(2), 99);
+        }
+
+        match mode {
+            FaultMode::Timeout => assert!(!path.exists()),
+            FaultMode::PartialWrite => {
+                assert_eq!(
+                    FileMemoryStore::new(&path).err(),
+                    Some(PortError::Corrupted)
+                );
+            }
+            _ => unreachable!(),
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+}

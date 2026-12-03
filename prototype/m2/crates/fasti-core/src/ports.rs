@@ -11,6 +11,10 @@ pub enum PortError {
     Corrupted,
     Capacity,
     Io,
+    /// Logical timeout injection; returns immediately without blocking.
+    Timeout,
+    /// The store accepted only part of a record and cannot complete the write.
+    PartialWrite,
 }
 
 impl PortError {
@@ -20,6 +24,8 @@ impl PortError {
             Self::Corrupted => 2,
             Self::Capacity => 3,
             Self::Io => 4,
+            Self::Timeout => 5,
+            Self::PartialWrite => 6,
         }
     }
 }
@@ -29,6 +35,10 @@ pub enum FaultMode {
     None,
     Unavailable,
     Corrupted,
+    /// Returns a logical timeout immediately; it does not sleep or block.
+    Timeout,
+    /// Requests a partial-write failure; the file adapter leaves an incomplete record.
+    PartialWrite,
 }
 
 pub trait MemoryStorePort {
@@ -94,17 +104,27 @@ impl MemoryStorePort for InMemoryStore {
 pub struct FileMemoryStore {
     path: PathBuf,
     records: Vec<MemoryRecord>,
+    fault_mode: FaultMode,
 }
 
 impl FileMemoryStore {
     pub fn new(path: impl AsRef<Path>) -> Result<Self, PortError> {
+        Self::with_faults(path, FaultMode::None)
+    }
+
+    pub fn with_faults(path: impl AsRef<Path>, fault_mode: FaultMode) -> Result<Self, PortError> {
         let path = path.as_ref().to_path_buf();
         let mut store = Self {
             path,
             records: Vec::new(),
+            fault_mode,
         };
         store.load()?;
         Ok(store)
+    }
+
+    pub fn set_fault_mode(&mut self, fault_mode: FaultMode) {
+        self.fault_mode = fault_mode;
     }
 
     pub fn path(&self) -> &Path {
@@ -143,6 +163,27 @@ impl FileMemoryStore {
 
 impl MemoryStorePort for FileMemoryStore {
     fn write(&mut self, record: MemoryRecord) -> Result<(), PortError> {
+        match self.fault_mode {
+            FaultMode::None => {}
+            FaultMode::Unavailable => return Err(PortError::Unavailable),
+            FaultMode::Corrupted => return Err(PortError::Corrupted),
+            FaultMode::Timeout => return Err(PortError::Timeout),
+            FaultMode::PartialWrite => {
+                let mut file = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&self.path)
+                    .map_err(|_| PortError::Io)?;
+                writeln!(
+                    file,
+                    "{},{},{},{},",
+                    record.id, record.time_ns, record.kind, record.content
+                )
+                .map_err(|_| PortError::Io)?;
+                return Err(PortError::PartialWrite);
+            }
+        }
+
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -191,6 +232,8 @@ impl MemoryStorePort for FaultingStore {
             FaultMode::None => Ok(()),
             FaultMode::Unavailable => Err(PortError::Unavailable),
             FaultMode::Corrupted => Err(PortError::Corrupted),
+            FaultMode::Timeout => Err(PortError::Timeout),
+            FaultMode::PartialWrite => Err(PortError::PartialWrite),
         }
     }
 
@@ -199,6 +242,8 @@ impl MemoryStorePort for FaultingStore {
             FaultMode::None => Ok(Vec::new()),
             FaultMode::Unavailable => Err(PortError::Unavailable),
             FaultMode::Corrupted => Err(PortError::Corrupted),
+            FaultMode::Timeout => Err(PortError::Timeout),
+            FaultMode::PartialWrite => Err(PortError::PartialWrite),
         }
     }
 
@@ -207,6 +252,8 @@ impl MemoryStorePort for FaultingStore {
             FaultMode::None => Ok(()),
             FaultMode::Unavailable => Err(PortError::Unavailable),
             FaultMode::Corrupted => Err(PortError::Corrupted),
+            FaultMode::Timeout => Err(PortError::Timeout),
+            FaultMode::PartialWrite => Err(PortError::PartialWrite),
         }
     }
 
@@ -312,16 +359,37 @@ mod tests {
     }
 
     #[test]
-    fn faulting_store_injects_unavailable_and_corrupted() {
-        let mut unavailable = FaultingStore::new(FaultMode::Unavailable);
-        assert_eq!(
-            unavailable.write(record(1, 0, 10)),
-            Err(PortError::Unavailable)
-        );
-        assert_eq!(unavailable.replay(0), Err(PortError::Unavailable));
+    fn faulting_store_injects_all_failure_modes() {
+        let cases = [
+            (FaultMode::Unavailable, PortError::Unavailable),
+            (FaultMode::Corrupted, PortError::Corrupted),
+            (FaultMode::Timeout, PortError::Timeout),
+            (FaultMode::PartialWrite, PortError::PartialWrite),
+        ];
+        for (mode, expected) in cases {
+            let mut store = FaultingStore::new(mode);
+            assert_eq!(store.write(record(1, 0, 10)), Err(expected));
+            assert_eq!(store.replay(0), Err(expected));
+            assert_eq!(store.consolidate(), Err(expected));
+        }
+    }
 
-        let mut corrupted = FaultingStore::new(FaultMode::Corrupted);
-        assert_eq!(corrupted.write(record(1, 0, 10)), Err(PortError::Corrupted));
-        assert_eq!(corrupted.replay(0), Err(PortError::Corrupted));
+    #[test]
+    fn file_store_injects_timeout_and_partial_write() {
+        let path = temp_path();
+        let mut store = FileMemoryStore::with_faults(&path, FaultMode::Timeout).unwrap();
+        assert_eq!(store.write(record(1, 0, 10)), Err(PortError::Timeout));
+        assert!(!path.exists());
+
+        store.set_fault_mode(FaultMode::PartialWrite);
+        assert_eq!(store.write(record(1, 0, 10)), Err(PortError::PartialWrite));
+        assert_eq!(store.len(), 0);
+        drop(store);
+
+        assert_eq!(
+            FileMemoryStore::new(&path).err(),
+            Some(PortError::Corrupted)
+        );
+        let _ = std::fs::remove_file(&path);
     }
 }
