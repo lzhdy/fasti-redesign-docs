@@ -26,7 +26,7 @@
 | ❌ 空白 | 2 | WorldBoundary、NeuralPlane（M26 仅保留 🔌 端口占位，不升实物） |
 | 🔌 行级占位 | 3 | WorldPort、NeuralPort、SelfSocialPort；不代表独立世界边界、神经平面或自我/他者语义已落地 |
 
-M26 本地 Linux verify：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 为 242 项测试（131 fasti-core unit + 86 fasti-core integration + 6 autonomy + 19 maintenance），0 失败。端口契约证据：`prototype/m2/crates/fasti-core/src/port_contracts.rs:55-171`；隔离/边界测试：`prototype/m2/crates/fasti-core/tests/contract_tests.rs:504-631`；第一版 CI：`.github/workflows/ci.yml:1-43`。M25 soak 基线仍为 18,000 tick、5 次重启、1,077 次行动/学习更新、40 目标全完成、0 丢失/重复/故障，见 `prototype/m2/benchmarks/2026-12-03-m25-autonomy.md:11-13`、`:128-141`。
+M26 本地 Linux verify：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 为 242 项测试（131 fasti-core unit + 86 fasti-core integration + 6 autonomy + 19 maintenance），0 失败。端口契约证据：`prototype/m2/crates/fasti-core/src/port_contracts.rs:55-171`；隔离/边界测试：`prototype/m2/crates/fasti-core/tests/contract_tests.rs:504-631`；CI workflow 本地文件：`.github/workflows/ci.yml:1-43`，因凭据缺 `workflow` scope 暂未推到远端。M25 soak 基线仍为 18,000 tick、5 次重启、1,077 次行动/学习更新、40 目标全完成、0 丢失/重复/故障，见 `prototype/m2/benchmarks/2026-12-03-m25-autonomy.md:11-13`、`:128-141`。
 
 ## 3. 顶层角色注册表
 

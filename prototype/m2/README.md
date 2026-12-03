@@ -106,7 +106,7 @@ cd prototype/m2
 ./scripts/verify.sh
 ```
 
-第一版 CI 位于仓库根 `.github/workflows/ci.yml`：仅在 Ubuntu 上执行 `cargo fmt --all -- --check` 和 `cargo test --workspace`；微基准、M24/M25 smoke、soak、真实子进程演练和 Python IPC 自测后置为可选/夜间 job，不阻塞每次提交。
+第一版 CI workflow 本地位于仓库根 `.github/workflows/ci.yml`：仅在 Ubuntu 上执行 `cargo fmt --all -- --check` 和 `cargo test --workspace`；微基准、M24/M25 smoke、soak、真实子进程演练和 Python IPC 自测后置为可选/夜间 job，不阻塞每次提交。该 workflow 本地已写好，待带 `workflow` scope 的凭据补推到远端。
 
 只跑基准：
 

@@ -1,6 +1,6 @@
 # M26 工单拆分：端口契约补齐 + 第一版 CI
 
-> M26 收口记录（2026-12-03）：`.github/workflows/ci.yml` 已建立 Linux fmt/test 第一版 CI；`port_contracts.rs` 已落九类端口元数据、占位假实现和现有状态适配器；`contract_tests.rs` 已补写者隔离、依赖边界、审计只读与占位语义检查。本地 `cargo fmt --all -- --check` 通过，`cargo test --workspace` 为 242 项通过、0 失败。World/Neural/SelfSocial 仍为 🔌 占位，不代表 M27/M29/M35/M36 实体语义已完成。
+> M26 收口记录（2026-12-03）：`.github/workflows/ci.yml` 本地已建立 Linux fmt/test 第一版 CI，因凭据缺 `workflow` scope 暂未推到远端；`port_contracts.rs` 已落九类端口元数据、占位假实现和现有状态适配器；`contract_tests.rs` 已补写者隔离、依赖边界、审计只读与占位语义检查。本地 `cargo fmt --all -- --check` 通过，`cargo test --workspace` 为 242 项通过、0 失败。World/Neural/SelfSocial 仍为 🔌 占位，不代表 M27/M29/M35/M36 实体语义已完成。
 
 - 前置基线：`e0b3ab9db6156aa2aac80765cec4ff9ffced27a4`
 - 前置注册表：`docs/component-registry.md`
