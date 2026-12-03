@@ -526,7 +526,7 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 【实读】当前工程通过 `Cargo.toml` 的 `rust-version = "1.100.1"` 和本目录 `rust-toolchain.toml` 固定 Rust 1.100.1/minimal profile/rustfmt 组件；GitHub Actions 也安装 Rust 1.100.1。新程序当前没有外部老环境兼容承诺，因此不再把 Rust 1.75 作为 MSRV。历史文档中的 Rust 1.75 run 保留为 M26–M28 当时事实，不代表当前策略。
 
-【实读】Rust 1.100.1 下 `cargo fmt --all -- --check`、`cargo check --workspace` 和 `cargo test --workspace -- --nocapture` 全部通过，workspace 仍为 267 项测试、0 失败、0 跳过，证明 M1–M28 既有功能在新工具链下无回归。
+【实读】Rust 1.100.1 下 `cargo fmt --all -- --check`、`cargo check --workspace` 和 `cargo test --workspace -- --nocapture` 全部通过，workspace 仍为 267 项测试、0 失败、0 跳过，证明 M1–M28 既有功能在新工具链下无回归；远端 CI run `47117973607` 成功。
 
 ## 与 M1 的关系
 

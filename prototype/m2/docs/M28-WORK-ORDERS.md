@@ -207,3 +207,10 @@ cargo test --workspace -- --nocapture
 ```
 
 复验结果：`rustc 1.100.1 (20ddd0171 2026-11-25)`、`cargo 1.100.1 (3acc79c0c 2026-11-05)`；workspace 267 项测试全部通过，0 失败、0 跳过，M1–M28 既有功能未发现新版本回归。
+
+Git/CI 收口：
+
+- 工具链迁移提交：`cac6173fc202a89102466101e5b2e8cfb46cf960`（`build: pin Rust 1.100.1 toolchain`）。
+- Rust 1.100.1 远端 CI run：`47117973607`，结论 `success`。
+- CI 地址：<https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47117973607>。
+- 唯一注解仍为 `actions/checkout@v4` Node.js 20 deprecation warning，不影响成功结论。
