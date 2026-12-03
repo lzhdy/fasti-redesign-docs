@@ -385,4 +385,7 @@ Runtime 在处理已通过 WorldBoundary 校验的 Other 世界事件后：
 ### 8.3 M36.4 文档回写与收口
 
 - 回写范围：M26 路线图、架构总纲、组件注册表、根 README、M2 README、运维手册和本工单。
-- 最终文档提交、最终 HEAD、最终 CI run 与 M36 总交接件路径以本轮收口时生成的 `M36-HANDOFF-2026-12-04.md` 为准。
+- 主文档提交：`b7e0e391fc093fb548d7cfe7b0c606ca3248345b`（`M36: write other model closure docs`）。
+- 主文档 CI run：`47223022284` success，URL：<https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47223022284>。
+- 本地全量验证：362 passed / 0 failed / 0 ignored；CI 作业 `144669966373` fmt 与 workspace test 通过。
+- 记录本工单收口证据的后续提交、最终 HEAD 与 M36 总交接件路径以本轮收口时生成的 `M36-HANDOFF-2026-12-04.md` 为准。
