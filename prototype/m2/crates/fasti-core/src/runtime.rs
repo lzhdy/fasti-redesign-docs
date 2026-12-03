@@ -7,9 +7,10 @@ use crate::clock::LogicalClock;
 use crate::endocrine::{EndocrineChannel, EndocrineState};
 use crate::event::{
     Event, Payload, KIND_ACTION_AUTHORIZATION, KIND_AUDIT_FAULT, KIND_ENDOCRINE_TRIGGERED,
-    KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT, KIND_WORLD_ACTION, KIND_WORLD_EVENT,
-    MODULE_ACTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_ENDOCRINE, MODULE_MEMORY, MODULE_MOTIVATION,
-    MODULE_NEURAL, MODULE_SOMATIC, MODULE_WORLD,
+    KIND_MEMORY_RECALLED, KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN,
+    KIND_MOTIVATION_INTERRUPT, KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION, MODULE_AUDIT,
+    MODULE_BRAIN, MODULE_ENDOCRINE, MODULE_MEMORY, MODULE_MOTIVATION, MODULE_NEURAL,
+    MODULE_SOMATIC, MODULE_WORLD,
 };
 use crate::memory::{MemoryHistory, MemoryRecord};
 use crate::motivation::MotivationState;
@@ -55,6 +56,11 @@ pub struct RuntimeStats {
     pub overload_ticks: u64,
     pub memory_writes: u64,
     pub memory_write_failures: u64,
+    pub memory_recalls: u64,
+    pub memory_replays: u64,
+    pub memory_replay_failures: u64,
+    pub memory_restores: u64,
+    pub memory_restore_failures: u64,
 }
 
 #[derive(Debug)]
@@ -140,6 +146,70 @@ impl<S: MemoryStorePort> Runtime<S> {
 
     pub fn stats(&self) -> RuntimeStats {
         self.stats
+    }
+
+    pub fn recall_memory(&mut self, kind: u16, since_ns: u64, limit: usize) -> Vec<MemoryRecord> {
+        self.stats.memory_recalls += 1;
+        let records = self.memory.recall(kind, since_ns, limit);
+        let event = self.clock.make_event(
+            MODULE_MEMORY,
+            MODULE_AUDIT,
+            KIND_MEMORY_RECALLED,
+            Payload::new(kind as u64, since_ns, limit as u64, records.len() as u64),
+        );
+        self.audit.push(event);
+        records
+    }
+
+    pub fn replay_memory(&mut self, since_ns: u64) -> Result<Vec<MemoryRecord>, PortError> {
+        self.stats.memory_replays += 1;
+        match self.memory_store.replay(since_ns) {
+            Ok(records) => {
+                let event = self.clock.make_event(
+                    MODULE_MEMORY,
+                    MODULE_AUDIT,
+                    KIND_MEMORY_REPLAYED,
+                    Payload::new(since_ns, records.len() as u64, 0, 0),
+                );
+                self.audit.push(event);
+                Ok(records)
+            }
+            Err(error) => {
+                self.stats.memory_replay_failures += 1;
+                self.record_memory_fault(error, 0, 0, 0);
+                Err(error)
+            }
+        }
+    }
+
+    pub fn restore_memory(&mut self) -> Result<usize, PortError> {
+        self.stats.memory_restores += 1;
+        let records = match self.memory_store.replay(0) {
+            Ok(records) => records,
+            Err(error) => {
+                self.stats.memory_restore_failures += 1;
+                self.record_memory_fault(error, 0, 0, 0);
+                return Err(error);
+            }
+        };
+        match self.memory.restore(records) {
+            Ok(count) => {
+                let event = self.clock.make_event(
+                    MODULE_MEMORY,
+                    MODULE_AUDIT,
+                    KIND_MEMORY_RESTORED,
+                    Payload::new(count as u64, 0, 0, 0),
+                );
+                self.audit.push(event);
+                Ok(count)
+            }
+            Err(_) => {
+                let error = PortError::Corrupted;
+                self.stats.memory_restore_failures += 1;
+                self.record_memory_fault(error, 0, 0, 0);
+                Err(error)
+            }
+        }
     }
 
     pub fn queue_len(&self) -> usize {
@@ -288,15 +358,25 @@ impl<S: MemoryStorePort> Runtime<S> {
 
     fn record_port_fault(&mut self, error: PortError, parent_id: u32, record: MemoryRecord) {
         self.stats.memory_write_failures += 1;
-        let fault = self
-            .clock
-            .make_event(
-                MODULE_MEMORY,
-                MODULE_AUDIT,
-                KIND_AUDIT_FAULT,
-                Payload::new(record.id as u64, error.code(), record.content, 0),
-            )
-            .with_parent(parent_id);
+        self.record_memory_fault(error, parent_id, record.id as u64, record.content);
+    }
+
+    fn record_memory_fault(
+        &mut self,
+        error: PortError,
+        parent_id: u32,
+        record_id: u64,
+        content: u64,
+    ) {
+        let mut fault = self.clock.make_event(
+            MODULE_MEMORY,
+            MODULE_AUDIT,
+            KIND_AUDIT_FAULT,
+            Payload::new(record_id, error.code(), content, 0),
+        );
+        if parent_id != 0 {
+            fault = fault.with_parent(parent_id);
+        }
         self.audit.push(fault);
     }
 

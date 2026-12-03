@@ -18,11 +18,12 @@ pub use clock::LogicalClock;
 pub use endocrine::{EndocrineChannel, EndocrineSnapshot, EndocrineState};
 pub use event::{
     Event, Payload, KIND_ACTION_AUTHORIZATION, KIND_AUDIT_FAULT, KIND_ENDOCRINE_TRIGGERED,
+    KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED, KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED,
     KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT, KIND_SOMATIC_CHANGED, KIND_WORLD_ACTION,
     KIND_WORLD_EVENT, MODULE_ACTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_ENDOCRINE, MODULE_MEMORY,
     MODULE_MOTIVATION, MODULE_NEURAL, MODULE_SOMATIC, MODULE_WORLD,
 };
-pub use memory::{MemoryHistory, MemoryRecord};
+pub use memory::{MemoryHistory, MemoryRecord, MemoryRestoreError};
 pub use motivation::MotivationState;
 pub use ports::{
     FaultMode, FaultingStore, FileMemoryStore, InMemoryStore, MemoryStorePort, PortError,

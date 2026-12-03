@@ -9,6 +9,14 @@ pub struct MemoryRecord {
     pub strength_bp: u16,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryRestoreError {
+    InvalidId,
+    DuplicateId,
+    InvalidStrength,
+    IdOverflow,
+}
+
 #[derive(Clone, Debug)]
 pub struct MemoryHistory {
     capacity: usize,
@@ -34,11 +42,51 @@ impl MemoryHistory {
             strength_bp: 5000,
         };
         self.next_id = self.next_id.wrapping_add(1);
+        if self.capacity == 0 {
+            return record;
+        }
         if self.records.len() == self.capacity {
             self.records.pop_front();
         }
         self.records.push_back(record);
         record
+    }
+
+    pub fn restore(&mut self, mut records: Vec<MemoryRecord>) -> Result<usize, MemoryRestoreError> {
+        records.sort_by_key(|record| record.id);
+        if records.iter().any(|record| record.id == 0) {
+            return Err(MemoryRestoreError::InvalidId);
+        }
+        if records.windows(2).any(|pair| pair[0].id == pair[1].id) {
+            return Err(MemoryRestoreError::DuplicateId);
+        }
+        if records.iter().any(|record| record.strength_bp > 10_000) {
+            return Err(MemoryRestoreError::InvalidStrength);
+        }
+        let next_id = records
+            .last()
+            .map(|record| record.id)
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or(MemoryRestoreError::IdOverflow)?;
+
+        records.sort_by_key(|record| (record.time_ns, record.id));
+        let keep_from = records.len().saturating_sub(self.capacity);
+        self.records.clear();
+        self.records
+            .extend(records.into_iter().skip(keep_from).take(self.capacity));
+        self.next_id = next_id;
+        Ok(self.records.len())
+    }
+
+    pub fn recall(&self, kind: u16, since_ns: u64, limit: usize) -> Vec<MemoryRecord> {
+        self.records
+            .iter()
+            .rev()
+            .filter(|record| record.kind == kind && record.time_ns >= since_ns)
+            .take(limit)
+            .copied()
+            .collect()
     }
 
     pub fn len(&self) -> usize {
@@ -87,5 +135,106 @@ mod tests {
         memory.consolidate();
         let after = memory.replay(0).next().unwrap();
         assert!(after.strength_bp > before.strength_bp);
+    }
+
+    #[test]
+    fn zero_capacity_does_not_retain_records() {
+        let mut memory = MemoryHistory::new(0);
+        memory.write(0, 1, 10);
+        assert_eq!(memory.len(), 0);
+    }
+
+    #[test]
+    fn recall_filters_kind_and_time_and_returns_newest_first() {
+        let mut memory = MemoryHistory::new(8);
+        memory.write(10, 1, 100);
+        memory.write(20, 1, 200);
+        memory.write(30, 2, 300);
+        memory.write(40, 1, 400);
+
+        let recalled = memory.recall(1, 20, 2);
+        assert_eq!(
+            recalled
+                .iter()
+                .map(|record| record.content)
+                .collect::<Vec<_>>(),
+            vec![400, 200]
+        );
+        assert!(memory.recall(1, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn restore_sorts_bounds_and_continues_ids() {
+        let mut memory = MemoryHistory::new(2);
+        let records = vec![
+            MemoryRecord {
+                id: 3,
+                time_ns: 30,
+                kind: 1,
+                content: 300,
+                strength_bp: 5_000,
+            },
+            MemoryRecord {
+                id: 1,
+                time_ns: 10,
+                kind: 1,
+                content: 100,
+                strength_bp: 5_000,
+            },
+            MemoryRecord {
+                id: 2,
+                time_ns: 20,
+                kind: 1,
+                content: 200,
+                strength_bp: 5_000,
+            },
+        ];
+
+        assert_eq!(memory.restore(records).unwrap(), 2);
+        assert_eq!(
+            memory.replay(0).map(|record| record.id).collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+        assert_eq!(memory.write(40, 1, 400).id, 4);
+    }
+
+    #[test]
+    fn restore_rejects_invalid_records_without_mutating_history() {
+        let mut memory = MemoryHistory::new(4);
+        memory.write(1, 1, 10);
+        let before = memory.replay(0).copied().collect::<Vec<_>>();
+        let valid = MemoryRecord {
+            id: 2,
+            time_ns: 2,
+            kind: 1,
+            content: 20,
+            strength_bp: 5_000,
+        };
+        let cases = vec![
+            (
+                vec![MemoryRecord { id: 0, ..valid }],
+                MemoryRestoreError::InvalidId,
+            ),
+            (vec![valid, valid], MemoryRestoreError::DuplicateId),
+            (
+                vec![MemoryRecord {
+                    strength_bp: 10_001,
+                    ..valid
+                }],
+                MemoryRestoreError::InvalidStrength,
+            ),
+            (
+                vec![MemoryRecord {
+                    id: u32::MAX,
+                    ..valid
+                }],
+                MemoryRestoreError::IdOverflow,
+            ),
+        ];
+
+        for (records, expected) in cases {
+            assert_eq!(memory.restore(records), Err(expected));
+            assert_eq!(memory.replay(0).copied().collect::<Vec<_>>(), before);
+        }
     }
 }

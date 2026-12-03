@@ -43,6 +43,12 @@ pub enum FaultMode {
 
 pub trait MemoryStorePort {
     fn write(&mut self, record: MemoryRecord) -> Result<(), PortError>;
+    fn recall(
+        &self,
+        kind: u16,
+        since_ns: u64,
+        limit: usize,
+    ) -> Result<Vec<MemoryRecord>, PortError>;
     fn replay(&self, since_ns: u64) -> Result<Vec<MemoryRecord>, PortError>;
     fn consolidate(&mut self) -> Result<(), PortError>;
     fn len(&self) -> usize;
@@ -77,6 +83,22 @@ impl MemoryStorePort for InMemoryStore {
         }
         self.records.push_back(record);
         Ok(())
+    }
+
+    fn recall(
+        &self,
+        kind: u16,
+        since_ns: u64,
+        limit: usize,
+    ) -> Result<Vec<MemoryRecord>, PortError> {
+        Ok(self
+            .records
+            .iter()
+            .rev()
+            .filter(|record| record.kind == kind && record.time_ns >= since_ns)
+            .take(limit)
+            .copied()
+            .collect())
     }
 
     fn replay(&self, since_ns: u64) -> Result<Vec<MemoryRecord>, PortError> {
@@ -194,6 +216,22 @@ impl MemoryStorePort for FileMemoryStore {
         Ok(())
     }
 
+    fn recall(
+        &self,
+        kind: u16,
+        since_ns: u64,
+        limit: usize,
+    ) -> Result<Vec<MemoryRecord>, PortError> {
+        Ok(self
+            .records
+            .iter()
+            .rev()
+            .filter(|record| record.kind == kind && record.time_ns >= since_ns)
+            .take(limit)
+            .copied()
+            .collect())
+    }
+
     fn replay(&self, since_ns: u64) -> Result<Vec<MemoryRecord>, PortError> {
         Ok(self
             .records
@@ -230,6 +268,21 @@ impl MemoryStorePort for FaultingStore {
     fn write(&mut self, _record: MemoryRecord) -> Result<(), PortError> {
         match self.mode {
             FaultMode::None => Ok(()),
+            FaultMode::Unavailable => Err(PortError::Unavailable),
+            FaultMode::Corrupted => Err(PortError::Corrupted),
+            FaultMode::Timeout => Err(PortError::Timeout),
+            FaultMode::PartialWrite => Err(PortError::PartialWrite),
+        }
+    }
+
+    fn recall(
+        &self,
+        _kind: u16,
+        _since_ns: u64,
+        _limit: usize,
+    ) -> Result<Vec<MemoryRecord>, PortError> {
+        match self.mode {
+            FaultMode::None => Ok(Vec::new()),
             FaultMode::Unavailable => Err(PortError::Unavailable),
             FaultMode::Corrupted => Err(PortError::Corrupted),
             FaultMode::Timeout => Err(PortError::Timeout),
@@ -321,6 +374,8 @@ mod tests {
         assert_eq!(store.len(), 2);
         let contents: Vec<u64> = store.replay(0).unwrap().iter().map(|r| r.content).collect();
         assert_eq!(contents, vec![20, 30]);
+        assert_eq!(store.recall(1, 1, 1).unwrap()[0].content, 30);
+        assert!(store.recall(2, 0, 10).unwrap().is_empty());
 
         store.consolidate().unwrap();
         let after = store.replay(0).unwrap();
@@ -346,6 +401,7 @@ mod tests {
             .map(|r| r.content)
             .collect();
         assert_eq!(contents, vec![20]);
+        assert_eq!(reopened.recall(1, 1, 1).unwrap()[0].content, 20);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -369,6 +425,7 @@ mod tests {
         for (mode, expected) in cases {
             let mut store = FaultingStore::new(mode);
             assert_eq!(store.write(record(1, 0, 10)), Err(expected));
+            assert_eq!(store.recall(1, 0, 10), Err(expected));
             assert_eq!(store.replay(0), Err(expected));
             assert_eq!(store.consolidate(), Err(expected));
         }

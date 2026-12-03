@@ -1,7 +1,7 @@
 use fasti_core::{
     bounded_channel, Event, FaultMode, FaultingStore, FileMemoryStore, MemoryStorePort, Payload,
-    PortError, Runtime, KIND_AUDIT_FAULT, KIND_MEMORY_WRITTEN, KIND_WORLD_EVENT, MODULE_NEURAL,
-    MODULE_WORLD,
+    PortError, Runtime, KIND_AUDIT_FAULT, KIND_MEMORY_RECALLED, KIND_MEMORY_REPLAYED,
+    KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_WORLD_EVENT, MODULE_NEURAL, MODULE_WORLD,
 };
 
 #[test]
@@ -103,6 +103,119 @@ fn runtime_isolates_port_failure_and_records_audit_fault() {
         .find(|event| event.kind == KIND_MEMORY_WRITTEN)
         .unwrap();
     assert_eq!(faults[0].parents[0], memory_event.id);
+}
+
+#[test]
+fn runtime_restores_file_memory_and_continues_ids() {
+    let path =
+        std::env::temp_dir().join(format!("fasti-runtime-restore-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    {
+        let mut runtime = Runtime::<FileMemoryStore>::with_store(
+            16,
+            128,
+            32,
+            FileMemoryStore::new(&path).unwrap(),
+        );
+        runtime.inject_world_event(0.0, 42);
+        runtime.pump();
+        runtime.inject_world_event(0.0, 43);
+        runtime.pump();
+    }
+
+    {
+        let mut runtime = Runtime::<FileMemoryStore>::with_store(
+            16,
+            128,
+            32,
+            FileMemoryStore::new(&path).unwrap(),
+        );
+        assert_eq!(runtime.restore_memory().unwrap(), 2);
+        assert_eq!(runtime.snapshot().memory_len, 2);
+        assert_eq!(runtime.stats().memory_restores, 1);
+        assert_eq!(runtime.stats().memory_restore_failures, 0);
+        assert!(runtime
+            .audit()
+            .iter()
+            .any(|event| event.kind == KIND_MEMORY_RESTORED));
+
+        let recalled = runtime.recall_memory(KIND_MEMORY_WRITTEN, 0, 10);
+        assert_eq!(
+            recalled
+                .iter()
+                .map(|record| record.content)
+                .collect::<Vec<_>>(),
+            vec![43, 42]
+        );
+        assert_eq!(runtime.stats().memory_recalls, 1);
+        assert!(runtime
+            .audit()
+            .iter()
+            .any(|event| event.kind == KIND_MEMORY_RECALLED));
+
+        runtime.inject_world_event(0.0, 44);
+        runtime.pump();
+    }
+
+    let reopened = FileMemoryStore::new(&path).unwrap();
+    let records = reopened.replay(0).unwrap();
+    assert_eq!(
+        records.iter().map(|record| record.id).collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+    assert_eq!(records[2].content, 44);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn runtime_replay_reads_port_and_audits_result() {
+    let path =
+        std::env::temp_dir().join(format!("fasti-runtime-replay-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut runtime =
+        Runtime::<FileMemoryStore>::with_store(16, 128, 32, FileMemoryStore::new(&path).unwrap());
+    runtime.inject_world_event(0.0, 7);
+    runtime.pump();
+
+    assert_eq!(runtime.replay_memory(0).unwrap().len(), 1);
+    assert_eq!(runtime.stats().memory_replays, 1);
+    assert_eq!(runtime.stats().memory_replay_failures, 0);
+    let replay = runtime
+        .audit()
+        .iter()
+        .find(|event| event.kind == KIND_MEMORY_REPLAYED)
+        .unwrap();
+    assert_eq!(replay.payload.word(0), 0);
+    assert_eq!(replay.payload.word(1), 1);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn runtime_isolates_restore_and_replay_faults() {
+    let mut runtime = Runtime::<FaultingStore>::with_store(
+        16,
+        128,
+        32,
+        FaultingStore::new(FaultMode::Unavailable),
+    );
+
+    assert_eq!(runtime.restore_memory(), Err(PortError::Unavailable));
+    assert_eq!(runtime.replay_memory(0), Err(PortError::Unavailable));
+    assert_eq!(runtime.snapshot().memory_len, 0);
+    assert_eq!(runtime.stats().memory_restore_failures, 1);
+    assert_eq!(runtime.stats().memory_replay_failures, 1);
+    assert_eq!(runtime.stats().memory_write_failures, 0);
+
+    let faults: Vec<&Event> = runtime
+        .audit()
+        .iter()
+        .filter(|event| event.kind == KIND_AUDIT_FAULT)
+        .collect();
+    assert_eq!(faults.len(), 2);
+    assert!(faults.iter().all(|event| event.parent_len == 0));
+    assert!(faults
+        .iter()
+        .all(|event| event.payload.word(1) == PortError::Unavailable.code()));
 }
 
 #[test]

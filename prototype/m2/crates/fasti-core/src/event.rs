@@ -19,6 +19,10 @@ pub const KIND_MOTIVATION_INTERRUPT: u16 = 6;
 pub const KIND_ACTION_AUTHORIZATION: u16 = 7;
 pub const KIND_WORLD_ACTION: u16 = 8;
 pub const KIND_AUDIT_FAULT: u16 = 9;
+pub const KIND_MEMORY_RECALLED: u16 = 10;
+pub const KIND_MEMORY_REPLAYED: u16 = 11;
+pub const KIND_MEMORY_RESTORED: u16 = 12;
+pub const KIND_MEMORY_CONSOLIDATED: u16 = 13;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Payload(pub [u64; 4]);
 
