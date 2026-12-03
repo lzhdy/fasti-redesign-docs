@@ -134,15 +134,28 @@ python3 scripts/maintenance_resilience.py log-growth --batches 3000 --batch-size
 python3 scripts/maintenance_resilience.py soak --seconds 600 --interval 0.05 --batch-size 8 --kill-every 30
 ```
 
-## 8. 验收清单
+## 8. 资源与日志
 
-- [ ] 3 轮真实 SIGKILL：已接受任务 100% 收敛、pending=0、不重复增强。
-- [ ] 正常 `quit` 不重启；异常退出自动重启。
-- [ ] 默认健康超时 5 秒。
-- [ ] 默认 60 秒最多 5 次重启，超限 `failed` 并非零退出。
-- [ ] 重启间隔安全下限 500 ms。
-- [ ] worker 被杀到新 worker 可响应 `status` 的 p99 ≤ 2 秒。
-- [ ] Python→worker `status` p99 ≤ 50 μs。
-- [ ] `accept + resume`（batch=8）p99 ≤ 5 ms。
-- [ ] 10 分钟 soak：0 丢失、0 重复增强、监督器 0 非预期退出。
-- [ ] 总纲、README、报告、原始输出和 Git 交付完整。
+M19 10 分钟 soak（80,104 个任务、17 次真实 SIGKILL）实测：
+
+- supervisor 采样峰值 RSS：640 KB；
+- worker 采样峰值 RSS：512 KB；
+- journal 采样峰值：16,411 字节，最终 3,739 字节；
+- 记忆文件：37 字节；
+- 监督器状态文件：2,032 字节；
+- 监督器日志：5,031 字节。
+
+这些数值只代表当前云主机 Linux 环境和该负载，不是跨平台硬限制。
+
+## 9. 验收清单
+
+- [x] 3 轮真实 SIGKILL：已接受任务 100% 收敛、pending=0、不重复增强。证据：`benchmarks/m19-sigkill-runs.json`。
+- [x] 正常 `quit` 不重启；异常退出自动重启。证据：`benchmarks/m16-lifecycle-verify.txt`。
+- [x] 默认健康超时 5 秒。证据：`crates/fasti-maintenance/src/supervisor.rs` 的 `SupervisorConfig::default`。
+- [x] 默认 60 秒最多 5 次重启，超限 `failed` 并非零退出。证据：`benchmarks/m19-fault-drills.json`。
+- [x] 重启间隔安全下限 500 ms。证据：`benchmarks/m19-fault-drills.json`、supervisor 单元测试。
+- [x] worker 被杀到新 worker 可响应 `status` 的 p99 ≤ 2 秒；实测总体 p99 649.226 ms。证据：`benchmarks/m19-recovery-runs.json`。
+- [x] Python→worker `status` p99 ≤ 50 μs；3 轮实测 33.813–34.137 μs。证据：`benchmarks/m19-ipc-runs.json`。
+- [x] `accept + resume`（batch=8）p99 ≤ 5 ms；3 轮实测 1.503–2.719 ms。证据：`benchmarks/m19-ipc-runs.json`。
+- [x] 10 分钟 soak：0 丢失、0 重复增强、监督器 0 非预期退出。证据：`benchmarks/m19-soak.json`、`benchmarks/m19-soak.stderr`。
+- [x] 总纲、README、报告、原始输出和 Git 交付完整。阶段结论见 `benchmarks/2026-12-03-m16-m20-phase-summary.md`。
