@@ -16,6 +16,9 @@ pub const SOMATIC_FATIGUE_GOAL_BLOCK_BP: u16 = 7_000;
 pub const SOMATIC_SLEEP_GOAL_BLOCK_BP: u16 = 8_000;
 pub const SOMATIC_INTEGRITY_MAINTAIN_TRIGGER_BP: u16 = 8_000;
 pub const SOMATIC_INTEGRITY_RISK_BLOCK_BP: u16 = 8_000;
+pub const SOMATIC_SLEEP_RECOVERY_TRIGGER_ENERGY_BP: u16 = 3_000;
+pub const SOMATIC_SLEEP_RECOVERY_VALUE_BP: u16 = 1_500;
+pub const SOMATIC_SLEEP_ENERGY_DELTA_BP: u16 = 2_500;
 pub const SOMATIC_HIGH_RISK_THRESHOLD: f32 = 0.2;
 pub const ENDOCRINE_HPA_HOME_BP: u16 = 1_000;
 pub const ENDOCRINE_SOCIAL_HOME_BP: u16 = 5_000;
@@ -984,6 +987,14 @@ impl DecisionEngine {
             ValueLedgers::default(),
             StateEffect::default(),
         );
+        let sleep_recovery_needed = context.state.energy_bp
+            < SOMATIC_SLEEP_RECOVERY_TRIGGER_ENERGY_BP
+            || somatic_goal_blocked;
+        let sleep_ledgers = if sleep_recovery_needed {
+            ValueLedgers::new(0, 0, 0, SOMATIC_SLEEP_RECOVERY_VALUE_BP, 0, 0, 0, 0)
+        } else {
+            ValueLedgers::default()
+        };
         push(
             ActionKind::Sleep,
             None,
@@ -992,8 +1003,11 @@ impl DecisionEngine {
             0,
             0,
             None,
-            ValueLedgers::default(),
-            StateEffect::default(),
+            sleep_ledgers,
+            StateEffect {
+                energy_delta: SOMATIC_SLEEP_ENERGY_DELTA_BP as i16,
+                ..StateEffect::default()
+            },
         );
         options
     }
@@ -1066,8 +1080,12 @@ impl DecisionEngine {
                 && option.risk >= endocrine_risk_threshold;
             let integrity_risk_blocked =
                 integrity_low && option.risk >= SOMATIC_HIGH_RISK_THRESHOLD;
+            let energy_recovery_required = context.state.energy_bp
+                < SOMATIC_SLEEP_RECOVERY_TRIGGER_ENERGY_BP
+                && option.kind.is_world_action();
             if (option.kind == ActionKind::AdvanceGoal && somatic_goal_blocked)
                 || integrity_risk_blocked
+                || energy_recovery_required
             {
                 denied.push(DeniedCandidate {
                     id: option.id,
@@ -1738,6 +1756,31 @@ mod tests {
         ] {
             assert!(options.iter().any(|option| option.kind == kind));
         }
+    }
+
+    #[test]
+    fn low_energy_makes_sleep_an_arbitrable_recovery_action() {
+        let engine = DecisionEngine::default();
+        let low_energy = engine.decide(context(PlanState::with_energy(2_000)));
+        assert_eq!(low_energy.disposition, DecisionDisposition::Sleep);
+        assert_eq!(low_energy.plan.first_kind(), Some(ActionKind::Sleep));
+        assert_eq!(
+            low_energy.plan.ledgers.maintenance_bp,
+            SOMATIC_SLEEP_RECOVERY_VALUE_BP
+        );
+        assert_eq!(
+            low_energy.plan.steps[0].option.effect.energy_delta,
+            SOMATIC_SLEEP_ENERGY_DELTA_BP as i16
+        );
+
+        let rested = engine.decide(context(PlanState::with_energy(10_000)));
+        assert_eq!(rested.disposition, DecisionDisposition::Wait);
+        let sleep = engine
+            .generate(context(PlanState::with_energy(10_000)), 1)
+            .into_iter()
+            .find(|option| option.kind == ActionKind::Sleep)
+            .expect("sleep option");
+        assert_eq!(sleep.ledgers, ValueLedgers::default());
     }
 
     #[test]

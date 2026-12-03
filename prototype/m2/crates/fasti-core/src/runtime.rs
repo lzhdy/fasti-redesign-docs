@@ -56,6 +56,7 @@ use crate::ports::{
 };
 use crate::sandbox::{
     DeterministicSandbox, SandboxError, SandboxEventKind, SandboxOutcome, SandboxZoneKind,
+    SANDBOX_SLEEP_RESOURCE_RECOVERY_BP,
 };
 use crate::scheduler::{LaneId, MultiRateScheduler};
 use crate::somatic::{
@@ -438,7 +439,32 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         };
         let mut candidate = original;
         let evidence = candidate.inject_event(kind, amount_bp, self.clock.now_ns());
+        self.commit_sandbox_zone_event(candidate, kind, amount_bp, evidence, false)
+    }
 
+    fn recover_sandbox_resource_during_sleep(&mut self) -> u64 {
+        let Some(original) = self.sandbox else {
+            return 0;
+        };
+        let mut candidate = original;
+        let evidence = candidate.recover_resource_during_sleep(self.clock.now_ns());
+        self.commit_sandbox_zone_event(
+            candidate,
+            SandboxEventKind::Resource,
+            SANDBOX_SLEEP_RESOURCE_RECOVERY_BP,
+            evidence,
+            true,
+        )
+    }
+
+    fn commit_sandbox_zone_event(
+        &mut self,
+        candidate: DeterministicSandbox,
+        kind: SandboxEventKind,
+        amount_bp: u16,
+        evidence: u64,
+        internal_recovery: bool,
+    ) -> u64 {
         // 副本账本按新沙箱水位镜像，一次 `replace_goal_snapshot` 原子提交；失败时真实
         // 账本与 sandbox 候选都不落地，记 goal store fault 并返回 0。
         let mut staged = self.goals.clone();
@@ -460,7 +486,12 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             MODULE_SANDBOX,
             MODULE_NEURAL,
             KIND_SANDBOX_EVENT,
-            Payload::new(kind.code() as u64, amount_bp as u64, evidence, 0),
+            Payload::new(
+                kind.code() as u64,
+                amount_bp as u64,
+                evidence,
+                internal_recovery as u64,
+            ),
         );
         self.audit.push(event);
         evidence
@@ -1359,7 +1390,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
     fn regulate_sleep_if_needed(&mut self) {
         let recovery_rate_bp = self.hpt_sleep_recovery_rate_bp();
         let result = self.somatic.regulate_sleep_with_rate(recovery_rate_bp);
-        if let Ok((recovered_fatigue, cleared_pressure)) = result {
+        if let Ok((recovered_fatigue, cleared_pressure, recovered_energy)) = result {
             let event = self.clock.make_event(
                 MODULE_SOMATIC,
                 MODULE_BRAIN,
@@ -1369,7 +1400,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
                         | cleared_pressure.to_bits() as u64,
                     recovered_fatigue.to_bits() as u64,
                     1,
-                    0,
+                    recovered_energy.to_bits() as u64,
                 ),
             );
             self.audit.push(event);
@@ -1379,6 +1410,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             {
                 self.record_endocrine_trigger(report, event.id);
             }
+            self.recover_sandbox_resource_during_sleep();
         }
     }
 
@@ -2029,7 +2061,10 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
                     }
                 }
             }
-            DecisionDisposition::Sleep => self.stats.decisions_slept += 1,
+            DecisionDisposition::Sleep => {
+                self.stats.decisions_slept += 1;
+                self.regulate_sleep_if_needed();
+            }
             DecisionDisposition::Abandon => {
                 if let Some(selected_goal_id) = outcome.plan.first_goal_id() {
                     if self

@@ -7,6 +7,7 @@ pub const SOMATIC_SLEEP_PRESSURE_STEP: f32 = 10.0;
 pub const SOMATIC_MAINTENANCE_PRESSURE_STEP: f32 = 5.0;
 pub const SOMATIC_SLEEP_TRIGGER: f32 = 80.0;
 pub const SOMATIC_FATIGUE_RECOVERY: f32 = 25.0;
+pub const SOMATIC_SLEEP_ENERGY_RECOVERY: f32 = 25.0;
 pub const SOMATIC_FATIGUE_GOAL_BLOCK: f32 = 70.0;
 pub const SOMATIC_INTEGRITY_MAINTAIN_TRIGGER: f32 = 0.8;
 pub const SOMATIC_INTEGRITY_RISK_BLOCK: f32 = 0.8;
@@ -184,11 +185,14 @@ impl SomaticState {
         )
     }
 
-    pub fn regulate_sleep(&mut self) -> Result<(f32, f32), SomaticError> {
+    pub fn regulate_sleep(&mut self) -> Result<(f32, f32, f32), SomaticError> {
         self.regulate_sleep_with_rate(SOMATIC_RATE_SCALE_BP)
     }
 
-    pub fn regulate_sleep_with_rate(&mut self, rate_bp: u16) -> Result<(f32, f32), SomaticError> {
+    pub fn regulate_sleep_with_rate(
+        &mut self,
+        rate_bp: u16,
+    ) -> Result<(f32, f32, f32), SomaticError> {
         if rate_bp == 0 || rate_bp > SOMATIC_MAX_RATE_BP {
             return Err(SomaticError::InvalidInput);
         }
@@ -198,7 +202,9 @@ impl SomaticState {
         self.fatigue = (self.fatigue - recovered_fatigue).max(0.0);
         let cleared_pressure = self.sleep_pressure;
         self.sleep_pressure = 0.0;
-        Ok((recovered_fatigue, cleared_pressure))
+        let recovered_energy = (100.0 - self.energy).min(SOMATIC_SLEEP_ENERGY_RECOVERY);
+        self.energy += recovered_energy;
+        Ok((recovered_fatigue, cleared_pressure, recovered_energy))
     }
 
     pub fn record_reflex_snapshot(
@@ -294,11 +300,36 @@ mod tests {
         state
             .add_sleep_pressure(SOMATIC_SLEEP_PRESSURE_STEP)
             .expect("pressure");
-        let (recovered_fatigue, cleared_pressure) = state.regulate_sleep().expect("sleep");
+        let (recovered_fatigue, cleared_pressure, recovered_energy) =
+            state.regulate_sleep().expect("sleep");
         assert_eq!(recovered_fatigue, 6.0);
         assert_eq!(cleared_pressure, 10.0);
+        assert_eq!(recovered_energy, 0.0);
         assert_eq!(state.snapshot().fatigue, 0.0);
         assert_eq!(state.snapshot().sleep_pressure, 0.0);
+        assert_eq!(state.snapshot().energy, 100.0);
+    }
+
+    #[test]
+    fn sleep_recovers_bounded_energy_and_saturates() {
+        let mut state = SomaticState::default();
+        state
+            .request_change(SomaticField::Energy, 10.0)
+            .expect("low energy");
+        let (_, _, recovered_energy) = state.regulate_sleep().expect("sleep");
+        assert_eq!(recovered_energy, 25.0);
+        assert_eq!(state.snapshot().energy, 35.0);
+
+        let (_, _, saturated_recovery) = state.regulate_sleep().expect("second sleep");
+        assert_eq!(saturated_recovery, 25.0);
+        assert_eq!(state.snapshot().energy, 60.0);
+
+        state
+            .request_change(SomaticField::Energy, 90.0)
+            .expect("near cap energy");
+        let (_, _, capped_recovery) = state.regulate_sleep().expect("capped sleep");
+        assert_eq!(capped_recovery, 10.0);
+        assert_eq!(state.snapshot().energy, 100.0);
     }
 
     #[test]
@@ -326,7 +357,7 @@ mod tests {
         assert_eq!(increment, 7.5);
         slow.request_change(SomaticField::Fatigue, 100.0)
             .expect("fatigue");
-        let (recovered, _) = slow
+        let (recovered, _, _) = slow
             .regulate_sleep_with_rate(7_500)
             .expect("sleep recovery");
         assert_eq!(recovered, 18.75);

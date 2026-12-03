@@ -442,12 +442,9 @@ impl AutonomyDriver {
 
     fn script_environment(&mut self, now_ns: u64) {
         let sec = NS_PER_SEC as u64;
-        if now_ns % (5 * sec) == 0 {
-            self.session
-                .runtime
-                .inject_sandbox_event(SandboxEventKind::Resource, 5_000);
-            self.session.runtime.restore_energy(40.0);
-        }
+        // M33: the default soak no longer injects Resource or calls the external
+        // energy slow path every five seconds. Internal Sleep recovery keeps the
+        // loop alive; events below remain environmental inputs rather than fuel.
         if now_ns % (7 * sec) == 0 {
             self.session
                 .runtime

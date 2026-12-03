@@ -11,6 +11,7 @@ pub const SANDBOX_ZONE_COUNT: usize = 4;
 
 const MAX_ZONE_LEVEL_BP: u16 = 10_000;
 const GOAL_RESOLUTION_BONUS_BP: u16 = 2_000;
+pub const SANDBOX_SLEEP_RESOURCE_RECOVERY_BP: u16 = 1_500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SandboxZoneKind {
@@ -150,6 +151,18 @@ impl DeterministicSandbox {
             u64::from(amount_bp),
             u64::from(before_bp),
             u64::from(after_bp),
+        )
+    }
+
+    /// Bounded internal Resource recovery during a Sleep control window.
+    ///
+    /// This deliberately creates no SandboxOutcome, advances no action id and
+    /// emits no learning sample.
+    pub fn recover_resource_during_sleep(&mut self, now_ns: u64) -> u64 {
+        self.inject_event(
+            SandboxEventKind::Resource,
+            SANDBOX_SLEEP_RESOURCE_RECOVERY_BP,
+            now_ns,
         )
     }
 
@@ -407,6 +420,26 @@ mod tests {
         first.inject_event(SandboxEventKind::Threat, 8_000, 43);
         assert_eq!(first.zone(SandboxZoneKind::Threat).level_bp, 10_000);
         assert_eq!(first.next_outcome_id(), 1);
+    }
+
+    #[test]
+    fn sleep_resource_recovery_is_bounded_and_creates_no_action_outcome() {
+        let mut sandbox = DeterministicSandbox::with_levels(9_000, 0, 0, 0);
+        let before_outcome_id = sandbox.next_outcome_id();
+        let before_last_action = sandbox.last_action_id();
+
+        let evidence = sandbox.recover_resource_during_sleep(123);
+        assert_ne!(evidence, 0);
+        assert_eq!(
+            sandbox.zone(SandboxZoneKind::Resource).level_bp,
+            10_000,
+            "resource recovery must saturate at the zone upper bound"
+        );
+        assert_eq!(sandbox.next_outcome_id(), before_outcome_id);
+        assert_eq!(sandbox.last_action_id(), before_last_action);
+
+        let mut replay = DeterministicSandbox::with_levels(9_000, 0, 0, 0);
+        assert_eq!(replay.recover_resource_during_sleep(123), evidence);
     }
 
     #[test]

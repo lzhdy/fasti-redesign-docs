@@ -133,7 +133,7 @@ fn memory_fault_is_audited_without_stopping_the_loop() {
 }
 
 #[test]
-fn external_energy_recovery_keeps_loop_active() {
+fn internal_sleep_recovery_keeps_loop_active_without_fuel_injection() {
     let dir = TempDir::new("energy");
     let config = AutonomyConfig {
         tick_interval: Duration::from_millis(100),
@@ -149,6 +149,11 @@ fn external_energy_recovery_keeps_loop_active() {
     assert!(report.passed);
     assert!(report.sandbox_actions > 25, "{}", report.to_json());
     assert!(report.learning_updates > 25, "{}", report.to_json());
+    assert!(
+        report.attention_sleeps > 0,
+        "internal Sleep recovery must be exercised without external fuel injection: {}",
+        report.to_json()
+    );
 }
 
 #[test]
