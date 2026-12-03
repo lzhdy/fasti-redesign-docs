@@ -186,3 +186,24 @@ rustup run 1.75 cargo test --workspace -- --nocapture
 - 远端 GitHub Actions 代码收口验证 run：`47114113861`，结论 `success`。
 - CI 地址：<https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47114113861>。
 - CI 环境执行 `cargo fmt --all -- --check` 与 `cargo test --workspace -- --nocapture`；`actions/checkout@v4` 的 Node.js 20 deprecation 仅为 warning，不在 M28 修复范围内。
+
+## 8. 后续工具链策略调整（2026-12-03）
+
+M28 收口后复核确认：当前是新程序，仓库材料没有外部老环境或低版本 Rust 用户兼容承诺；Rust 1.75 是 M26 首版 CI 选择的历史固定基线，而不是长期业务约束。因此工具链策略调整为：
+
+1. workspace `rust-version` 从 `1.75` 升到 `1.100.1`。
+2. 新增 `prototype/m2/rust-toolchain.toml`，固定 channel `1.100.1`、minimal profile 和 rustfmt 组件。
+3. GitHub Actions CI 改用 Rust 1.100.1。
+4. M26/M27/M28 文档中 Rust 1.75 的历史 run 和兼容修复保留为当时事实，不再代表当前 MSRV。
+
+本地 Rust 1.100.1 复验命令：
+
+```bash
+rustc --version
+cargo --version
+cargo fmt --all -- --check
+cargo check --workspace
+cargo test --workspace -- --nocapture
+```
+
+复验结果：`rustc 1.100.1 (20ddd0171 2026-11-25)`、`cargo 1.100.1 (3acc79c0c 2026-11-05)`；workspace 267 项测试全部通过，0 失败、0 跳过，M1–M28 既有功能未发现新版本回归。

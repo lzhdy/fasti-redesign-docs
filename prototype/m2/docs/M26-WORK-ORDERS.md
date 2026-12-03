@@ -1,6 +1,8 @@
 # M26 工单拆分：端口契约补齐 + 第一版 CI
 
 > M26 收口记录（2026-12-03）：`.github/workflows/ci.yml` 已建立并推送 Linux fmt/test 第一版 CI；推送 workflow 文件需 GitHub OAuth `workflow` scope，授权完成后已随 main 发布。`port_contracts.rs` 已落九类端口元数据、占位假实现和现有状态适配器；`contract_tests.rs` 已补写者隔离、依赖边界、审计只读与占位语义检查。本地 `cargo fmt --all -- --check` 通过，M26 当轮 `cargo test --workspace` 为 242 项通过、0 失败；M27 后远端 Rust 1.75 CI 经兼容修复 `283fbe5` 与监督器 clean-exit 管道竞态修复 `12502e1` 后，在代码收口 run `47101495190` 通过。World/Neural/SelfSocial 中仅 WorldPort 在 M27 按进程内内存边界升级，Neural/SelfSocial 仍为 🔌 占位，不代表 M29/M35/M36 实体语义已完成。
+>
+> 2026-12-03 后续注记：以上 Rust 1.75 是 M26/M27 当时的 CI 基线；当前工具链策略已改为固定 Rust 1.100.1，历史记录不回改。
 
 - 前置基线：`e0b3ab9db6156aa2aac80765cec4ff9ffced27a4`
 - 前置注册表：`docs/component-registry.md`

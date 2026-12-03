@@ -107,7 +107,7 @@ cd prototype/m2
 ./scripts/verify.sh
 ```
 
-第一版 CI workflow 已发布到仓库根 `.github/workflows/ci.yml`：仅在 Ubuntu/Rust 1.75 上执行 `cargo fmt --all -- --check` 和 `cargo test --workspace`；微基准、M24/M25 smoke、soak、真实子进程演练和 Python IPC 自测后置为可选/夜间 job，不阻塞每次提交。首次远端编译暴露的 Rust 1.75 `const fn` 浮点限制已由 `283fbe5` 修复，后续监督器 clean-exit stdout 竞态已由 `12502e1` 修复，代码收口 GitHub Actions run `47101495190` 通过。
+CI workflow 位于仓库根 `.github/workflows/ci.yml`：当前在 Ubuntu/Rust 1.100.1 上执行 `cargo fmt --all -- --check` 和 `cargo test --workspace`；`rust-toolchain.toml` 同步固定本地 Rust 1.100.1 与 rustfmt 组件。微基准、M24/M25 smoke、soak、真实子进程演练和 Python IPC 自测后置为可选/夜间 job，不阻塞每次提交。M26/M27 首版 CI 曾使用 Rust 1.75，当时暴露的 `const fn` 浮点限制已由 `283fbe5` 修复、监督器 clean-exit stdout 竞态已由 `12502e1` 修复；这些是历史记录，当前 MSRV 已升至 1.100.1。
 
 只跑基准：
 
@@ -518,9 +518,15 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 【实读】Runtime 新增 `propose_motivation_goal` 组合根；autonomy harness 改为提交 `MotivationGoalRequest`，不再本地拼装 `GoalDraft`，空闲轮转不再标记为内部驱动。真实 `AdvanceGoal` 因资源不足失败且没有未终止 Resource 目标时，Runtime 在同一个 GoalLedger 副本和 `replace_goal_snapshot` 事务内提出并激活 `ActionOutcome` 来源的 Resource 后续目标，父目标和沙箱 outcome evidence 均可回链。
 
-【实读】新增 `tests/m28_motivation_tests.rs` 5 项集成测试，覆盖内部驱动依据、IdleExploration、ActionOutcome 后续目标去重、容量错误审计和文件存储 code=4 恢复；动机单元/端口测试扩展到 11 项，autonomy 报告新增 IdleExploration/InternalDrive 来源统计。Rust 1.75 与当前稳定工具链均通过 fmt 和 workspace 全量测试：267 项、0 失败、0 跳过；远端 Ubuntu/Rust 1.75 CI 代码收口 run `47114113861` 通过。
+【实读】新增 `tests/m28_motivation_tests.rs` 5 项集成测试，覆盖内部驱动依据、IdleExploration、ActionOutcome 后续目标去重、容量错误审计和文件存储 code=4 恢复；动机单元/端口测试扩展到 11 项，autonomy 报告新增 IdleExploration/InternalDrive 来源统计。M28 历史收口时 Rust 1.75 与当前稳定工具链均通过 fmt 和 workspace 全量测试，远端 Ubuntu/Rust 1.75 代码收口 run `47114113861` 通过；工具链策略迁移后，Rust 1.100.1 已复验同样 267 项、0 失败、0 跳过。
 
 【工程约束】M28 的依据仍只是确定性四区水位和真实沙箱反馈，不包含记忆叙事、关系事件、持久价值账本、长期承诺权衡、自我模型或自然语言意图；`IdleExploration` 是验收 harness 的非内生空闲来源，不宣称好奇心或人格偏好已经形成。
+
+## Rust 工具链策略（2026-12-03）
+
+【实读】当前工程通过 `Cargo.toml` 的 `rust-version = "1.100.1"` 和本目录 `rust-toolchain.toml` 固定 Rust 1.100.1/minimal profile/rustfmt 组件；GitHub Actions 也安装 Rust 1.100.1。新程序当前没有外部老环境兼容承诺，因此不再把 Rust 1.75 作为 MSRV。历史文档中的 Rust 1.75 run 保留为 M26–M28 当时事实，不代表当前策略。
+
+【实读】Rust 1.100.1 下 `cargo fmt --all -- --check`、`cargo check --workspace` 和 `cargo test --workspace -- --nocapture` 全部通过，workspace 仍为 267 项测试、0 失败、0 跳过，证明 M1–M28 既有功能在新工具链下无回归。
 
 ## 与 M1 的关系
 
