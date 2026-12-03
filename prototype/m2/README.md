@@ -13,7 +13,7 @@ M2 把 M1 的契约原型迁移到 Rust 核心运行时，并在个人电脑上�
 
 ## 后续路线图
 
-【实读】M26 起的完整里程碑路线、依赖顺序、验收断言和明确非目标见 [`docs/M26-ROADMAP-2026-12-03.md`](docs/M26-ROADMAP-2026-12-03.md)。该文件保留 M26 开工前的路线判断，并在文首补注 M26–M29 已收口后的当前状态；后续 M30–M47 排期以该路线图和各里程碑工单共同约束。
+【实读】M26 起的完整里程碑路线、依赖顺序、验收断言和明确非目标见 [`docs/M26-ROADMAP-2026-12-03.md`](docs/M26-ROADMAP-2026-12-03.md)。该文件保留 M26 开工前的路线判断，并在文首补注阶段推进状态；后续 M31–M47 排期以该路线图和各里程碑工单共同约束。
 
 ## 个人电脑基准
 
@@ -56,7 +56,7 @@ prototype/m2/
 │   │   │   ├── world_boundary.rs M27 世界边界、外部信封、有界输入/输出队列
 │   │   │   ├── neural.rs       M29 有界神经订阅、调质、唤醒、显著性与反射裁决
 │   │   │   ├── scheduler.rs   L0–L6 多速率调度
-│   │   │   ├── somatic.rs     躯体状态单一写者
+│   │   │   ├── somatic.rs     躯体状态单一写者、内感受调节与 Thermal 不可用接口位
 │   │   │   ├── endocrine.rs   HPA/HPT/社会通道慢变量
 │   │   │   ├── motivation.rs  压力与自我打断
 │   │   │   ├── drive.rs       有界内生驱动状态
@@ -92,7 +92,7 @@ prototype/m2/
 │       └── tests/autonomy_tests.rs 确定性重放、恢复、故障注入、学习有效性与预算测试
 ├── benchmarks/                实机基准报告与原始输出
 ├── deploy/systemd/            内置监督器与 systemd 外部监督部署样例
-├── docs/                      运维手册、M26 起路线图、M26–M29 工单与阶段收口记录
+├── docs/                      运维手册、M26 起路线图、M26–M30 工单与阶段收口记录
 └── scripts/                   Windows/Linux 验证、soak、Python IPC、维护进程基准与 M19 故障演练脚本
 ```
 
@@ -536,6 +536,16 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】新增 `tests/m29_neural_tests.rs` 6 项集成测试，覆盖反射短路、沙箱门控和 Threat 水位下降、低威胁继续走高层决策、handler/邮箱故障隔离、双 Runtime 确定性重放和静态依赖禁区；`neural.rs` 内另有 7 项单元测试。契约测试更新为 SelfSocialPort 是唯一行级 🔌 占位，NeuralPort 在当前确定性 L1 契约内标 Implemented。全量 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace -- --nocapture` 和 `cargo build --workspace --all-targets` 通过：280 项测试、0 失败、0 跳过。
 
 【工程约束】M29 不做神经元/离子通道生物物理仿真，不把调质解释成快乐、恐惧或爱等心理标签；调质尚未接入注意、决策、学习或记忆巩固权重。NeuralPlane 不持有长期记忆、关系历史、价值账本、自我模型或人格，也不接网络、线程、异步 worker、真实硬件或磁盘存储，因此组件注册表将其记为 🟡 部分承载而非 ✅ 完整实物。
+
+## M30 躯体状态消费者接线与 Thermal 裁剪（2026-12-03）
+
+【实读】M30 工单见 [`docs/M30-WORK-ORDERS.md`](docs/M30-WORK-ORDERS.md)。`SomaticSnapshot` 删除无真实来源的 thermal 活动值，只保留 energy、integrity、fatigue、sleep_pressure 和 M29 反射快照；新增 `SomaticRegulationSnapshot` 输出疲劳、睡眠压力、完整性的 `[0,10000] bp` 纯值。`SomaticField::Thermal` 保留为未来接口位，但写入返回 `UnsupportedField`，经 SomaticPort 映射为 `PortError::Unavailable`。
+
+【实读】Runtime 把沙箱执行错误和 `success=false` 结果回写为固定完整性损伤，把成功 Maintain 回写为完整性修复；成功动作按基础负载加能耗增量累积疲劳；空 ProgressWitness 增加 10.0 睡眠压力，高维护债 tick 增加 5.0 睡眠压力。Attention 接收 bp 纯值后，对显著性施加最高 2500 bp 的疲劳折减，并在睡眠压力达到 8000 bp 时打开睡眠窗、搁置新候选；Decision 在疲劳 ≥7000 bp 或睡眠压力 ≥8000 bp 时拒绝高层 AdvanceGoal，在完整性 ≤8000 bp 且风险 ≥0.2 时拒绝高风险候选，同时提高 Maintain 的维护账本权重。
+
+【实读】新增 `tests/m30_somatic_tests.rs` 5 项集成测试，覆盖动作疲劳、失败损伤、Maintain 修复、无进展睡眠恢复、维护债睡眠窗、睡眠窗下高威胁反射仍入总线、Thermal 不可用和双 Runtime 重放；somatic/attention/decision 单元测试同步扩展。全量 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace -- --nocapture` 和 `cargo build --workspace --all-targets` 通过：292 项测试、0 失败、0 跳过。
+
+【工程约束】M30 的疲劳、睡眠压力和完整性只是确定性工程阈值，不模拟疼痛、困意、情绪感受、主观身体体验或生物物理代谢；低完整性/高疲劳门控只约束高层决策，不阻断 M29 高威胁保护反射，也不替代 ActionGate 最终安全门。没有真实传感器或可验证 CPU/设备热代理前，不得恢复伪 thermal 数值。
 
 ## Rust 工具链策略（2026-12-03）
 

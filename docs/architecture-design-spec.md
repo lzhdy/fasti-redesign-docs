@@ -84,6 +84,8 @@ M29 已先把中枢/周围快速通路中最基础的工程闭环落成确定性
 
 躯体状态面是神经系统和内分泌系统共同作用的对象，不允许被外部观察者直接写入；要改变状态，必须通过感知、行动、资源消耗、恢复或内部调节协议。每个变量必须写清数据来源、更新规则、下游行为消费者和失效降级方式。没有下游消费者的变量不得进入第一版。
 
+M30 已按该约束完成第一版接线：能量继续服务决策可用度门槛；完整性由沙箱执行错误和失败结果按固定步长扣减、由成功 Maintain 修复，并在低完整性时拒绝高风险高层候选、提升 Maintain 权重；疲劳由成功动作负载累积，折减注意显著性并在高阈值抑制高层 AdvanceGoal；睡眠压力由空进展见证和高维护债 tick 累积，达到阈值后打开睡眠窗、搁置候选并在睡眠调节后清零和恢复疲劳。Thermal 没有真实传感器或可验证代理，因此不进入活动状态面和快照，只保留返回 `Unavailable` 的显式接口位；这些都是工程阈值，不是疼痛、困意或具身主观体验。
+
 ## 4. 内分泌频道运行纪律
 
 1. 慢变量必须有独立的时间常数、上升曲线、衰减曲线和清除机制，禁止瞬发瞬灭。
@@ -160,6 +162,8 @@ M27 已把外部消息权威写者落成进程内 `WorldBoundary`：它拥有有
 M28 已把目标提议权威写者收敛到 Motivation 组合根：`MotivationPlanner` 只根据 Resource/Threat/Uncertainty/Maintenance 四区确定性水位生成目标，`GoalDraft.evidence` 保存四区依据快照；没有明确驱动压力的轮转探索标记为独立的 `IdleExploration`，不得冒充 `InternalDrive`。真实 `AdvanceGoal` 因资源不足失败时，MotivationPort 可在同一 GoalLedger 事务内生成 `ActionOutcome` 来源的 Resource 后续目标并回链父目标和沙箱反馈 evidence。该实现仍不读取自然语言、记忆叙事、关系历史或自我模型，定时器也只唤醒检查，不直接制造目标。
 
 M29 已把神经快事件权威写者落成独立 `NeuralPlane`：订阅者和邮箱均有界，按事件 kind 隔离投递；handler 显式故障或邮箱满只产生 `NeuralFault` 和审计事件，不阻断健康订阅者。威胁达到 8000 bp 时，NeuralPlane 先于高层决策给出固定 `MitigateThreat` 反射裁决，Runtime 记录显著性、四类调质广播、自主神经变化、SomaticState 反射快照和 neural reflex 审计，再把动作交给既有 ActionGate、沙箱和 WorldBoundary。四类调质和自主神经状态只表示 `[0,10000] bp` 工程参数，不命名情绪，也尚未反向调整注意/决策权重。
+
+M30 已把躯体慢变量收敛为“真实来源 + 明确消费者 + 显式降级”：Runtime 仍是组合根，SomaticState 是能量、完整性、疲劳和睡眠压力的唯一权威写者；Attention 只接收 bp 纯值并执行疲劳折减/睡眠窗，Decision 只读 bp 并执行高层目标和风险保护，不反向写躯体状态。沙箱错误或失败结果造成完整性损伤，成功 Maintain 修复；成功动作累积疲劳；空进展和维护债累积睡眠压力，睡眠调节只在 Runtime 内发生。Thermal 因缺少真实来源而从活动快照移除，`SomaticField::Thermal` 写入经 SomaticPort 返回 `PortError::Unavailable`，防止伪造体温。M29 高威胁反射发生在高层门控之前，因此疲劳、睡眠和完整性保护不阻断保护反射，也不替代 ActionGate 的最终安全门。
 
 ### 5.5 端口契约
 
@@ -350,6 +354,7 @@ M27 的 WorldBoundary 只给门槛 1 提供工程信封证据：外部角色被�
 
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
+| 2026-12-03 | v0.35 | 完成 M30 躯体状态消费者接线与 Thermal 裁剪：完整性接入沙箱损伤/Maintain 修复和高层风险保护，疲劳接入动作负载、注意显著性折减和 AdvanceGoal 抑制，睡眠压力接入无进展/维护债、睡眠窗和内部调节；Attention/Decision 只读 bp 纯值，SomaticState 保持单一写者。Thermal 无真实传感器或可验证代理，不进入活动快照，写入返回 Unavailable。292 项 workspace 测试通过，0 失败、0 跳过；不宣称疼痛、困意、具身感受、躯体意识或完整生物代谢仿真已经实现 |
 | 2026-12-03 | v0.34 | 完成 M29 NeuralPlane 第一版工程载体：新增 `neural.rs`，实现 64 个订阅者/64 封邮件的有界注册表、按 kind 隔离、handler 故障和邮箱满 fault、四类调质、交感/副交感/唤醒状态、显著性广播、阈值 8000 bp 的固定保护反射和确定性衰减；Runtime 高威胁路径跳过 DecisionEngine 生成 MitigateThreat，但动作仍经过 ActionGate、沙箱和 WorldBoundary，SomaticState 只保存反射快照。280 项 workspace 测试通过，0 失败、0 跳过；调质尚未接入注意/决策权重，不宣称情绪、人格、自我模型或完整生物神经系统已经实现 |
 | 2026-12-03 | v0.33 | 调整 Rust 工程基线：新程序无外部老环境兼容承诺，停止把 Rust 1.75 作为 MSRV，workspace `rust-version` 升到 1.100.1，新增 `prototype/m2/rust-toolchain.toml` 固定 channel/组件，CI 同步改用 Rust 1.100.1；Rust 1.100.1 下 `cargo fmt --all -- --check`、`cargo check --workspace` 和 267 项 workspace tests 全部通过，M1–M28 既有功能在新工具链下复验无回归；远端 CI run `47117973607` 成功。历史 M26/M27 的 Rust 1.75 记录保留为当时事实，不再代表当前工具链策略 |
 | 2026-12-03 | v0.32 | 完成 M28 MotivationPort 依据审计与目标提议下沉：新增 `IdleExploration=4`、动机触发类型、四区水位依据快照、确定性 `MotivationPlanner`、压力释放和 Runtime 组合根入口；autonomy harness 不再本地拼装目标，空闲轮转不再冒充 `InternalDrive`；`InternalDrive + evidence=0` 被显式拒绝；真实 `AdvanceGoal` 资源不足反馈可在同一 GoalLedger 事务内生成 `ActionOutcome` 来源的 Resource 后续目标并回链父目标/沙箱 evidence。267 项测试通过，0 失败，远端 CI run `47114113861` 通过；本轮仍不接自然语言、大模型、网络、记忆叙事/关系证据、持久价值账本或自我模型，定时器也不直接生成目标 |
