@@ -298,6 +298,8 @@ M37 只落确定性审计位，不输出心理诊断或人格结论：
 - 测试基线：362 passed / 0 failed / 0 ignored；本阶段未新增测试。
 - 冻结提交：`8004707c966cf5a5485cd12d293009db135ed0fa`（`M37: freeze social mirror work order`）。
 - 冻结提交 CI：GitHub Actions run `47230888152` success，URL：<https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47230888152>。
+- 证据补记提交：`52ca0b69d48c3fbe76f864b7adf56c459cd48aba`（`M37: record freeze CI evidence`）。
+- 证据补记 CI：GitHub Actions run `47231055382` success，URL：<https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47231055382>。
 - 证据日志位于交付目录：
   - `m37.1-fmt.log`
   - `m37.1-check.log`
@@ -308,6 +310,9 @@ M37 只落确定性审计位，不输出心理诊断或人格结论：
   - `m37.1-ci-list.json`
   - `m37.1-ci-run.json`
   - `m37.1-ci-success.log`
+  - `m37.1-ci-list-final.json`
+  - `m37.1-ci-success-final.log`
+  - `m37.1-head-final.txt`
 
 ## 7. 已冻结决策与利弊
 
