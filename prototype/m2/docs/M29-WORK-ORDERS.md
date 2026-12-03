@@ -146,6 +146,6 @@ SomaticState 增加唯一写入方法 `record_reflex_snapshot(current_action, re
 - 代码提交：`0398a9f9851c6f5ce13b7d9b666eee1c3acd81d0`。
 - 文档提交：`3943c4183ad2d6470735b90cf3d2d941ba925378`。
 - 本地验证：Rust 1.100.1 下 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace -- --nocapture`、`cargo build --workspace --all-targets` 均通过；完整测试日志保存到主项目目录 `m29-full-test-output.txt`。
-- 远端 CI：待填。
+- 远端 CI：run `47126885905` success，HEAD `ae8f1b440da1edc0e7d26c62d8a68a471630904f`，URL：<https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47126885905>；唯一注解为既有 `actions/checkout@v4` Node.js 20 deprecation warning，不影响结果。
 - 最终测试数量：280 项通过，0 失败、0 跳过/忽略（152 fasti-core unit + 103 fasti-core integration + 6 fasti-autonomy + 19 fasti-maintenance）。
-- 工作区状态：代码/文档提交已完成，等待推送和远端 CI 回写。
+- 工作区状态：M29 代码、文档和远端 CI 已收口；待提交 CI 回写元数据。
