@@ -8,19 +8,26 @@ use crate::attention::{
 use crate::audit::AuditRing;
 use crate::bus::{bounded_channel, PublishError, Publisher, Subscriber};
 use crate::clock::LogicalClock;
+use crate::decision::{
+    ActionKind, DecisionContext, DecisionDisposition, DecisionEngine, DecisionOutcome,
+    DecisionPolicy, GoalContext, PlanState,
+};
 use crate::drive::{DriveError, DriveKind, DriveState};
 use crate::endocrine::{EndocrineChannel, EndocrineState};
 use crate::event::{
     Event, Payload, KIND_ACTION_AUTHORIZATION, KIND_ATTENTION_DECISION, KIND_ATTENTION_SLEEP,
-    KIND_AUDIT_FAULT, KIND_DRIVE_CHANGED, KIND_ENDOCRINE_TRIGGERED, KIND_GOAL_PROPOSED,
-    KIND_GOAL_RESTORED, KIND_GOAL_TRANSITION, KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED,
-    KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT,
-    KIND_PROGRESS_WITNESS, KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION, MODULE_ATTENTION,
-    MODULE_AUDIT, MODULE_BRAIN, MODULE_ENDOCRINE, MODULE_GOAL, MODULE_MEMORY, MODULE_MOTIVATION,
-    MODULE_NEURAL, MODULE_SOMATIC, MODULE_WORLD,
+    KIND_AUDIT_FAULT, KIND_CLARIFICATION_REQUESTED, KIND_COMMITMENT_SWITCH, KIND_DECISION_DENIED,
+    KIND_DECISION_MADE, KIND_DRIVE_CHANGED, KIND_ENDOCRINE_TRIGGERED, KIND_EXPLORATION,
+    KIND_GOAL_PROPOSED, KIND_GOAL_RESTORED, KIND_GOAL_TRANSITION, KIND_MEMORY_CONSOLIDATED,
+    KIND_MEMORY_RECALLED, KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN,
+    KIND_MOTIVATION_INTERRUPT, KIND_PLAN_SELECTED, KIND_PLAN_STEP, KIND_PLAN_TRUNCATED,
+    KIND_PROGRESS_WITNESS, KIND_VALUE_CONFLICT, KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION,
+    MODULE_ATTENTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_DECISION, MODULE_ENDOCRINE, MODULE_GOAL,
+    MODULE_MEMORY, MODULE_MOTIVATION, MODULE_NEURAL, MODULE_SOMATIC, MODULE_WORLD,
 };
 use crate::goal::{
-    GoalDraft, GoalError, GoalLedger, GoalLedgerSnapshot, GoalTransition, GoalTransitionKind,
+    Goal, GoalDraft, GoalError, GoalLedger, GoalLedgerSnapshot, GoalStatus, GoalTransition,
+    GoalTransitionKind,
 };
 use crate::goal_store::{GoalStorePort, InMemoryGoalStore};
 use crate::memory::{MemoryHistory, MemoryRecord};
@@ -47,6 +54,12 @@ pub struct RuntimeSnapshot {
     pub attention_focus_len: usize,
     pub attention_queue_len: usize,
     pub attention_no_progress_cycles: u32,
+    pub last_decision_code: u16,
+    pub decision_nodes: u64,
+    pub decision_truncated: bool,
+    pub last_decision_explored: bool,
+    pub decision_explorations: u64,
+    pub decision_clarifications: u64,
 }
 
 pub const DEFAULT_PUMP_BATCH: usize = 1_024;
@@ -106,6 +119,20 @@ pub struct RuntimeStats {
     pub attention_starvation_promotions: u64,
     pub attention_sleeps: u64,
     pub attention_shelved: u64,
+    pub decisions: u64,
+    pub decisions_executed: u64,
+    pub decisions_waited: u64,
+    pub decisions_slept: u64,
+    pub decisions_confirmation: u64,
+    pub decisions_abandoned: u64,
+    pub decisions_dropped: u64,
+    pub decision_safety_denied: u64,
+    pub decision_ambiguity_denied: u64,
+    pub decision_explorations: u64,
+    pub decision_clarifications: u64,
+    pub decision_nodes: u64,
+    pub decision_truncated: u64,
+    pub commitment_switches: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +173,13 @@ pub struct Runtime<S: MemoryStorePort = InMemoryStore, G: GoalStorePort = InMemo
     goals: GoalLedger,
     goal_store: G,
     attention: AttentionManager,
+    decision_engine: DecisionEngine,
+    committed_goal_id: Option<u64>,
+    next_decision_review_ns: u64,
+    last_decision_code: u16,
+    decision_nodes: u64,
+    decision_truncated: bool,
+    last_decision_explored: bool,
     audit: AuditRing,
     action_gate: ActionGate,
     outputs: VecDeque<Event>,
@@ -206,6 +240,13 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
             goals: GoalLedger::new(DEFAULT_GOAL_CAPACITY, DEFAULT_GOAL_HISTORY_CAPACITY),
             goal_store,
             attention: AttentionManager::default(),
+            decision_engine: DecisionEngine::default(),
+            committed_goal_id: None,
+            next_decision_review_ns: 0,
+            last_decision_code: 0,
+            decision_nodes: 0,
+            decision_truncated: false,
+            last_decision_explored: false,
             audit: AuditRing::new(audit_capacity),
             action_gate: ActionGate,
             outputs: VecDeque::with_capacity(bus_capacity),
@@ -220,6 +261,15 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
     pub fn with_attention_config(mut self, config: AttentionConfig) -> Self {
         self.attention = AttentionManager::new(config);
         self
+    }
+
+    pub fn with_decision_policy(mut self, policy: DecisionPolicy) -> Self {
+        self.decision_engine = DecisionEngine::new(policy);
+        self
+    }
+
+    pub fn decision_engine(&self) -> &DecisionEngine {
+        &self.decision_engine
     }
 
     pub fn publisher(&self) -> Publisher {
@@ -374,7 +424,12 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
         evidence: u64,
     ) -> Result<GoalTransition, RuntimeGoalError> {
         let time_ns = self.clock.now_ns();
-        self.apply_goal_mutation(|ledger| ledger.activate(goal_id, time_ns, reason_code, evidence))
+        let result = self
+            .apply_goal_mutation(|ledger| ledger.activate(goal_id, time_ns, reason_code, evidence));
+        if result.is_ok() {
+            self.sync_commitment_to_goal(goal_id);
+        }
+        result
     }
 
     pub fn suspend_goal(
@@ -394,7 +449,12 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
         evidence: u64,
     ) -> Result<GoalTransition, RuntimeGoalError> {
         let time_ns = self.clock.now_ns();
-        self.apply_goal_mutation(|ledger| ledger.resume(goal_id, time_ns, reason_code, evidence))
+        let result = self
+            .apply_goal_mutation(|ledger| ledger.resume(goal_id, time_ns, reason_code, evidence));
+        if result.is_ok() {
+            self.sync_commitment_to_goal(goal_id);
+        }
+        result
     }
 
     pub fn record_goal_progress(
@@ -417,7 +477,13 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
         evidence: u64,
     ) -> Result<GoalTransition, RuntimeGoalError> {
         let time_ns = self.clock.now_ns();
-        self.apply_goal_mutation(|ledger| ledger.complete(goal_id, time_ns, reason_code, evidence))
+        let result = self
+            .apply_goal_mutation(|ledger| ledger.complete(goal_id, time_ns, reason_code, evidence));
+        if result.is_ok() && self.committed_goal_id == Some(goal_id) {
+            self.committed_goal_id = None;
+            self.sync_commitment_from_goals();
+        }
+        result
     }
 
     pub fn abandon_goal(
@@ -427,7 +493,13 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
         evidence: u64,
     ) -> Result<GoalTransition, RuntimeGoalError> {
         let time_ns = self.clock.now_ns();
-        self.apply_goal_mutation(|ledger| ledger.abandon(goal_id, time_ns, reason_code, evidence))
+        let result = self
+            .apply_goal_mutation(|ledger| ledger.abandon(goal_id, time_ns, reason_code, evidence));
+        if result.is_ok() && self.committed_goal_id == Some(goal_id) {
+            self.committed_goal_id = None;
+            self.sync_commitment_from_goals();
+        }
+        result
     }
 
     pub fn reprioritize_goal(
@@ -457,6 +529,7 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
         };
         match self.goals.restore(snapshot) {
             Ok(count) => {
+                self.sync_commitment_from_goals();
                 let event = self.clock.make_event(
                     MODULE_GOAL,
                     MODULE_AUDIT,
@@ -724,6 +797,12 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
             attention_focus_len: self.attention.focus_len(),
             attention_queue_len: self.attention.queue_len(),
             attention_no_progress_cycles: self.attention.stats().no_progress_cycles,
+            last_decision_code: self.last_decision_code,
+            decision_nodes: self.decision_nodes,
+            decision_truncated: self.decision_truncated,
+            last_decision_explored: self.last_decision_explored,
+            decision_explorations: self.stats.decision_explorations,
+            decision_clarifications: self.stats.decision_clarifications,
         }
     }
 
@@ -901,6 +980,37 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
         Ok(())
     }
 
+    fn sync_commitment_to_goal(&mut self, goal_id: u64) {
+        if let Some(goal) = self.goals.goal(goal_id) {
+            self.committed_goal_id = Some(goal.id);
+            self.next_decision_review_ns = goal.review_at_ns;
+        }
+    }
+
+    fn sync_commitment_from_goals(&mut self) {
+        let mut selected: Option<Goal> = None;
+        for goal in self
+            .goals
+            .goals()
+            .filter(|goal| goal.status == GoalStatus::Active)
+        {
+            let replace = selected.as_ref().map_or(true, |current| {
+                goal.priority_bp > current.priority_bp
+                    || (goal.priority_bp == current.priority_bp && goal.id < current.id)
+            });
+            if replace {
+                selected = Some(goal.clone());
+            }
+        }
+        if let Some(goal) = selected {
+            self.committed_goal_id = Some(goal.id);
+            self.next_decision_review_ns = goal.review_at_ns;
+        } else {
+            self.committed_goal_id = None;
+            self.next_decision_review_ns = 0;
+        }
+    }
+
     fn apply_goal_mutation<F>(&mut self, mutate: F) -> Result<GoalTransition, RuntimeGoalError>
     where
         F: FnOnce(&mut GoalLedger) -> Result<GoalTransition, GoalError>,
@@ -1021,6 +1131,340 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
         self.audit.push(fault);
     }
 
+    pub fn decide_now(&mut self) -> DecisionOutcome {
+        let context = self.decision_context(0, false);
+        let outcome = self.decision_engine.decide(context);
+        self.record_decision_outcome(&outcome, 0);
+        let witness = if outcome.disposition.is_effective() {
+            ProgressWitness::EFFECTIVE_DECISION
+        } else {
+            ProgressWitness::empty()
+        };
+        self.record_progress_witness(witness);
+        outcome
+    }
+
+    pub fn decide_with_options(
+        &mut self,
+        options: Vec<crate::decision::ActionOption>,
+    ) -> DecisionOutcome {
+        let context = self.decision_context(0, false);
+        let outcome = self.decision_engine.decide_options(options, context);
+        self.record_decision_outcome(&outcome, 0);
+        let witness = if outcome.disposition.is_effective() {
+            ProgressWitness::EFFECTIVE_DECISION
+        } else {
+            ProgressWitness::empty()
+        };
+        self.record_progress_witness(witness);
+        outcome
+    }
+
+    fn decision_context(&self, world_threat_bp: u16, novel_evidence: bool) -> DecisionContext {
+        let drives = self.goals.drives();
+        let mut active_goal: Option<Goal> = None;
+        for goal in self
+            .goals
+            .goals()
+            .filter(|goal| goal.status == GoalStatus::Active)
+        {
+            let replace = active_goal.as_ref().map_or(true, |current| {
+                goal.priority_bp > current.priority_bp
+                    || (goal.priority_bp == current.priority_bp && goal.id < current.id)
+            });
+            if replace {
+                active_goal = Some(goal.clone());
+            }
+        }
+        let active_goal = active_goal.map(|goal| GoalContext {
+            id: goal.id,
+            priority_bp: goal.priority_bp,
+            progress_bp: goal.progress_bp,
+            review_at_ns: goal.review_at_ns,
+        });
+        let energy_bp =
+            ((self.somatic.snapshot().energy.clamp(0.0, 100.0) / 100.0) * 10_000.0).round() as u16;
+        let threat_bp = drives.get(DriveKind::Threat).max(world_threat_bp);
+        let uncertainty_bp = if novel_evidence {
+            drives.get(DriveKind::Uncertainty).max(5_000)
+        } else {
+            drives.get(DriveKind::Uncertainty)
+        };
+        let maintenance_bp = drives.get(DriveKind::Maintenance);
+        let abandon_recommended = active_goal.is_some_and(|goal| {
+            goal.progress_bp < 10_000
+                && ((energy_bp < 1_000 && maintenance_bp >= 8_000)
+                    || (threat_bp >= 9_000 && goal.priority_bp <= 5_000))
+        });
+        DecisionContext {
+            now_ns: self.clock.now_ns(),
+            state: PlanState {
+                goal_progress_bp: active_goal.map_or(0, |goal| goal.progress_bp),
+                threat_bp: drives.get(DriveKind::Threat).max(world_threat_bp),
+                uncertainty_bp,
+                energy_bp,
+                maintenance_bp,
+                evidence: self.memory.len() as u64,
+            },
+            active_goal,
+            committed_goal_id: self.committed_goal_id,
+            next_review_ns: self.next_decision_review_ns,
+            memory_evidence: self.memory.len() as u64,
+            abandon_recommended,
+        }
+    }
+
+    fn record_decision_outcome(&mut self, outcome: &DecisionOutcome, parent_id: u32) {
+        self.last_decision_code = outcome.disposition.code();
+        self.last_decision_explored = outcome.exploration.used;
+        self.decision_nodes = self
+            .decision_nodes
+            .saturating_add(outcome.plan.nodes_expanded as u64);
+        self.decision_truncated = outcome.plan.truncated;
+        self.stats.decisions += 1;
+        self.stats.decision_nodes += outcome.plan.nodes_expanded as u64;
+        if outcome.exploration.used {
+            self.stats.decision_explorations += 1;
+            let mut event = self.clock.make_event(
+                MODULE_DECISION,
+                MODULE_AUDIT,
+                KIND_EXPLORATION,
+                Payload::new(
+                    outcome.exploration.seed,
+                    outcome.exploration.draw_bp as u64,
+                    outcome.exploration.candidate_count as u64,
+                    outcome.exploration.selected_plan_id as u64,
+                ),
+            );
+            if parent_id != 0 {
+                event = event.with_parent(parent_id);
+            }
+            self.audit.push(event);
+        }
+        if outcome.plan.truncated {
+            self.stats.decision_truncated += 1;
+            let mut event = self.clock.make_event(
+                MODULE_DECISION,
+                MODULE_AUDIT,
+                KIND_PLAN_TRUNCATED,
+                Payload::new(
+                    outcome.plan.nodes_expanded as u64,
+                    outcome.plan.depth_reached as u64,
+                    outcome.plan.id as u64,
+                    0,
+                ),
+            );
+            if parent_id != 0 {
+                event = event.with_parent(parent_id);
+            }
+            self.audit.push(event);
+        }
+        for conflict in &outcome.arbitration.conflicts {
+            let mut event = self.clock.make_event(
+                MODULE_DECISION,
+                MODULE_AUDIT,
+                KIND_VALUE_CONFLICT,
+                Payload::new(
+                    conflict.winner_plan_id as u64,
+                    conflict.rival_plan_id as u64,
+                    conflict.winner_advantages as u64,
+                    conflict.rival_advantages as u64,
+                ),
+            );
+            if parent_id != 0 {
+                event = event.with_parent(parent_id);
+            }
+            self.audit.push(event);
+        }
+        for denied in &outcome.denied {
+            match denied.reason {
+                crate::decision::DeniedReason::SafetyGate => {
+                    self.stats.decision_safety_denied += 1;
+                }
+                crate::decision::DeniedReason::AmbiguityConfirmationRequired => {
+                    self.stats.decision_ambiguity_denied += 1;
+                }
+                _ => {}
+            }
+            let mut event = self.clock.make_event(
+                MODULE_DECISION,
+                MODULE_AUDIT,
+                KIND_DECISION_DENIED,
+                Payload::new(
+                    denied.id as u64,
+                    denied.kind.code() as u64,
+                    denied.reason.code() as u64,
+                    0,
+                ),
+            );
+            if parent_id != 0 {
+                event = event.with_parent(parent_id);
+            }
+            self.audit.push(event);
+        }
+        let selected_kind = outcome.plan.first_kind().map(ActionKind::code).unwrap_or(0);
+        let goal_id = outcome.plan.first_goal_id().unwrap_or(0);
+        let mut decision_event = self.clock.make_event(
+            MODULE_DECISION,
+            MODULE_AUDIT,
+            KIND_DECISION_MADE,
+            Payload::new(
+                outcome.disposition.code() as u64,
+                selected_kind as u64,
+                goal_id,
+                outcome.plan.nodes_expanded as u64,
+            ),
+        );
+        if parent_id != 0 {
+            decision_event = decision_event.with_parent(parent_id);
+        }
+        self.audit.push(decision_event);
+
+        let mut plan_event = self.clock.make_event(
+            MODULE_DECISION,
+            MODULE_AUDIT,
+            KIND_PLAN_SELECTED,
+            Payload::new(
+                outcome.plan.id as u64,
+                outcome.plan.steps.len() as u64,
+                outcome.plan.effective_ledgers().goal_bp as u64,
+                outcome.plan.effective_ledgers().information_bp as u64,
+            ),
+        );
+        if parent_id != 0 {
+            plan_event = plan_event.with_parent(parent_id);
+        }
+        self.audit.push(plan_event);
+        for (index, step) in outcome.plan.steps.iter().enumerate() {
+            let mut step_event = self.clock.make_event(
+                MODULE_DECISION,
+                MODULE_AUDIT,
+                KIND_PLAN_STEP,
+                Payload::new(
+                    outcome.plan.id as u64,
+                    index as u64,
+                    step.option.kind.code() as u64,
+                    step.option.goal_id.unwrap_or(0),
+                ),
+            );
+            if parent_id != 0 {
+                step_event = step_event.with_parent(parent_id);
+            }
+            self.audit.push(step_event);
+        }
+
+        match outcome.disposition {
+            DecisionDisposition::Execute => {
+                self.stats.decisions_executed += 1;
+                if let Some(step) = outcome.plan.steps.first() {
+                    let option = step.option;
+                    let candidate = ActionCandidate::new(
+                        self.next_action_id,
+                        option.kind.name(),
+                        option.risk,
+                        option.reversible,
+                    );
+                    self.next_action_id = self.next_action_id.wrapping_add(1);
+                    let authorized = self.action_gate.authorize(candidate);
+                    let mut authorization = self.clock.make_event(
+                        MODULE_ACTION,
+                        MODULE_AUDIT,
+                        KIND_ACTION_AUTHORIZATION,
+                        Payload::new(
+                            candidate.id as u64,
+                            candidate.risk.to_bits() as u64,
+                            authorized as u64,
+                            option.kind.code() as u64,
+                        ),
+                    );
+                    if parent_id != 0 {
+                        authorization = authorization.with_parent(parent_id);
+                    }
+                    self.audit.push(authorization);
+                    if authorized {
+                        let mut action = self.clock.make_event(
+                            MODULE_ACTION,
+                            MODULE_WORLD,
+                            KIND_WORLD_ACTION,
+                            Payload::new(
+                                candidate.id as u64,
+                                candidate.risk.to_bits() as u64,
+                                option.kind.code() as u64,
+                                option.goal_id.unwrap_or(0),
+                            ),
+                        );
+                        if parent_id != 0 {
+                            action = action.with_parent(parent_id);
+                        }
+                        match self.publisher.publish(action) {
+                            Ok(_) => self.stats.actions_enqueued += 1,
+                            Err(_) => self.stats.actions_dropped += 1,
+                        }
+                        self.audit.push(action);
+                    }
+                    if let Some(selected_goal_id) = option.goal_id {
+                        if self.committed_goal_id != Some(selected_goal_id) {
+                            let previous_goal_id = self.committed_goal_id.unwrap_or(0);
+                            self.stats.commitment_switches += 1;
+                            self.sync_commitment_to_goal(selected_goal_id);
+                            let mut switch_event = self.clock.make_event(
+                                MODULE_DECISION,
+                                MODULE_AUDIT,
+                                KIND_COMMITMENT_SWITCH,
+                                Payload::new(
+                                    previous_goal_id,
+                                    selected_goal_id,
+                                    outcome.plan.switch_cost_bp as u64,
+                                    self.next_decision_review_ns,
+                                ),
+                            );
+                            if parent_id != 0 {
+                                switch_event = switch_event.with_parent(parent_id);
+                            }
+                            self.audit.push(switch_event);
+                        }
+                    }
+                }
+            }
+            DecisionDisposition::Wait => self.stats.decisions_waited += 1,
+            DecisionDisposition::RequestConfirmation => {
+                self.stats.decisions_confirmation += 1;
+                self.stats.decision_clarifications += 1;
+                if let Some(step) = outcome.plan.steps.first() {
+                    if let Some(request) = step.option.clarification {
+                        let mut event = self.clock.make_event(
+                            MODULE_DECISION,
+                            MODULE_AUDIT,
+                            KIND_CLARIFICATION_REQUESTED,
+                            Payload::new(
+                                request.question_code as u64,
+                                request.evidence_mask,
+                                request.wait_policy.code() as u64,
+                                request.timeout_ns,
+                            ),
+                        );
+                        if parent_id != 0 {
+                            event = event.with_parent(parent_id);
+                        }
+                        self.audit.push(event);
+                    }
+                }
+            }
+            DecisionDisposition::Sleep => self.stats.decisions_slept += 1,
+            DecisionDisposition::Abandon => {
+                if let Some(selected_goal_id) = outcome.plan.first_goal_id() {
+                    if self
+                        .abandon_goal(selected_goal_id, outcome.reason_code, goal_id)
+                        .is_ok()
+                    {
+                        self.stats.decisions_abandoned += 1;
+                    }
+                }
+            }
+            DecisionDisposition::Drop => self.stats.decisions_dropped += 1,
+        }
+    }
+
     fn handle_world_event(&mut self, event: Event) {
         let threat = f64::from_bits(event.payload.word(0));
         let content = event.payload.word(1);
@@ -1107,40 +1551,14 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
             }
         }
 
-        let candidate = ActionCandidate::new(self.next_action_id, "observe", 0.05, true);
-        self.next_action_id = self.next_action_id.wrapping_add(1);
-        let authorized = self.action_gate.authorize(candidate);
-        let authorization = self
-            .clock
-            .make_event(
-                MODULE_ACTION,
-                MODULE_AUDIT,
-                KIND_ACTION_AUTHORIZATION,
-                Payload::new(
-                    candidate.id as u64,
-                    candidate.risk.to_bits() as u64,
-                    authorized as u64,
-                    0,
-                ),
-            )
-            .with_parent(event.id);
-        self.audit.push(authorization);
-
-        if authorized {
-            let action = self
-                .clock
-                .make_event(
-                    MODULE_ACTION,
-                    MODULE_WORLD,
-                    KIND_WORLD_ACTION,
-                    Payload::new(candidate.id as u64, candidate.risk.to_bits() as u64, 0, 0),
-                )
-                .with_parent(event.id);
-            match self.publisher.publish(action) {
-                Ok(_) => self.stats.actions_enqueued += 1,
-                Err(_) => self.stats.actions_dropped += 1,
-            }
-            self.audit.push(action);
+        let context = self.decision_context(threat_bp, novelty_bp > 0);
+        let outcome = self.decision_engine.decide(context);
+        self.record_decision_outcome(&outcome, event.id);
+        if outcome.disposition.is_effective() {
+            witness = witness.union(ProgressWitness::EFFECTIVE_DECISION);
+        }
+        if outcome.disposition == DecisionDisposition::Abandon {
+            witness = witness.union(ProgressWitness::TERMINATED);
         }
         self.record_progress_witness(witness);
     }

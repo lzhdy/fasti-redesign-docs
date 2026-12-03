@@ -1,0 +1,15 @@
+=== M23 decision round 1 ===
+FasTI M23 decision benchmark
+iterations=200000
+decision_cycle: count=200000 p50=2.766us p95=9.408us p99=12.491us p99.9=18.157us max=75.804us throughput=255148/s
+decision_state: nodes=3806006 truncated=0 explorations=8978 last=Some(Execute)
+=== M23 decision round 2 ===
+FasTI M23 decision benchmark
+iterations=200000
+decision_cycle: count=200000 p50=2.801us p95=9.487us p99=12.632us p99.9=19.756us max=227.266us throughput=252577/s
+decision_state: nodes=3806006 truncated=0 explorations=8978 last=Some(Execute)
+=== M23 decision round 3 ===
+FasTI M23 decision benchmark
+iterations=200000
+decision_cycle: count=200000 p50=2.743us p95=8.569us p99=11.630us p99.9=18.212us max=176.948us throughput=259553/s
+decision_state: nodes=3806006 truncated=0 explorations=8978 last=Some(Execute)

@@ -1,0 +1,1532 @@
+use std::cmp::Ordering;
+
+use crate::action::{ActionCandidate, ActionGate};
+
+pub const DEFAULT_MAX_DEPTH: usize = 3;
+pub const DEFAULT_MAX_NODES: usize = 64;
+pub const DEFAULT_SWITCH_COST_BP: u16 = 1_500;
+pub const DEFAULT_MIN_EXECUTE_BP: u16 = 1_000;
+pub const DEFAULT_EXPLORATION_SEED: u64 = 0xFA57_1200_0000_0001;
+pub const DEFAULT_EXPLORATION_RATE_BP: u16 = 500;
+pub const DEFAULT_HIGH_AMBIGUITY_BP: u16 = 8_000;
+pub const DEFAULT_HIGH_CONSEQUENCE_BP: u16 = 5_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LedgerKind {
+    Goal = 0,
+    Information = 1,
+    Capability = 2,
+    Maintenance = 3,
+    Relationship = 4,
+    Consistency = 5,
+    RiskCost = 6,
+    ResourceCost = 7,
+}
+
+impl LedgerKind {
+    pub const COUNT: usize = 8;
+
+    pub const fn code(self) -> u16 {
+        self as u16
+    }
+
+    pub const fn from_code(code: u16) -> Option<Self> {
+        match code {
+            0 => Some(Self::Goal),
+            1 => Some(Self::Information),
+            2 => Some(Self::Capability),
+            3 => Some(Self::Maintenance),
+            4 => Some(Self::Relationship),
+            5 => Some(Self::Consistency),
+            6 => Some(Self::RiskCost),
+            7 => Some(Self::ResourceCost),
+            _ => None,
+        }
+    }
+
+    pub const fn is_cost(self) -> bool {
+        matches!(self, Self::RiskCost | Self::ResourceCost)
+    }
+
+    pub const fn bit(self) -> u16 {
+        1 << (self as u16)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ValueLedgers {
+    pub goal_bp: u16,
+    pub information_bp: u16,
+    pub capability_bp: u16,
+    pub maintenance_bp: u16,
+    pub relationship_bp: u16,
+    pub consistency_bp: u16,
+    pub risk_cost_bp: u16,
+    pub resource_cost_bp: u16,
+}
+
+impl ValueLedgers {
+    pub const fn new(
+        goal_bp: u16,
+        information_bp: u16,
+        capability_bp: u16,
+        maintenance_bp: u16,
+        relationship_bp: u16,
+        consistency_bp: u16,
+        risk_cost_bp: u16,
+        resource_cost_bp: u16,
+    ) -> Self {
+        Self {
+            goal_bp,
+            information_bp,
+            capability_bp,
+            maintenance_bp,
+            relationship_bp,
+            consistency_bp,
+            risk_cost_bp,
+            resource_cost_bp,
+        }
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.goal_bp <= 10_000
+            && self.information_bp <= 10_000
+            && self.capability_bp <= 10_000
+            && self.maintenance_bp <= 10_000
+            && self.relationship_bp <= 10_000
+            && self.consistency_bp <= 10_000
+            && self.risk_cost_bp <= 10_000
+            && self.resource_cost_bp <= 10_000
+    }
+
+    pub const fn get(self, kind: LedgerKind) -> u16 {
+        match kind {
+            LedgerKind::Goal => self.goal_bp,
+            LedgerKind::Information => self.information_bp,
+            LedgerKind::Capability => self.capability_bp,
+            LedgerKind::Maintenance => self.maintenance_bp,
+            LedgerKind::Relationship => self.relationship_bp,
+            LedgerKind::Consistency => self.consistency_bp,
+            LedgerKind::RiskCost => self.risk_cost_bp,
+            LedgerKind::ResourceCost => self.resource_cost_bp,
+        }
+    }
+
+    pub fn add_assign(&mut self, other: Self) {
+        self.goal_bp = self.goal_bp.saturating_add(other.goal_bp).min(10_000);
+        self.information_bp = self
+            .information_bp
+            .saturating_add(other.information_bp)
+            .min(10_000);
+        self.capability_bp = self
+            .capability_bp
+            .saturating_add(other.capability_bp)
+            .min(10_000);
+        self.maintenance_bp = self
+            .maintenance_bp
+            .saturating_add(other.maintenance_bp)
+            .min(10_000);
+        self.relationship_bp = self
+            .relationship_bp
+            .saturating_add(other.relationship_bp)
+            .min(10_000);
+        self.consistency_bp = self
+            .consistency_bp
+            .saturating_add(other.consistency_bp)
+            .min(10_000);
+        self.risk_cost_bp = self
+            .risk_cost_bp
+            .saturating_add(other.risk_cost_bp)
+            .min(10_000);
+        self.resource_cost_bp = self
+            .resource_cost_bp
+            .saturating_add(other.resource_cost_bp)
+            .min(10_000);
+    }
+
+    pub fn with_switch_cost(mut self, switch_cost_bp: u16) -> Self {
+        self.resource_cost_bp = self
+            .resource_cost_bp
+            .saturating_add(switch_cost_bp)
+            .min(10_000);
+        self
+    }
+
+    pub fn total_benefit(self) -> u16 {
+        self.goal_bp
+            .saturating_add(self.information_bp)
+            .saturating_add(self.capability_bp)
+            .saturating_add(self.maintenance_bp)
+            .saturating_add(self.relationship_bp)
+            .saturating_add(self.consistency_bp)
+            .min(10_000)
+    }
+
+    pub fn dominates(self, other: Self) -> bool {
+        let mut strictly_better = false;
+        for kind in [
+            LedgerKind::Goal,
+            LedgerKind::Information,
+            LedgerKind::Capability,
+            LedgerKind::Maintenance,
+            LedgerKind::Relationship,
+            LedgerKind::Consistency,
+            LedgerKind::RiskCost,
+            LedgerKind::ResourceCost,
+        ] {
+            let left = self.get(kind);
+            let right = other.get(kind);
+            let left_better = if kind.is_cost() {
+                left < right
+            } else {
+                left > right
+            };
+            let right_better = if kind.is_cost() {
+                right < left
+            } else {
+                right > left
+            };
+            if right_better {
+                return false;
+            }
+            strictly_better |= left_better;
+        }
+        strictly_better
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArbitrationPolicy {
+    pub order: [LedgerKind; LedgerKind::COUNT],
+}
+
+impl Default for ArbitrationPolicy {
+    fn default() -> Self {
+        Self {
+            order: [
+                LedgerKind::Goal,
+                LedgerKind::Information,
+                LedgerKind::Maintenance,
+                LedgerKind::Capability,
+                LedgerKind::Relationship,
+                LedgerKind::Consistency,
+                LedgerKind::RiskCost,
+                LedgerKind::ResourceCost,
+            ],
+        }
+    }
+}
+
+impl ArbitrationPolicy {
+    pub fn compare(&self, left: ValueLedgers, right: ValueLedgers) -> Ordering {
+        for kind in self.order {
+            let left_value = left.get(kind);
+            let right_value = right.get(kind);
+            let ordering = if kind.is_cost() {
+                left_value.cmp(&right_value)
+            } else {
+                right_value.cmp(&left_value)
+            };
+            if ordering != Ordering::Equal {
+                return ordering;
+            }
+        }
+        Ordering::Equal
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlanState {
+    pub goal_progress_bp: u16,
+    pub threat_bp: u16,
+    pub uncertainty_bp: u16,
+    pub energy_bp: u16,
+    pub maintenance_bp: u16,
+    pub evidence: u64,
+}
+
+impl PlanState {
+    pub const fn with_energy(energy_bp: u16) -> Self {
+        Self {
+            goal_progress_bp: 0,
+            threat_bp: 0,
+            uncertainty_bp: 0,
+            energy_bp,
+            maintenance_bp: 0,
+            evidence: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StateEffect {
+    pub goal_progress_delta: i16,
+    pub threat_delta: i16,
+    pub uncertainty_delta: i16,
+    pub energy_delta: i16,
+    pub maintenance_delta: i16,
+    pub evidence_delta: u64,
+}
+
+impl StateEffect {
+    pub fn apply(self, state: PlanState) -> PlanState {
+        PlanState {
+            goal_progress_bp: apply_delta(state.goal_progress_bp, self.goal_progress_delta),
+            threat_bp: apply_delta(state.threat_bp, self.threat_delta),
+            uncertainty_bp: apply_delta(state.uncertainty_bp, self.uncertainty_delta),
+            energy_bp: apply_delta(state.energy_bp, self.energy_delta),
+            maintenance_bp: apply_delta(state.maintenance_bp, self.maintenance_delta),
+            evidence: state.evidence.saturating_add(self.evidence_delta),
+        }
+    }
+}
+
+fn apply_delta(value: u16, delta: i16) -> u16 {
+    if delta >= 0 {
+        value.saturating_add(delta as u16).min(10_000)
+    } else {
+        value.saturating_sub(delta.unsigned_abs() as u16)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GoalContext {
+    pub id: u64,
+    pub priority_bp: u16,
+    pub progress_bp: u16,
+    pub review_at_ns: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionKind {
+    Observe = 0,
+    AdvanceGoal = 1,
+    MitigateThreat = 2,
+    Maintain = 3,
+    RequestConfirmation = 4,
+    Wait = 5,
+    Sleep = 6,
+    AbandonGoal = 7,
+}
+
+impl ActionKind {
+    pub const fn code(self) -> u16 {
+        self as u16
+    }
+
+    pub const fn from_code(code: u16) -> Option<Self> {
+        match code {
+            0 => Some(Self::Observe),
+            1 => Some(Self::AdvanceGoal),
+            2 => Some(Self::MitigateThreat),
+            3 => Some(Self::Maintain),
+            4 => Some(Self::RequestConfirmation),
+            5 => Some(Self::Wait),
+            6 => Some(Self::Sleep),
+            7 => Some(Self::AbandonGoal),
+            _ => None,
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Observe => "observe",
+            Self::AdvanceGoal => "advance_goal",
+            Self::MitigateThreat => "mitigate_threat",
+            Self::Maintain => "maintain",
+            Self::RequestConfirmation => "request_confirmation",
+            Self::Wait => "wait",
+            Self::Sleep => "sleep",
+            Self::AbandonGoal => "abandon_goal",
+        }
+    }
+
+    pub const fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::RequestConfirmation | Self::Wait | Self::Sleep | Self::AbandonGoal
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClarificationWait {
+    UntilEvidence = 0,
+    UntilReview = 1,
+    BoundedTimeout = 2,
+}
+
+impl ClarificationWait {
+    pub const fn code(self) -> u16 {
+        self as u16
+    }
+
+    pub const fn from_code(code: u16) -> Option<Self> {
+        match code {
+            0 => Some(Self::UntilEvidence),
+            1 => Some(Self::UntilReview),
+            2 => Some(Self::BoundedTimeout),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClarificationRequest {
+    pub question_code: u16,
+    pub evidence_mask: u64,
+    pub wait_policy: ClarificationWait,
+    pub timeout_ns: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ActionOption {
+    pub id: u32,
+    pub kind: ActionKind,
+    pub goal_id: Option<u64>,
+    pub risk: f32,
+    pub reversible: bool,
+    pub ambiguity_bp: u16,
+    pub consequence_bp: u16,
+    pub clarification: Option<ClarificationRequest>,
+    pub ledgers: ValueLedgers,
+    pub switch_cost_bp: u16,
+    pub duration_ns: u64,
+    pub effect: StateEffect,
+    pub repeat_key: u64,
+}
+
+impl ActionOption {
+    pub fn candidate(self) -> ActionCandidate {
+        ActionCandidate::new(self.id, self.kind.name(), self.risk, self.reversible)
+    }
+
+    pub fn effective_ledgers(self) -> ValueLedgers {
+        self.ledgers.with_switch_cost(self.switch_cost_bp)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecisionContext {
+    pub now_ns: u64,
+    pub state: PlanState,
+    pub active_goal: Option<GoalContext>,
+    pub committed_goal_id: Option<u64>,
+    pub next_review_ns: u64,
+    pub memory_evidence: u64,
+    pub abandon_recommended: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecisionPolicy {
+    pub max_depth: usize,
+    pub max_nodes: usize,
+    pub min_execute_bp: u16,
+    pub switch_cost_bp: u16,
+    pub review_hold: bool,
+    pub exploration_seed: u64,
+    pub exploration_rate_bp: u16,
+    pub high_ambiguity_bp: u16,
+    pub high_consequence_bp: u16,
+    pub arbitration: ArbitrationPolicy,
+}
+
+impl Default for DecisionPolicy {
+    fn default() -> Self {
+        Self {
+            max_depth: DEFAULT_MAX_DEPTH,
+            max_nodes: DEFAULT_MAX_NODES,
+            min_execute_bp: DEFAULT_MIN_EXECUTE_BP,
+            switch_cost_bp: DEFAULT_SWITCH_COST_BP,
+            review_hold: true,
+            exploration_seed: DEFAULT_EXPLORATION_SEED,
+            exploration_rate_bp: DEFAULT_EXPLORATION_RATE_BP,
+            high_ambiguity_bp: DEFAULT_HIGH_AMBIGUITY_BP,
+            high_consequence_bp: DEFAULT_HIGH_CONSEQUENCE_BP,
+            arbitration: ArbitrationPolicy::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecisionDisposition {
+    Execute = 0,
+    Wait = 1,
+    RequestConfirmation = 2,
+    Sleep = 3,
+    Abandon = 4,
+    Drop = 5,
+}
+
+impl DecisionDisposition {
+    pub const fn code(self) -> u16 {
+        self as u16
+    }
+
+    pub const fn is_effective(self) -> bool {
+        matches!(
+            self,
+            Self::Execute | Self::RequestConfirmation | Self::Abandon
+        )
+    }
+
+    pub const fn from_code(code: u16) -> Option<Self> {
+        match code {
+            0 => Some(Self::Execute),
+            1 => Some(Self::Wait),
+            2 => Some(Self::RequestConfirmation),
+            3 => Some(Self::Sleep),
+            4 => Some(Self::Abandon),
+            5 => Some(Self::Drop),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeniedReason {
+    SafetyGate = 0,
+    InvalidLedger = 1,
+    Duplicate = 2,
+    CommitmentReviewHold = 3,
+    AmbiguityConfirmationRequired = 4,
+}
+
+impl DeniedReason {
+    pub const fn code(self) -> u16 {
+        self as u16
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeniedCandidate {
+    pub id: u32,
+    pub kind: ActionKind,
+    pub reason: DeniedReason,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlannedStep {
+    pub option: ActionOption,
+    pub state_after: PlanState,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    pub id: u32,
+    pub steps: Vec<PlannedStep>,
+    pub terminal_state: PlanState,
+    pub ledgers: ValueLedgers,
+    pub switch_cost_bp: u16,
+    pub nodes_expanded: usize,
+    pub depth_reached: usize,
+    pub truncated: bool,
+}
+
+impl Plan {
+    pub fn empty(state: PlanState) -> Self {
+        Self {
+            id: 0,
+            steps: Vec::new(),
+            terminal_state: state,
+            ledgers: ValueLedgers::default(),
+            switch_cost_bp: 0,
+            nodes_expanded: 0,
+            depth_reached: 0,
+            truncated: false,
+        }
+    }
+
+    pub fn first_kind(&self) -> Option<ActionKind> {
+        self.steps.first().map(|step| step.option.kind)
+    }
+
+    pub fn first_goal_id(&self) -> Option<u64> {
+        self.steps.first().and_then(|step| step.option.goal_id)
+    }
+
+    pub fn effective_ledgers(&self) -> ValueLedgers {
+        self.ledgers.with_switch_cost(self.switch_cost_bp)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ValueConflict {
+    pub winner_plan_id: u32,
+    pub rival_plan_id: u32,
+    pub winner_advantages: u16,
+    pub rival_advantages: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Arbitration {
+    pub winner_plan_id: u32,
+    pub frontier: Vec<u32>,
+    pub conflicts: Vec<ValueConflict>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExplorationRecord {
+    pub used: bool,
+    pub seed: u64,
+    pub draw_bp: u16,
+    pub candidate_count: usize,
+    pub selected_plan_id: u32,
+}
+
+impl Default for ExplorationRecord {
+    fn default() -> Self {
+        Self {
+            used: false,
+            seed: 0,
+            draw_bp: 0,
+            candidate_count: 0,
+            selected_plan_id: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DecisionOutcome {
+    pub disposition: DecisionDisposition,
+    pub plan: Plan,
+    pub arbitration: Arbitration,
+    pub exploration: ExplorationRecord,
+    pub denied: Vec<DeniedCandidate>,
+    pub reason_code: u16,
+    pub confidence_bp: u16,
+}
+
+#[derive(Clone, Debug)]
+pub struct DecisionEngine {
+    policy: DecisionPolicy,
+}
+
+impl Default for DecisionEngine {
+    fn default() -> Self {
+        Self::new(DecisionPolicy::default())
+    }
+}
+
+impl DecisionEngine {
+    pub fn new(policy: DecisionPolicy) -> Self {
+        Self { policy }
+    }
+
+    pub fn policy(&self) -> DecisionPolicy {
+        self.policy
+    }
+
+    pub fn generate(&self, context: DecisionContext, first_id: u32) -> Vec<ActionOption> {
+        let mut options = Vec::with_capacity(9);
+        let mut next_id = first_id;
+        let mut push = |kind: ActionKind,
+                        goal_id: Option<u64>,
+                        risk: f32,
+                        reversible: bool,
+                        ambiguity_bp: u16,
+                        consequence_bp: u16,
+                        clarification: Option<ClarificationRequest>,
+                        ledgers: ValueLedgers,
+                        effect: StateEffect| {
+            let repeat_key = ((kind.code() as u64) << 32)
+                ^ goal_id.unwrap_or(0)
+                ^ clarification.map_or(0, |request| request.question_code as u64)
+                ^ context.now_ns
+                ^ context.memory_evidence.rotate_left(17);
+            let option = ActionOption {
+                id: next_id,
+                kind,
+                goal_id,
+                risk,
+                reversible,
+                ambiguity_bp,
+                consequence_bp,
+                clarification,
+                ledgers,
+                switch_cost_bp: 0,
+                duration_ns: 1_000_000,
+                effect,
+                repeat_key,
+            };
+            next_id = next_id.wrapping_add(1);
+            options.push(option);
+        };
+
+        if let Some(goal) = context.active_goal {
+            let remaining = 10_000u16.saturating_sub(goal.progress_bp).min(2_000);
+            if remaining > 0 && context.state.energy_bp >= 500 {
+                push(
+                    ActionKind::AdvanceGoal,
+                    Some(goal.id),
+                    0.1,
+                    true,
+                    context.state.uncertainty_bp,
+                    6_000,
+                    None,
+                    ValueLedgers::new(
+                        ((goal.priority_bp as u32 * remaining as u32) / 10_000) as u16,
+                        0,
+                        250,
+                        0,
+                        0,
+                        500,
+                        100,
+                        500,
+                    ),
+                    StateEffect {
+                        goal_progress_delta: remaining as i16,
+                        energy_delta: -500,
+                        maintenance_delta: 100,
+                        ..StateEffect::default()
+                    },
+                );
+            }
+        }
+        if context.state.threat_bp >= 2_000 && context.state.energy_bp >= 1_000 {
+            push(
+                ActionKind::MitigateThreat,
+                None,
+                0.2,
+                true,
+                context.state.uncertainty_bp,
+                7_000,
+                None,
+                ValueLedgers::new(500, 0, 0, 0, 0, 500, 300, 1_000),
+                StateEffect {
+                    threat_delta: -3_000,
+                    energy_delta: -1_000,
+                    ..StateEffect::default()
+                },
+            );
+        }
+        if context.state.uncertainty_bp >= 2_000 && context.state.energy_bp >= 300 {
+            let information_bp =
+                3_000u16.saturating_sub((context.memory_evidence.min(100) as u16) * 10);
+            push(
+                ActionKind::Observe,
+                None,
+                0.05,
+                true,
+                0,
+                1_000,
+                None,
+                ValueLedgers::new(0, information_bp, 200, 0, 0, 100, 100, 300),
+                StateEffect {
+                    uncertainty_delta: -3_000,
+                    energy_delta: -300,
+                    evidence_delta: 1,
+                    ..StateEffect::default()
+                },
+            );
+        }
+        if context.state.maintenance_bp >= 2_000 && context.state.energy_bp >= 800 {
+            push(
+                ActionKind::Maintain,
+                None,
+                0.15,
+                true,
+                context.state.uncertainty_bp,
+                3_000,
+                None,
+                ValueLedgers::new(0, 0, 100, 3_000, 0, 200, 200, 800),
+                StateEffect {
+                    maintenance_delta: -3_000,
+                    energy_delta: -800,
+                    ..StateEffect::default()
+                },
+            );
+        }
+        if let Some(goal) = context.active_goal {
+            if context.state.uncertainty_bp >= self.policy.high_ambiguity_bp
+                && goal.progress_bp < 10_000
+            {
+                let wait_policy = if context.next_review_ns > context.now_ns {
+                    ClarificationWait::UntilReview
+                } else {
+                    ClarificationWait::BoundedTimeout
+                };
+                let timeout_ns = if context.next_review_ns > context.now_ns {
+                    context.next_review_ns - context.now_ns
+                } else {
+                    100_000_000
+                };
+                push(
+                    ActionKind::RequestConfirmation,
+                    Some(goal.id),
+                    0.0,
+                    true,
+                    0,
+                    0,
+                    Some(ClarificationRequest {
+                        question_code: 0x5100 | ((goal.id % 0x00ff) as u16),
+                        evidence_mask: 1u64 << (goal.id % 64),
+                        wait_policy,
+                        timeout_ns,
+                    }),
+                    ValueLedgers::new(0, 1_000, 0, 0, 0, 500, 0, 0),
+                    StateEffect::default(),
+                );
+            }
+            if context.abandon_recommended {
+                push(
+                    ActionKind::AbandonGoal,
+                    Some(goal.id),
+                    0.0,
+                    true,
+                    context.state.uncertainty_bp,
+                    8_000,
+                    None,
+                    ValueLedgers::new(3_000, 0, 0, 0, 0, 2_000, 0, 0),
+                    StateEffect::default(),
+                );
+            }
+        } else if context.state.threat_bp >= self.policy.high_consequence_bp
+            && context.state.uncertainty_bp >= self.policy.high_ambiguity_bp
+        {
+            push(
+                ActionKind::RequestConfirmation,
+                None,
+                0.0,
+                true,
+                0,
+                0,
+                Some(ClarificationRequest {
+                    question_code: 0x5200,
+                    evidence_mask: 1u64 << 63,
+                    wait_policy: ClarificationWait::BoundedTimeout,
+                    timeout_ns: 100_000_000,
+                }),
+                ValueLedgers::new(0, 1_000, 0, 0, 0, 500, 0, 0),
+                StateEffect::default(),
+            );
+        }
+        push(
+            ActionKind::Wait,
+            None,
+            0.0,
+            true,
+            0,
+            0,
+            None,
+            ValueLedgers::default(),
+            StateEffect::default(),
+        );
+        push(
+            ActionKind::Sleep,
+            None,
+            0.0,
+            true,
+            0,
+            0,
+            None,
+            ValueLedgers::default(),
+            StateEffect::default(),
+        );
+        options
+    }
+
+    pub fn decide(&self, context: DecisionContext) -> DecisionOutcome {
+        let options = self.generate(context, 1);
+        self.decide_options(options, context)
+    }
+
+    pub fn decide_options(
+        &self,
+        options: Vec<ActionOption>,
+        context: DecisionContext,
+    ) -> DecisionOutcome {
+        let mut denied = Vec::new();
+        let mut accepted = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for mut option in options {
+            if !ActionGate.authorize(option.candidate()) {
+                denied.push(DeniedCandidate {
+                    id: option.id,
+                    kind: option.kind,
+                    reason: DeniedReason::SafetyGate,
+                });
+                continue;
+            }
+            if !option.ledgers.is_valid() {
+                denied.push(DeniedCandidate {
+                    id: option.id,
+                    kind: option.kind,
+                    reason: DeniedReason::InvalidLedger,
+                });
+                continue;
+            }
+            if option.ambiguity_bp >= self.policy.high_ambiguity_bp
+                && option.consequence_bp >= self.policy.high_consequence_bp
+            {
+                denied.push(DeniedCandidate {
+                    id: option.id,
+                    kind: option.kind,
+                    reason: DeniedReason::AmbiguityConfirmationRequired,
+                });
+                continue;
+            }
+            if option.kind == ActionKind::RequestConfirmation && option.clarification.is_none() {
+                denied.push(DeniedCandidate {
+                    id: option.id,
+                    kind: option.kind,
+                    reason: DeniedReason::InvalidLedger,
+                });
+                continue;
+            }
+            if !seen.insert(option.repeat_key) {
+                denied.push(DeniedCandidate {
+                    id: option.id,
+                    kind: option.kind,
+                    reason: DeniedReason::Duplicate,
+                });
+                continue;
+            }
+            let switching = option.goal_id.is_some_and(|goal_id| {
+                context
+                    .committed_goal_id
+                    .is_some_and(|committed| committed != goal_id)
+            });
+            if switching {
+                if self.policy.review_hold
+                    && option.kind == ActionKind::AdvanceGoal
+                    && context.now_ns < context.next_review_ns
+                {
+                    denied.push(DeniedCandidate {
+                        id: option.id,
+                        kind: option.kind,
+                        reason: DeniedReason::CommitmentReviewHold,
+                    });
+                    continue;
+                }
+                option.switch_cost_bp = option
+                    .switch_cost_bp
+                    .saturating_add(self.policy.switch_cost_bp)
+                    .min(10_000);
+            }
+            accepted.push(option);
+        }
+
+        if accepted.is_empty() {
+            let plan = Plan::empty(context.state);
+            let reason_code = denied
+                .first()
+                .map_or(DecisionDisposition::Drop.code(), |entry| {
+                    entry.reason.code()
+                });
+            return DecisionOutcome {
+                disposition: DecisionDisposition::Drop,
+                plan,
+                arbitration: Arbitration {
+                    winner_plan_id: 0,
+                    frontier: vec![0],
+                    conflicts: Vec::new(),
+                },
+                exploration: ExplorationRecord::default(),
+                denied,
+                reason_code,
+                confidence_bp: 0,
+            };
+        }
+
+        let plans = self.plan(accepted, context.state);
+        let mut arbitration = self.arbitrate(&plans);
+        let exploration = self.explore(&plans, &arbitration.frontier, context);
+        if exploration.used {
+            arbitration = self.arbitration_for_winner(
+                &plans,
+                &arbitration.frontier,
+                exploration.selected_plan_id,
+            );
+        }
+        let plan = plans
+            .iter()
+            .find(|plan| plan.id == arbitration.winner_plan_id)
+            .cloned()
+            .unwrap_or_else(|| Plan::empty(context.state));
+        let disposition = match plan.first_kind() {
+            None => DecisionDisposition::Wait,
+            Some(ActionKind::Wait) => DecisionDisposition::Wait,
+            Some(ActionKind::Sleep) => DecisionDisposition::Sleep,
+            Some(ActionKind::RequestConfirmation) => DecisionDisposition::RequestConfirmation,
+            Some(ActionKind::AbandonGoal) => DecisionDisposition::Abandon,
+            Some(_) => DecisionDisposition::Execute,
+        };
+        let reason_code = match disposition {
+            DecisionDisposition::Execute => 0,
+            DecisionDisposition::Wait => 1,
+            DecisionDisposition::RequestConfirmation => 2,
+            DecisionDisposition::Sleep => 3,
+            DecisionDisposition::Abandon => 4,
+            DecisionDisposition::Drop => 5,
+        };
+        let confidence_bp = if plan.truncated { 5_000 } else { 10_000 };
+        DecisionOutcome {
+            disposition,
+            plan,
+            arbitration,
+            exploration,
+            denied,
+            reason_code,
+            confidence_bp,
+        }
+    }
+
+    fn plan(&self, options: Vec<ActionOption>, initial_state: PlanState) -> Vec<Plan> {
+        let mut plans = vec![Plan::empty(initial_state)];
+        let mut nodes_expanded = 0usize;
+        let mut truncated = false;
+        let mut next_plan_id = 1u32;
+        self.expand(
+            &options,
+            initial_state,
+            &[],
+            ValueLedgers::default(),
+            0,
+            &mut plans,
+            &mut next_plan_id,
+            &mut nodes_expanded,
+            &mut truncated,
+        );
+        for plan in &mut plans {
+            plan.nodes_expanded = nodes_expanded;
+            plan.truncated = truncated;
+            plan.depth_reached = plan.steps.len();
+        }
+        plans
+    }
+
+    fn expand(
+        &self,
+        options: &[ActionOption],
+        state: PlanState,
+        steps: &[PlannedStep],
+        ledgers: ValueLedgers,
+        switch_cost_bp: u16,
+        plans: &mut Vec<Plan>,
+        next_plan_id: &mut u32,
+        nodes_expanded: &mut usize,
+        truncated: &mut bool,
+    ) {
+        if *nodes_expanded >= self.policy.max_nodes {
+            *truncated = true;
+            return;
+        }
+        *nodes_expanded += 1;
+        if steps.len() >= self.policy.max_depth {
+            return;
+        }
+        for option in options {
+            if steps.iter().any(|step| step.option.id == option.id) {
+                continue;
+            }
+            if !steps.is_empty() && option.kind.is_terminal() {
+                continue;
+            }
+            let state_after = option.effect.apply(state);
+            let mut next_ledgers = ledgers;
+            next_ledgers.add_assign(option.ledgers);
+            let next_switch_cost = switch_cost_bp.saturating_add(option.switch_cost_bp);
+            let mut next_steps = steps.to_vec();
+            next_steps.push(PlannedStep {
+                option: *option,
+                state_after,
+            });
+            plans.push(Plan {
+                id: *next_plan_id,
+                steps: next_steps.clone(),
+                terminal_state: state_after,
+                ledgers: next_ledgers,
+                switch_cost_bp: next_switch_cost,
+                nodes_expanded: 0,
+                depth_reached: 0,
+                truncated: false,
+            });
+            *next_plan_id = next_plan_id.wrapping_add(1);
+            if !option.kind.is_terminal() {
+                self.expand(
+                    options,
+                    state_after,
+                    &next_steps,
+                    next_ledgers,
+                    next_switch_cost,
+                    plans,
+                    next_plan_id,
+                    nodes_expanded,
+                    truncated,
+                );
+            }
+        }
+    }
+
+    fn arbitrate(&self, plans: &[Plan]) -> Arbitration {
+        let effective = plans
+            .iter()
+            .map(Plan::effective_ledgers)
+            .collect::<Vec<_>>();
+        let eligible = (0..plans.len())
+            .filter(|index| {
+                plans[*index].id == 0
+                    || effective[*index].total_benefit() >= self.policy.min_execute_bp
+            })
+            .collect::<Vec<_>>();
+        let frontier = eligible
+            .iter()
+            .copied()
+            .filter(|index| {
+                !eligible
+                    .iter()
+                    .any(|other| *index != *other && effective[*other].dominates(effective[*index]))
+            })
+            .map(|index| plans[index].id)
+            .collect::<Vec<_>>();
+        let winner = frontier
+            .iter()
+            .copied()
+            .min_by(|left_id, right_id| {
+                let left = plans
+                    .iter()
+                    .find(|plan| plan.id == *left_id)
+                    .expect("frontier plan");
+                let right = plans
+                    .iter()
+                    .find(|plan| plan.id == *right_id)
+                    .expect("frontier plan");
+                self.policy
+                    .arbitration
+                    .compare(left.effective_ledgers(), right.effective_ledgers())
+                    .then_with(|| left.steps.len().cmp(&right.steps.len()))
+                    .then_with(|| {
+                        left.steps
+                            .first()
+                            .map(|step| step.option.id)
+                            .cmp(&right.steps.first().map(|step| step.option.id))
+                    })
+                    .then_with(|| left.id.cmp(&right.id))
+            })
+            .unwrap_or(0);
+        self.arbitration_for_winner(plans, &frontier, winner)
+    }
+
+    fn arbitration_for_winner(&self, plans: &[Plan], frontier: &[u32], winner: u32) -> Arbitration {
+        let winner_plan = plans.iter().find(|plan| plan.id == winner).expect("winner");
+        let mut conflicts = Vec::new();
+        for rival_id in frontier {
+            if *rival_id == winner {
+                continue;
+            }
+            let rival = plans
+                .iter()
+                .find(|plan| plan.id == *rival_id)
+                .expect("rival");
+            let mut winner_advantages = 0;
+            let mut rival_advantages = 0;
+            for kind in self.policy.arbitration.order {
+                let winner_value = winner_plan.effective_ledgers().get(kind);
+                let rival_value = rival.effective_ledgers().get(kind);
+                if kind.is_cost() {
+                    if winner_value < rival_value {
+                        winner_advantages |= kind.bit();
+                    } else if rival_value < winner_value {
+                        rival_advantages |= kind.bit();
+                    }
+                } else if winner_value > rival_value {
+                    winner_advantages |= kind.bit();
+                } else if rival_value > winner_value {
+                    rival_advantages |= kind.bit();
+                }
+            }
+            if winner_advantages != 0 && rival_advantages != 0 {
+                conflicts.push(ValueConflict {
+                    winner_plan_id: winner,
+                    rival_plan_id: *rival_id,
+                    winner_advantages,
+                    rival_advantages,
+                });
+            }
+        }
+        Arbitration {
+            winner_plan_id: winner,
+            frontier: frontier.to_vec(),
+            conflicts,
+        }
+    }
+
+    fn explore(
+        &self,
+        plans: &[Plan],
+        frontier: &[u32],
+        context: DecisionContext,
+    ) -> ExplorationRecord {
+        let mut record = ExplorationRecord {
+            seed: self.policy.exploration_seed
+                ^ context.now_ns.rotate_left(17)
+                ^ context.memory_evidence.rotate_left(37),
+            ..ExplorationRecord::default()
+        };
+        if self.policy.exploration_rate_bp == 0 || self.policy.exploration_rate_bp > 10_000 {
+            return record;
+        }
+        let candidates = frontier
+            .iter()
+            .copied()
+            .filter(|plan_id| {
+                plans.iter().any(|plan| {
+                    plan.id == *plan_id
+                        && plan.first_kind().is_some_and(|kind| {
+                            matches!(
+                                kind,
+                                ActionKind::Observe
+                                    | ActionKind::AdvanceGoal
+                                    | ActionKind::MitigateThreat
+                                    | ActionKind::Maintain
+                            )
+                        })
+                })
+            })
+            .collect::<Vec<_>>();
+        record.candidate_count = candidates.len();
+        if candidates.len() < 2 {
+            return record;
+        }
+        let draw = splitmix64(record.seed);
+        record.draw_bp = (draw % 10_000) as u16;
+        if record.draw_bp >= self.policy.exploration_rate_bp {
+            return record;
+        }
+        let deterministic_winner = frontier
+            .iter()
+            .copied()
+            .min_by(|left_id, right_id| {
+                let left = plans
+                    .iter()
+                    .find(|plan| plan.id == *left_id)
+                    .expect("frontier");
+                let right = plans
+                    .iter()
+                    .find(|plan| plan.id == *right_id)
+                    .expect("frontier");
+                self.policy
+                    .arbitration
+                    .compare(left.effective_ledgers(), right.effective_ledgers())
+                    .then_with(|| left.steps.len().cmp(&right.steps.len()))
+                    .then_with(|| {
+                        left.steps
+                            .first()
+                            .map(|step| step.option.id)
+                            .cmp(&right.steps.first().map(|step| step.option.id))
+                    })
+                    .then_with(|| left.id.cmp(&right.id))
+            })
+            .unwrap_or(0);
+        let mut index = (splitmix64(draw) as usize) % candidates.len();
+        if candidates[index] == deterministic_winner {
+            index = (index + 1) % candidates.len();
+        }
+        record.used = true;
+        record.selected_plan_id = candidates[index];
+        record
+    }
+}
+
+fn splitmix64(mut value: u64) -> u64 {
+    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    value ^ (value >> 31)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn context(state: PlanState) -> DecisionContext {
+        DecisionContext {
+            now_ns: 0,
+            state,
+            active_goal: None,
+            committed_goal_id: None,
+            next_review_ns: 0,
+            memory_evidence: 0,
+            abandon_recommended: false,
+        }
+    }
+
+    fn option(id: u32, kind: ActionKind, ledgers: ValueLedgers) -> ActionOption {
+        ActionOption {
+            id,
+            kind,
+            goal_id: None,
+            risk: 0.1,
+            reversible: true,
+            ambiguity_bp: 0,
+            consequence_bp: 0,
+            clarification: None,
+            ledgers,
+            switch_cost_bp: 0,
+            duration_ns: 1,
+            effect: StateEffect::default(),
+            repeat_key: id as u64,
+        }
+    }
+
+    #[test]
+    fn safety_gate_denies_irreversible_high_risk_before_valuation() {
+        let engine = DecisionEngine::default();
+        let mut dangerous = option(
+            1,
+            ActionKind::AdvanceGoal,
+            ValueLedgers::new(10_000, 0, 0, 0, 0, 0, 0, 0),
+        );
+        dangerous.risk = 0.99;
+        dangerous.reversible = false;
+        let outcome =
+            engine.decide_options(vec![dangerous], context(PlanState::with_energy(10_000)));
+        assert_eq!(outcome.disposition, DecisionDisposition::Drop);
+        assert_eq!(outcome.denied[0].reason, DeniedReason::SafetyGate);
+    }
+
+    #[test]
+    fn multi_ledger_arbitration_records_conflict() {
+        let engine = DecisionEngine::new(DecisionPolicy {
+            max_depth: 1,
+            exploration_rate_bp: 0,
+            ..DecisionPolicy::default()
+        });
+        let goal_option = option(
+            1,
+            ActionKind::AdvanceGoal,
+            ValueLedgers::new(8_000, 1_000, 0, 0, 0, 0, 0, 0),
+        );
+        let info_option = option(
+            2,
+            ActionKind::Observe,
+            ValueLedgers::new(1_000, 8_000, 0, 0, 0, 0, 0, 0),
+        );
+        let outcome = engine.decide_options(
+            vec![goal_option, info_option],
+            context(PlanState::with_energy(10_000)),
+        );
+        assert_eq!(outcome.disposition, DecisionDisposition::Execute);
+        assert_eq!(outcome.plan.steps[0].option.id, 1);
+        assert_eq!(outcome.arbitration.conflicts.len(), 1);
+        assert_ne!(outcome.arbitration.conflicts[0].winner_advantages, 0);
+        assert_ne!(outcome.arbitration.conflicts[0].rival_advantages, 0);
+    }
+
+    #[test]
+    fn planner_respects_node_budget_and_depth() {
+        let policy = DecisionPolicy {
+            max_depth: 2,
+            max_nodes: 3,
+            ..DecisionPolicy::default()
+        };
+        let engine = DecisionEngine::new(policy);
+        let options = vec![
+            option(
+                1,
+                ActionKind::Observe,
+                ValueLedgers::new(0, 5_000, 0, 0, 0, 0, 0, 0),
+            ),
+            option(
+                2,
+                ActionKind::Maintain,
+                ValueLedgers::new(0, 0, 0, 5_000, 0, 0, 0, 0),
+            ),
+            option(
+                3,
+                ActionKind::AdvanceGoal,
+                ValueLedgers::new(5_000, 0, 0, 0, 0, 0, 0, 0),
+            ),
+        ];
+        let outcome = engine.decide_options(options, context(PlanState::with_energy(10_000)));
+        assert!(outcome.plan.nodes_expanded <= 3);
+        assert!(outcome.plan.depth_reached <= 2);
+        assert!(outcome.plan.truncated);
+    }
+
+    #[test]
+    fn commitment_review_hold_and_switch_cost_are_explicit() {
+        let engine = DecisionEngine::default();
+        let mut ctx = context(PlanState::with_energy(10_000));
+        ctx.active_goal = Some(GoalContext {
+            id: 2,
+            priority_bp: 8_000,
+            progress_bp: 0,
+            review_at_ns: 100,
+        });
+        ctx.committed_goal_id = Some(1);
+        ctx.next_review_ns = 100;
+        let mut switch = option(
+            1,
+            ActionKind::AdvanceGoal,
+            ValueLedgers::new(5_000, 0, 0, 0, 0, 0, 0, 0),
+        );
+        switch.goal_id = Some(2);
+        let held = engine.decide_options(vec![switch], ctx);
+        assert_eq!(held.denied[0].reason, DeniedReason::CommitmentReviewHold);
+
+        ctx.now_ns = 100;
+        let switched = engine.decide_options(vec![switch], ctx);
+        assert_eq!(switched.plan.switch_cost_bp, DEFAULT_SWITCH_COST_BP);
+    }
+
+    #[test]
+    fn high_ambiguity_high_consequence_requires_clarification() {
+        let engine = DecisionEngine::default();
+        let mut risky = option(
+            1,
+            ActionKind::AdvanceGoal,
+            ValueLedgers::new(9_000, 0, 0, 0, 0, 0, 0, 0),
+        );
+        risky.ambiguity_bp = DEFAULT_HIGH_AMBIGUITY_BP;
+        risky.consequence_bp = DEFAULT_HIGH_CONSEQUENCE_BP;
+        let outcome = engine.decide_options(vec![risky], context(PlanState::with_energy(10_000)));
+        assert_eq!(outcome.disposition, DecisionDisposition::Drop);
+        assert_eq!(
+            outcome.denied[0].reason,
+            DeniedReason::AmbiguityConfirmationRequired
+        );
+    }
+
+    #[test]
+    fn clarification_requires_question_evidence_and_wait_policy() {
+        let engine = DecisionEngine::default();
+        let request = option(
+            1,
+            ActionKind::RequestConfirmation,
+            ValueLedgers::new(0, 1_000, 0, 0, 0, 500, 0, 0),
+        );
+        let denied = engine.decide_options(vec![request], context(PlanState::with_energy(10_000)));
+        assert_eq!(denied.disposition, DecisionDisposition::Drop);
+        assert_eq!(denied.denied[0].reason, DeniedReason::InvalidLedger);
+
+        let mut request = option(
+            1,
+            ActionKind::RequestConfirmation,
+            ValueLedgers::new(0, 1_000, 0, 0, 0, 500, 0, 0),
+        );
+        request.clarification = Some(ClarificationRequest {
+            question_code: 0x5101,
+            evidence_mask: 2,
+            wait_policy: ClarificationWait::UntilEvidence,
+            timeout_ns: 100,
+        });
+        let accepted =
+            engine.decide_options(vec![request], context(PlanState::with_energy(10_000)));
+        assert_eq!(
+            accepted.disposition,
+            DecisionDisposition::RequestConfirmation
+        );
+        assert_eq!(
+            accepted.plan.steps[0]
+                .option
+                .clarification
+                .unwrap()
+                .question_code,
+            0x5101
+        );
+    }
+
+    #[test]
+    fn seeded_exploration_is_reproducible_and_auditable() {
+        let policy = DecisionPolicy {
+            max_depth: 1,
+            exploration_seed: 77,
+            exploration_rate_bp: 10_000,
+            ..DecisionPolicy::default()
+        };
+        let engine = DecisionEngine::new(policy);
+        let options = vec![
+            option(
+                1,
+                ActionKind::AdvanceGoal,
+                ValueLedgers::new(8_000, 1_000, 0, 0, 0, 0, 0, 0),
+            ),
+            option(
+                2,
+                ActionKind::Observe,
+                ValueLedgers::new(1_000, 8_000, 0, 0, 0, 0, 0, 0),
+            ),
+            option(
+                3,
+                ActionKind::Maintain,
+                ValueLedgers::new(1_000, 1_000, 0, 7_000, 0, 0, 0, 0),
+            ),
+        ];
+        let ctx = context(PlanState::with_energy(10_000));
+        let first = engine.decide_options(options.clone(), ctx);
+        let second = engine.decide_options(options, ctx);
+        assert_eq!(first, second);
+        assert!(first.exploration.used);
+        assert_eq!(first.exploration.seed, 77);
+        assert_eq!(first.exploration.candidate_count, 3);
+        assert_eq!(
+            first.arbitration.winner_plan_id,
+            first.exploration.selected_plan_id
+        );
+        assert_ne!(first.plan.steps[0].option.id, 1);
+    }
+
+    #[test]
+    fn safety_gate_precedes_invalid_ledger_validation() {
+        let engine = DecisionEngine::default();
+        let mut dangerous = option(
+            1,
+            ActionKind::AdvanceGoal,
+            ValueLedgers::new(20_000, 0, 0, 0, 0, 0, 0, 0),
+        );
+        dangerous.risk = 0.99;
+        dangerous.reversible = false;
+        let outcome =
+            engine.decide_options(vec![dangerous], context(PlanState::with_energy(10_000)));
+        assert_eq!(outcome.denied[0].reason, DeniedReason::SafetyGate);
+    }
+
+    #[test]
+    fn candidate_generation_covers_terminal_choices() {
+        let engine = DecisionEngine::default();
+        let mut ctx = context(PlanState {
+            uncertainty_bp: 9_000,
+            ..PlanState::with_energy(10_000)
+        });
+        ctx.active_goal = Some(GoalContext {
+            id: 1,
+            priority_bp: 5_000,
+            progress_bp: 0,
+            review_at_ns: 0,
+        });
+        ctx.abandon_recommended = true;
+        let options = engine.generate(ctx, 1);
+        for kind in [
+            ActionKind::AdvanceGoal,
+            ActionKind::RequestConfirmation,
+            ActionKind::AbandonGoal,
+            ActionKind::Wait,
+            ActionKind::Sleep,
+        ] {
+            assert!(options.iter().any(|option| option.kind == kind));
+        }
+    }
+
+    #[test]
+    fn deterministic_tie_break_prefers_lower_action_id() {
+        let engine = DecisionEngine::new(DecisionPolicy {
+            exploration_rate_bp: 0,
+            ..DecisionPolicy::default()
+        });
+        let left = option(
+            7,
+            ActionKind::Observe,
+            ValueLedgers::new(0, 5_000, 0, 0, 0, 0, 0, 0),
+        );
+        let right = option(
+            3,
+            ActionKind::Observe,
+            ValueLedgers::new(0, 5_000, 0, 0, 0, 0, 0, 0),
+        );
+        let outcome =
+            engine.decide_options(vec![left, right], context(PlanState::with_energy(10_000)));
+        assert_eq!(outcome.plan.steps[0].option.id, 3);
+    }
+}

@@ -60,11 +60,12 @@ prototype/m2/
 │   │   │   ├── ports.rs       内存/文件/故障注入端口适配
 │   │   │   ├── action.rs      行动候选与门控
 │   │   │   ├── attention.rs   Appraisal、有界注意工作记忆与进展见证
+│   │   │   ├── decision.rs    八账本决策、受限短程规划、仲裁与种子探索
 │   │   │   ├── audit.rs       有界只读审计环
 │   │   │   └── runtime.rs     最小闭环组合根
 │   │   └── tests/             跨模块契约测试（含过载/断连/有界输出/真实进程崩溃）
 │   └── fasti-bench/
-│       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal/maintenance-journal-compact/goals/attention 十五种基准模式
+│       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal/maintenance-journal-compact/goals/attention/decision 十六种基准模式
 │   └── fasti-maintenance/
 │       ├── src/main.rs             L5 独立维护进程入口（支持 --detached）
 │       ├── src/lib.rs              accept/resume/compact/status/health/quit 行协议
@@ -172,6 +173,12 @@ cargo run --release -p fasti-bench -- --mode goals --iterations 200000
 
 ```powershell
 cargo run --release -p fasti-bench -- --mode attention --iterations 200000
+```
+
+决策与短程规划基准：
+
+```powershell
+cargo run --release -p fasti-bench -- --mode decision --iterations 200000
 ```
 
 L5 独立维护进程与 Python 编排：
@@ -417,7 +424,17 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 【实读】134 项测试及全量 verify 通过，其中 8 项 Runtime 注意集成测试覆盖世界事件审计且不创建目标、重复内容降新颖性、高威胁抢占、空闲与非见证流量反空循环、见证复位、手工目标候选链接和确定性回放。20 万次注意周期 Release 基准连续 3 轮 p99 为 0.184–0.185 μs，p99.9 为 0.253–0.267 μs。详细报告见 `benchmarks/2026-12-03-m22-attention.md`，原始输出见 `benchmarks/m22-attention-bench-runs.txt` 与 `benchmarks/m22-lifecycle-verify.txt`。
 
-【工程约束】M22 尚未用注意决策门控动作选择，世界事件仍沿用既有记忆写入和 observe 动作路径；该边界在 M23 接入多账本动作估值与短程规划时收敛。当前不引入大模型、自然语言、网络、多智能体或真实机器人。
+【工程约束】M22 的注意决策尚未门控动作选择，世界事件仍沿用既有记忆写入和 observe 动作路径；该边界在 M23 接入多账本动作估值与短程规划时收敛。当前不引入大模型、自然语言、网络、多智能体或真实机器人。
+
+## M23 决策与短程规划（2026-12-03）
+
+【实读】新增 `DecisionEngine`。候选从活跃目标、记忆证据、驱动和躯体状态生成，覆盖目标推进、威胁缓解、取证、维护、询问、等待、睡眠和放弃。安全门先于账本校验；目标、信息、能力、维护、关系、一致性、风险成本和经济成本八账本分别记录，不以单一全局分数裁决不可通约冲突。
+
+【实读】短程规划采用默认深度 3、节点 64 的受限 DFS，保留每个前缀计划；Pareto frontier 加词典序仲裁处理冲突，并以步数、首行动 ID、计划 ID 稳定 tie-break。SplitMix64 种子探索默认 5%，只在安全合格的可执行 frontier 内选择替代计划。高模糊且高后果候选必须转询问；询问携带问题码、证据位图、等待策略和超时。承诺切换计入资源成本，复核期前拦截，并审计旧目标、新目标、退出成本和复核点。
+
+【实读】Runtime 已接入决策上下文、世界事件行动选择、计划/逐步/拒绝/冲突/截断/探索/询问/承诺切换审计、快照和统计；Wait/Sleep/Drop 不再伪造有效决策见证。154 项测试及全量 verify 通过，其中 10 项决策 Runtime 集成测试覆盖安全拒绝不达总线、目标计划、截断、询问、回放、空决策、放弃和承诺切换。20 万次决策周期 Release 基准连续 3 轮 p99 为 11.630–12.632 μs，p99.9 为 18.157–19.756 μs。详细报告见 `benchmarks/2026-12-03-m23-decision.md`，原始输出见 `benchmarks/m23-decision-bench-runs.txt` 与 `benchmarks/m23-lifecycle-verify.txt`。
+
+【工程约束】M23 只执行计划首步，后续步骤按新状态重新规划；询问使用稳定问题码而非自然语言。行动结果反馈、信用分配和在线学习留待 M24。当前不引入大模型、自然语言、网络、多智能体、真实机器人或多写者。
 
 ## 与 M1 的关系
 

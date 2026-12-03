@@ -187,3 +187,9 @@ M22 新增三类审计事件：
 `RuntimeSnapshot` 新增焦点数、队列数和当前无进展周期数；`RuntimeStats` 新增提交、放行、抢占、排队、降级、丢弃、过期、防饥饿晋升、睡眠和搁置计数。当前没有独立 CLI，运维时应通过审计环、快照或基准输出观察。
 
 【工程约束】注意显著性只用于候选排序，不是动作价值；M22 尚未门控动作选择。持续高丢弃率可能表示焦点/队列容量不足或候选相关性估算缺失，应结合 `KIND_ATTENTION_DECISION` 的原因码判断，不应直接通过放大队列掩盖。
+
+## 12. M23 决策观测
+
+M23 将世界事件路径从固定 observe 改为决策引擎选行动。建议围绕 `decision_nodes`、`decision_truncated`、`decision_ambiguity_denied`、`decision_explorations`、`decision_clarifications` 和 `decisions_slept` 观察负载；审计中应能关联 `DECISION_MADE`、`VALUE_CONFLICT`、`DECISION_DENIED`、`PLAN_TRUNCATED`、`EXPLORATION`、`CLARIFICATION_REQUESTED`、`COMMITMENT_SWITCH`、`PLAN_SELECTED` 与 `PLAN_STEP`。原始负载定义见 `crates/fasti-core/src/event.rs`。
+
+【工程约束】Wait/Sleep/Drop 不写有效决策见证，不能靠反复空决策重置 M22 的无进展计数。高模糊且高后果候选会以 `AmbiguityConfirmationRequired` 被拒绝，并产生带问题码、证据位图、等待策略与超时的询问审计；不要把它当普通网络失败重试。若 `decision_truncated` 持续增长，优先减小候选规模或检查规划深度/节点预算，不要直接扩大无上界搜索。

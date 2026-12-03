@@ -8,10 +8,10 @@ use std::time::Instant;
 
 use fasti_core::{
     bounded_channel, Appraisal, AttentionCandidate, AttentionConfig, AttentionDecisionKind,
-    AttentionManager, AttentionSource, Event, FileMemoryStore, GoalDraft, GoalKind, GoalLedger,
-    GoalOrigin, InMemoryStore, MemoryHistory, MemoryRecord, MemoryStorePort, MultiRateScheduler,
-    Payload, ProgressWitness, Runtime, RuntimeStats, KIND_WORLD_ACTION, KIND_WORLD_EVENT,
-    MODULE_NEURAL, MODULE_WORLD,
+    AttentionManager, AttentionSource, DecisionContext, DecisionEngine, DecisionPolicy, Event,
+    FileMemoryStore, GoalDraft, GoalKind, GoalLedger, GoalOrigin, InMemoryStore, MemoryHistory,
+    MemoryRecord, MemoryStorePort, MultiRateScheduler, Payload, PlanState, ProgressWitness,
+    Runtime, RuntimeStats, KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_NEURAL, MODULE_WORLD,
 };
 
 #[derive(Debug)]
@@ -56,6 +56,7 @@ enum Mode {
     MaintenanceJournalCompact,
     Goals,
     Attention,
+    Decision,
 }
 
 impl Default for BenchArgs {
@@ -212,6 +213,56 @@ fn bench_goals(iterations: usize) {
         ledger.len(),
         ledger.transitions().count(),
         ledger.active_len()
+    );
+}
+
+fn bench_decision(iterations: usize) {
+    assert!(iterations > 0, "iterations must be > 0");
+    let engine = DecisionEngine::new(DecisionPolicy::default());
+    let mut samples = Vec::with_capacity(iterations);
+    let mut nodes = 0u64;
+    let mut truncated = 0u64;
+    let mut explorations = 0u64;
+    let mut last = None;
+    let start = Instant::now();
+    for index in 0..iterations {
+        let context = DecisionContext {
+            now_ns: index as u64 * 1_000_000,
+            state: PlanState {
+                goal_progress_bp: (index % 100) as u16 * 100,
+                threat_bp: ((index % 101) as u16) * 100,
+                uncertainty_bp: ((index % 11) as u16) * 1_000,
+                energy_bp: 10_000 - ((index % 21) as u16) * 250,
+                maintenance_bp: ((index % 13) as u16) * 500,
+                evidence: index as u64,
+            },
+            active_goal: Some(fasti_core::GoalContext {
+                id: 1,
+                priority_bp: 8_000,
+                progress_bp: (index % 100) as u16 * 100,
+                review_at_ns: index as u64 * 1_000_000 + 1_000_000,
+            }),
+            committed_goal_id: Some(1),
+            next_review_ns: index as u64 * 1_000_000 + 1_000_000,
+            memory_evidence: index as u64,
+            abandon_recommended: index % 257 == 0,
+        };
+        let tick = Instant::now();
+        let outcome = engine.decide(context);
+        black_box(&outcome);
+        nodes = nodes.saturating_add(outcome.plan.nodes_expanded as u64);
+        truncated += outcome.plan.truncated as u64;
+        explorations += outcome.exploration.used as u64;
+        last = Some(outcome.disposition);
+        samples.push(tick.elapsed().as_nanos());
+    }
+    let elapsed = start.elapsed().as_nanos();
+    let stats = summarize(samples, elapsed);
+    println!("FasTI M23 decision benchmark");
+    println!("iterations={iterations}");
+    print_stats("decision_cycle", &stats);
+    println!(
+        "decision_state: nodes={nodes} truncated={truncated} explorations={explorations} last={last:?}"
     );
 }
 
@@ -1195,7 +1246,7 @@ fn run_ipc_echo() {
 
 fn print_runtime_stats(name: &str, stats: &RuntimeStats) {
     println!(
-        "{name}: injected={} enqueued={} dropped={} handled={} actions_enqueued={} actions_dropped={} outputs_dropped={} scheduler_ticks={} overload_ticks={} memory_writes={} memory_write_failures={} memory_recalls={} memory_replays={} memory_replay_failures={} memory_restores={} memory_restore_failures={} memory_consolidations={} memory_consolidation_failures={} memory_consolidation_duplicates={} memory_consolidation_batches={} memory_consolidation_batch_failures={} memory_maintenance_journal_failures={} drive_updates={} drive_update_failures={} goal_proposals={} goal_transitions={} goal_restores={} goal_restore_failures={} goal_store_failures={} attention_submitted={} attention_admitted={} attention_preempted={} attention_queued={} attention_degraded={} attention_dropped={} attention_expired={} attention_starvation_promotions={} attention_sleeps={} attention_shelved={}",
+        "{name}: injected={} enqueued={} dropped={} handled={} actions_enqueued={} actions_dropped={} outputs_dropped={} scheduler_ticks={} overload_ticks={} memory_writes={} memory_write_failures={} memory_recalls={} memory_replays={} memory_replay_failures={} memory_restores={} memory_restore_failures={} memory_consolidations={} memory_consolidation_failures={} memory_consolidation_duplicates={} memory_consolidation_batches={} memory_consolidation_batch_failures={} memory_maintenance_journal_failures={} drive_updates={} drive_update_failures={} goal_proposals={} goal_transitions={} goal_restores={} goal_restore_failures={} goal_store_failures={} attention_submitted={} attention_admitted={} attention_preempted={} attention_queued={} attention_degraded={} attention_dropped={} attention_expired={} attention_starvation_promotions={} attention_sleeps={} attention_shelved={} decisions={} decisions_executed={} decisions_waited={} decisions_slept={} decisions_confirmation={} decisions_abandoned={} decisions_dropped={} decision_safety_denied={} decision_ambiguity_denied={} decision_explorations={} decision_clarifications={} decision_nodes={} decision_truncated={} commitment_switches={}",
         stats.world_events_injected,
         stats.world_events_enqueued,
         stats.world_events_dropped,
@@ -1235,6 +1286,20 @@ fn print_runtime_stats(name: &str, stats: &RuntimeStats) {
         stats.attention_starvation_promotions,
         stats.attention_sleeps,
         stats.attention_shelved,
+        stats.decisions,
+        stats.decisions_executed,
+        stats.decisions_waited,
+        stats.decisions_slept,
+        stats.decisions_confirmation,
+        stats.decisions_abandoned,
+        stats.decisions_dropped,
+        stats.decision_safety_denied,
+        stats.decision_ambiguity_denied,
+        stats.decision_explorations,
+        stats.decision_clarifications,
+        stats.decision_nodes,
+        stats.decision_truncated,
+        stats.commitment_switches,
     );
 }
 
@@ -1263,6 +1328,7 @@ fn parse_args() -> BenchArgs {
                     "maintenance-journal-compact" => Mode::MaintenanceJournalCompact,
                     "goals" => Mode::Goals,
                     "attention" => Mode::Attention,
+                    "decision" => Mode::Decision,
                     other => panic!("unknown mode: {other}"),
                 };
                 index += 2;
@@ -1396,6 +1462,10 @@ fn main() {
         Mode::Attention => {
             let iterations = args.iterations.unwrap_or(200_000);
             bench_attention(iterations);
+        }
+        Mode::Decision => {
+            let iterations = args.iterations.unwrap_or(200_000);
+            bench_decision(iterations);
         }
     }
 }

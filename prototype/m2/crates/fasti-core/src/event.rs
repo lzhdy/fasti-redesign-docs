@@ -11,6 +11,7 @@ pub const MODULE_ACTION: u16 = 8;
 pub const MODULE_AUDIT: u16 = 9;
 pub const MODULE_GOAL: u16 = 10;
 pub const MODULE_ATTENTION: u16 = 11;
+pub const MODULE_DECISION: u16 = 12;
 
 pub const KIND_WORLD_EVENT: u16 = 1;
 pub const KIND_NEURAL_EVENT: u16 = 2;
@@ -32,6 +33,15 @@ pub const KIND_GOAL_RESTORED: u16 = 17;
 pub const KIND_ATTENTION_DECISION: u16 = 18;
 pub const KIND_PROGRESS_WITNESS: u16 = 19;
 pub const KIND_ATTENTION_SLEEP: u16 = 20;
+pub const KIND_DECISION_MADE: u16 = 21;
+pub const KIND_VALUE_CONFLICT: u16 = 22;
+pub const KIND_DECISION_DENIED: u16 = 23;
+pub const KIND_PLAN_TRUNCATED: u16 = 24;
+pub const KIND_EXPLORATION: u16 = 25;
+pub const KIND_CLARIFICATION_REQUESTED: u16 = 26;
+pub const KIND_COMMITMENT_SWITCH: u16 = 27;
+pub const KIND_PLAN_SELECTED: u16 = 28;
+pub const KIND_PLAN_STEP: u16 = 29;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Payload(pub [u64; 4]);
 
