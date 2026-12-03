@@ -12,6 +12,8 @@ cargo run --release -p fasti-bench -- --mode concurrent --producers 4 --iteratio
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 cargo run --release -p fasti-bench -- --mode scheduled --iterations 10000 --burst-size 64 --bus-capacity 1024 --preload-percent 80
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+cargo run --release -p fasti-bench -- --mode ports --iterations 2000
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 python .\scripts\bench-python-ipc.py --self-test
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 python .\scripts\bench-python-ipc.py --iterations 1000 --warmup 100

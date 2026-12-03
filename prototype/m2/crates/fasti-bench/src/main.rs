@@ -1,13 +1,15 @@
 use std::hint::black_box;
 use std::io::{self, BufRead, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::Instant;
 
 use fasti_core::{
-    bounded_channel, Event, MultiRateScheduler, Payload, Runtime, RuntimeStats, KIND_WORLD_ACTION,
-    KIND_WORLD_EVENT, MODULE_NEURAL, MODULE_WORLD,
+    bounded_channel, Event, FileMemoryStore, InMemoryStore, MemoryRecord, MemoryStorePort,
+    MultiRateScheduler, Payload, Runtime, RuntimeStats, KIND_WORLD_ACTION, KIND_WORLD_EVENT,
+    MODULE_NEURAL, MODULE_WORLD,
 };
 
 #[derive(Debug)]
@@ -42,6 +44,7 @@ enum Mode {
     Concurrent,
     ConcurrentSoak,
     Scheduled,
+    Ports,
 }
 
 impl Default for BenchArgs {
@@ -85,8 +88,12 @@ fn summarize(mut samples: Vec<u128>, elapsed_ns: u128) -> Stats {
 }
 
 fn print_stats(name: &str, stats: &Stats) {
-    println!(
-        "{name}: count={} p50={:.3}us p95={:.3}us p99={:.3}us p99.9={:.3}us max={:.3}us throughput={:.0}/s",
+    println!("{name}: {}", format_stats_line(stats));
+}
+
+fn format_stats_line(stats: &Stats) -> String {
+    format!(
+        "count={} p50={:.3}us p95={:.3}us p99={:.3}us p99.9={:.3}us max={:.3}us throughput={:.0}/s",
         stats.count,
         stats.p50_ns as f64 / 1_000.0,
         stats.p95_ns as f64 / 1_000.0,
@@ -94,7 +101,7 @@ fn print_stats(name: &str, stats: &Stats) {
         stats.p999_ns as f64 / 1_000.0,
         stats.max_ns as f64 / 1_000.0,
         stats.ops_per_sec,
-    );
+    )
 }
 
 fn world_event(id: u32) -> Event {
@@ -164,6 +171,84 @@ fn bench_scheduler(iterations: usize) -> Stats {
     }
     let elapsed = start.elapsed().as_nanos();
     summarize(samples, elapsed)
+}
+
+fn port_record(id: u32) -> MemoryRecord {
+    MemoryRecord {
+        id,
+        time_ns: id as u64 * 1_000_000,
+        kind: 1,
+        content: id as u64,
+        strength_bp: 5_000,
+    }
+}
+
+fn bench_memory_port(iterations: usize) -> Stats {
+    let mut warmup = InMemoryStore::new(256);
+    for id in 0..256_u32 {
+        warmup.write(port_record(id)).unwrap();
+    }
+    drop(warmup);
+
+    let mut store = InMemoryStore::new(iterations);
+    let mut samples = Vec::with_capacity(iterations);
+    let start = Instant::now();
+    for id in 0..iterations as u32 {
+        let tick = Instant::now();
+        store.write(port_record(id)).unwrap();
+        black_box(store.len());
+        samples.push(tick.elapsed().as_nanos());
+    }
+    let elapsed = start.elapsed().as_nanos();
+    assert_eq!(store.len(), iterations);
+    summarize(samples, elapsed)
+}
+
+fn bench_file_port(iterations: usize, path: &Path) -> Stats {
+    let _ = std::fs::remove_file(path);
+    {
+        let mut warmup = FileMemoryStore::new(path).unwrap();
+        for id in 0..256_u32 {
+            warmup.write(port_record(id)).unwrap();
+        }
+    }
+    let _ = std::fs::remove_file(path);
+
+    let mut store = FileMemoryStore::new(path).unwrap();
+    let mut samples = Vec::with_capacity(iterations);
+    let start = Instant::now();
+    for id in 0..iterations as u32 {
+        let tick = Instant::now();
+        store.write(port_record(id)).unwrap();
+        black_box(store.len());
+        samples.push(tick.elapsed().as_nanos());
+    }
+    let elapsed = start.elapsed().as_nanos();
+    assert_eq!(store.len(), iterations);
+    drop(store);
+    let _ = std::fs::remove_file(path);
+    summarize(samples, elapsed)
+}
+
+fn bench_ports(iterations: usize) {
+    assert!(iterations > 0, "iterations must be > 0");
+    let path = std::env::temp_dir().join(format!("fasti-port-bench-{}.txt", std::process::id()));
+    let memory = bench_memory_port(iterations);
+    let file = bench_file_port(iterations, &path);
+    let p99_ratio = if memory.p99_ns == 0 {
+        0.0
+    } else {
+        file.p99_ns as f64 / memory.p99_ns as f64
+    };
+
+    println!("FasTI M7 port write benchmark");
+    println!("iterations={iterations}");
+    println!("port_memory_write: {}", format_stats_line(&memory));
+    println!("port_file_write: {}", format_stats_line(&file));
+    println!(
+        "port_summary: file_p99_ratio={p99_ratio:.1}x memory_p99_ns={} file_p99_ns={} file_max_ns={}",
+        memory.p99_ns, file.p99_ns, file.max_ns
+    );
 }
 
 fn bench_burst(bursts: usize, burst_size: usize, bus_capacity: usize) {
@@ -576,6 +661,7 @@ fn parse_args() -> BenchArgs {
                     "concurrent" => Mode::Concurrent,
                     "concurrent-soak" => Mode::ConcurrentSoak,
                     "scheduled" => Mode::Scheduled,
+                    "ports" => Mode::Ports,
                     other => panic!("unknown mode: {other}"),
                 };
                 index += 2;
@@ -669,6 +755,10 @@ fn main() {
                 args.bus_capacity,
                 args.preload_percent,
             );
+        }
+        Mode::Ports => {
+            let iterations = args.iterations.unwrap_or(50_000);
+            bench_ports(iterations);
         }
     }
 }

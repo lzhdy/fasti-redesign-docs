@@ -60,7 +60,7 @@ prototype/m2/
 │   │   │   └── runtime.rs     最小闭环组合根
 │   │   └── tests/             跨模块契约测试（含过载/断连/有界输出）
 │   └── fasti-bench/
-│       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled 七种基准模式
+│       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports 八种基准模式
 ├── benchmarks/                实机基准报告与原始输出
 └── scripts/                   Windows/Linux 验证、soak 与 Python IPC 基准脚本
 ```
@@ -103,6 +103,12 @@ cargo run --release -p fasti-bench -- --mode concurrent --producers 4 --iteratio
 
 ```powershell
 cargo run --release -p fasti-bench -- --mode scheduled --iterations 100000 --burst-size 64 --bus-capacity 1024 --preload-percent 80
+```
+
+内存/文件端口写穿基准：
+
+```powershell
+cargo run --release -p fasti-bench -- --mode ports --iterations 50000
 ```
 
 带内存高水位采样的 soak（Windows）：
@@ -172,6 +178,10 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】第二工位新增 `Runtime::with_store(bus_capacity, audit_capacity, memory_capacity, store)`，默认 `Runtime::new` 仍装配 `InMemoryStore`。运行时先更新有界热记忆索引，再通过端口写穿同一 `MemoryRecord`；端口失败时增加 `memory_write_failures`，并写入父节点为记忆写入事件的 `KIND_AUDIT_FAULT`，载荷包含记忆编号、错误码与内容。失败不会阻断后续动作输出。
 
 【实读】第三工位新增 `FileMemoryStore::with_faults` 与 `set_fault_mode`，支持逻辑超时和半写损坏注入。运行时测试验证两类失败都只产生一次故障统计和审计事件，热记忆与行动输出继续；半写后的文件重新加载会返回 `PortError::Corrupted`。当前为 27 项单元测试 + 5 项契约测试 + 5 项过载测试，全量 `verify.sh` 通过。
+
+【实读】第四工位新增 `ports` 基准，连续 3 轮、每轮 50,000 次写入：内存端口 p99 为 0.037–0.039 μs，文件端口 p99 为 18.270–19.124 μs，文件端口约为内存端口的 481.3–516.9 倍；文件端口 p99.9 为 62.138–72.911 μs，最大值为 481.500–631.938 μs。原始结果见 `benchmarks/m7-port-runs.txt`，报告见 `benchmarks/2026-12-03-m7-ports.md`。
+
+【工程约束】文件端口只作为持久化边界假实现，不进入 L0/L1。快路径保留有界内存热索引；文件落盘放到 L4/L5 或独立维护进程，后续按批量/异步方式实现并单独验证背压与一致性。
 
 ## 与 M1 的关系
 
