@@ -1,8 +1,8 @@
 # FasTI 类人心智架构总纲
 
-- 版本：v0.36
-- 日期：2026-12-03
-- 状态：M31 已把 HPA、HPT、Social 三类内分泌慢变量接成确定性参数闭环：活动值与有界慢性基线经唯一写者更新，并分别作用于注意偏置、高层风险阈值、学习 EMA、记忆初始强度、动作疲劳和睡眠恢复；Social 只承认 WorldBoundary 校验的 Other 信封且只收紧风险门，M29 高威胁反射仍绕过高层门。HPG、完整昼夜轴、关系历史、他者模型、自我模型和真实生物传感仍未落地
+- 版本：v0.37
+- 日期：2026-12-04
+- 状态：M32 已把五类 GoalKind 与四类可执行世界动作、确定性沙箱效果和学习情境键接成对齐闭环：Resource/Capability 走 AdvanceGoal，Safety 走 MitigateThreat，Maintenance 走 Maintain，Exploration 优先 Observe、低不确定度时允许 AdvanceGoal 练习；非法动作—目标配对可审计拒绝。M31 的 HPA/HPT/Social 工程参数边界不变，仅给绑定 Active Safety 目标的 MitigateThreat 增加高层内分泌窄豁免，ActionGate、沙箱二次门和 WorldBoundary 不放松
 - 正本规则：本文件是机制设计总纲；`docs/architecture/` 下各卷是分卷细化，和本文件冲突时以本文件为准。
 
 ## 1. 目标与判定标准
@@ -168,6 +168,8 @@ M29 已把神经快事件权威写者落成独立 `NeuralPlane`：订阅者和�
 M30 已把躯体慢变量收敛为“真实来源 + 明确消费者 + 显式降级”：Runtime 仍是组合根，SomaticState 是能量、完整性、疲劳和睡眠压力的唯一权威写者；Attention 只接收 bp 纯值并执行疲劳折减/睡眠窗，Decision 只读 bp 并执行高层目标和风险保护，不反向写躯体状态。沙箱错误或失败结果造成完整性损伤，成功 Maintain 修复；成功动作累积疲劳；空进展和维护债累积睡眠压力，睡眠调节只在 Runtime 内发生。Thermal 因缺少真实来源而从活动快照移除，`SomaticField::Thermal` 写入经 SomaticPort 返回 `PortError::Unavailable`，防止伪造体温。M29 高威胁反射发生在高层门控之前，因此疲劳、睡眠和完整性保护不阻断保护反射，也不替代 ActionGate 的最终安全门。
 
 M31 继续沿用单一写者和 bp 只读纪律：EndocrineState 拥有活动值与慢性基线，外部 `EndocrinePort` 只暴露快照、合法非负触发和逻辑时间推进；HPT 的有符号调节与睡眠后回稳是 Runtime 内部协议，不开放为外部直写。Runtime 在 M29 反射裁决前先完成内分泌来源更新，使高威胁事件的 HPT 参数可影响同一次反射动作疲劳，但反射仍立即返回，不进入 Attention/Decision 高层风险门。非反射路径中，HPA 调节威胁注意偏置、高层风险阈值和威胁记忆强度，HPT 调节唤醒、学习 EMA、疲劳速率和睡眠恢复速率，Social 仅在有效 Other 信封后收紧高层风险阈值。Maintain 属于维护保护动作，豁免内分泌高层风险阻断，但 ActionGate、WorldBoundary、SomaticProtection 和沙箱二次门仍然生效。
+
+M32 在此基础上消除目标、动作和学习桶的悬空关系，但不新增动作编号：`GoalContext` 显式携带 `GoalKind`，Decision 集中维护动作—目标兼容表，Sandbox 在执行前用同一张表二次校验。Resource 与 Capability 复用 `AdvanceGoal`，其中 Capability 的学习调整主账本切到 Capability；Safety 必须由 `MitigateThreat` 承接，Maintenance 必须由 `Maintain` 承接，Exploration 优先由 `Observe` 降低不确定度，低不确定度空闲时才允许 `AdvanceGoal` 探索练习。无目标的全局 Observe/Mitigate/Maintain 保留旧调节语义；控制类 Wait/Sleep/RequestConfirmation/AbandonGoal 不伪装成世界动作。沙箱按实际 zone 变化写入目标进度，并在 zone 清零时给 Safety/Maintenance 5000 bp、Exploration Observe 4500 bp 的确定性收口结果；Exploration 默认 target 的剩余部分由低不确定度 Advance 练习完成。M29 反射若发现最高优先级 Active Safety 目标，会在动作事件中携带该目标 ID，无 Safety 目标时保持 `goal_id=0` 旧载荷。HPA 偏高时，只有绑定当前 Active Safety 目标的 `MitigateThreat` 可窄豁免高层 EndocrineProtection；无目标 Mitigate 和其他冒险动作仍受 M31 风险门约束，ActionGate、Runtime Active 目标校验、沙箱二次门、WorldBoundary 和 SomaticProtection 均不放松。这里的 Exploration/Capability 仍是工程目标和学习分桶，不是主观好奇心、技能树、迁移学习或人格成长。
 
 ### 5.5 端口契约
 
@@ -358,6 +360,7 @@ M27 的 WorldBoundary 只给门槛 1 提供工程信封证据：外部角色被�
 
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
+| 2026-12-04 | v0.37 | 完成 M32 目标—动作—学习语义对齐：五类 GoalKind 全部接入匹配世界动作、沙箱目标进度和学习情境键，Decision/Sandbox 双层拒绝非法配对，M29 反射可绑定 Active Safety 目标；Capability Advance 切换到 Capability 主账本，Exploration 低不确定度时允许有界 Advance 练习。319 项 workspace 测试通过，0 失败、0 跳过，代码提交 `59111cfb7c259574342269f10557eb7091f0361c`，远端 CI run `47160902267` success；不宣称主观好奇心、技能树、能力迁移或人格成长已经实现 |
 | 2026-12-03 | v0.36 | 完成 M31 内分泌慢变量反馈闭环：EndocrineState 增加活动值、有界慢性基线、触发/推进报告和 bp 映射；HPA 接入威胁注意偏置、高层风险阈值和威胁记忆强度，HPT 接入唤醒、学习 EMA、动作疲劳和睡眠恢复，Social 只接受 WorldBoundary 校验的 Other 信封并只收紧风险门；M29 反射绕过高层风险门但保留动作安全门，Maintain 豁免内分泌高层阻断。308 项 workspace 测试通过，0 失败、0 跳过；不宣称真实激素、心理标签、关系历史、他者模型或完整内分泌系统已经实现 |
 | 2026-12-03 | v0.35 | 完成 M30 躯体状态消费者接线与 Thermal 裁剪：完整性接入沙箱损伤/Maintain 修复和高层风险保护，疲劳接入动作负载、注意显著性折减和 AdvanceGoal 抑制，睡眠压力接入无进展/维护债、睡眠窗和内部调节；Attention/Decision 只读 bp 纯值，SomaticState 保持单一写者。Thermal 无真实传感器或可验证代理，不进入活动快照，写入返回 Unavailable。292 项 workspace 测试通过，0 失败、0 跳过；不宣称疼痛、困意、具身感受、躯体意识或完整生物代谢仿真已经实现 |
 | 2026-12-03 | v0.34 | 完成 M29 NeuralPlane 第一版工程载体：新增 `neural.rs`，实现 64 个订阅者/64 封邮件的有界注册表、按 kind 隔离、handler 故障和邮箱满 fault、四类调质、交感/副交感/唤醒状态、显著性广播、阈值 8000 bp 的固定保护反射和确定性衰减；Runtime 高威胁路径跳过 DecisionEngine 生成 MitigateThreat，但动作仍经过 ActionGate、沙箱和 WorldBoundary，SomaticState 只保存反射快照。280 项 workspace 测试通过，0 失败、0 跳过；调质尚未接入注意/决策权重，不宣称情绪、人格、自我模型或完整生物神经系统已经实现 |

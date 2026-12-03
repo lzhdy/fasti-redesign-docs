@@ -557,6 +557,18 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 【工程约束】M31 不模拟真实激素分子、腺体或生物传感，不输出心理标签、人格结论或关系评价；Social 不是关系亲近度，也没有关系历史。Learning/Memory 的磁盘 DTO 和 journal 格式保持不变，HPG 与完整昼夜轴仍未实现。
 
+## M32 目标—动作—学习语义对齐（2026-12-04）
+
+【实读】M32 工单见 [`docs/M32-WORK-ORDERS.md`](docs/M32-WORK-ORDERS.md)。本里程碑保留 5 类 GoalKind 和 8 个 ActionKind 编码，不新增动作编号、不改 `ACTION_SLOTS=8`、LearningKey 位宽、journal DTO 或旧事件格式。Decision 集中维护动作—目标兼容表：Resource/Capability 接 `AdvanceGoal`，Safety 接 `MitigateThreat`，Maintenance 接 `Maintain`，Exploration 优先接 `Observe`，低不确定度空闲时才允许 `AdvanceGoal` 探索练习。
+
+【实读】Sandbox 在执行前用同一张语义表校验，非法配对返回 `InvalidGoal`，不改变 zone、outcome id 或 last action，也不写学习反馈。Safety/Maintenance 在 zone 清零时按实际下降 + 2000 bp 收口 credit 形成 5000 bp 目标进度；Exploration 的 Observe 单次最多降低 2500 bp，清零时形成 4500 bp，剩余 500 bp 由低不确定度 Advance 练习承接。Capability 复用 AdvanceGoal，但学习调整主账本切到 Capability。
+
+【实读】Runtime 对所有 goal-linked 世界动作统一校验目标存在且 Active，并在入口拒绝非世界动作编码；M29 高威胁反射发现 Active Safety 目标时会携带该目标 ID，无 Safety 目标时保持 `goal_id=0` 旧载荷。HPA/Social 偏高时，只有绑定当前 Active Safety 目标的 `MitigateThreat` 可窄豁免高层 EndocrineProtection；无目标 Mitigate 和其他动作仍受 M31 门控，ActionGate、沙箱二次门、WorldBoundary 和 SomaticProtection 不放松。
+
+【实读】新增 `tests/m32_semantic_alignment_tests.rs` 4 项集成测试，覆盖五类目标端到端闭环、反射 Safety 绑定和双 Runtime 重放；Decision/Sandbox/Learning 另有 7 项新增单元测试锁定语义表、非法配对、收口进度和独立学习 bucket。全量 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace --no-fail-fast -- --test-threads=1` 和 `cargo build --workspace --all-targets` 通过：319 项测试、0 失败、0 跳过。代码提交 `59111cfb7c259574342269f10557eb7091f0361c`，远端 CI run `47160902267` success。
+
+【工程约束】M32 的 Exploration 不是主观好奇心，Capability 不是技能树、能力迁移、训练课程或人格成长；二者都只是有界工程目标和学习分桶。Wait/Sleep/RequestConfirmation/AbandonGoal 仍不是沙箱世界动作，不产生世界学习样本。
+
 ## Rust 工具链策略（2026-12-03）
 
 【实读】当前工程通过 `Cargo.toml` 的 `rust-version = "1.100.1"` 和本目录 `rust-toolchain.toml` 固定 Rust 1.100.1/minimal profile/rustfmt 组件；GitHub Actions 也安装 Rust 1.100.1。新程序当前没有外部老环境兼容承诺，因此不再把 Rust 1.75 作为 MSRV。历史文档中的 Rust 1.75 run 保留为 M26–M28 当时事实，不代表当前策略。

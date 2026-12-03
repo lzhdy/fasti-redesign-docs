@@ -184,4 +184,21 @@ cargo build --workspace --all-targets
 
 ## 6. 收口记录
 
-待 M32.2–M32.4 完成后回写代码提交、文档提交、测试数量、远端 CI 和最终 HEAD。
+### 6.1 代码与测试
+
+- M32.2/M32.3 代码提交：`59111cfb7c259574342269f10557eb7091f0361c`（`M32: align goals actions and learning buckets`）。
+- 本地验证：`cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace --no-fail-fast -- --test-threads=1`、`cargo build --workspace --all-targets` 全部通过。
+- 测试总数：319 passed / 0 failed / 0 ignored。
+  - fasti-core unit：173
+  - fasti-core integration：121
+  - fasti-autonomy：6
+  - fasti-maintenance：19
+  - doc-tests：0
+- M32 新增测试：7 个单元测试（Decision 4 个、Sandbox 2 个、Learning 1 个）+ 4 个 M32 集成测试。
+- 代码提交远端 CI：run `47160902267`，结论 success，URL：`https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47160902267`。
+
+### 6.2 文档与边界
+
+- 已回写 M32 工单、M26 路线图、架构总纲、组件注册表、根 README 和 M2 README。
+- 文档明确：不新增 ActionKind/LearningKey/DTO；Exploration 不是主观好奇心；Capability 不是技能树、迁移学习或人格成长；Safety 内分泌豁免仅限绑定 Active Safety 目标的 MitigateThreat。
+- 文档提交、最终 HEAD 和文档 CI 由 M32.4 Git 收口记录补齐。
