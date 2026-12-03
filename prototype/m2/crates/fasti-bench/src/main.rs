@@ -7,9 +7,9 @@ use std::thread;
 use std::time::Instant;
 
 use fasti_core::{
-    bounded_channel, Event, FileMemoryStore, InMemoryStore, MemoryHistory, MemoryRecord,
-    MemoryStorePort, MultiRateScheduler, Payload, Runtime, RuntimeStats, KIND_WORLD_ACTION,
-    KIND_WORLD_EVENT, MODULE_NEURAL, MODULE_WORLD,
+    bounded_channel, Event, FileMemoryStore, GoalDraft, GoalKind, GoalLedger, GoalOrigin,
+    InMemoryStore, MemoryHistory, MemoryRecord, MemoryStorePort, MultiRateScheduler, Payload,
+    Runtime, RuntimeStats, KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_NEURAL, MODULE_WORLD,
 };
 
 #[derive(Debug)]
@@ -52,6 +52,7 @@ enum Mode {
     MaintenanceBatch,
     MaintenanceJournal,
     MaintenanceJournalCompact,
+    Goals,
 }
 
 impl Default for BenchArgs {
@@ -163,6 +164,52 @@ fn bench_runtime(iterations: usize) -> Stats {
     }
     let elapsed = start.elapsed().as_nanos();
     summarize(samples, elapsed)
+}
+
+fn bench_goals(iterations: usize) {
+    assert!(iterations > 0, "iterations must be > 0");
+    let mut ledger = GoalLedger::new(iterations + 1, iterations * 4 + 4);
+    let mut samples = Vec::with_capacity(iterations);
+    let start = Instant::now();
+    for index in 0..iterations {
+        let time_ns = index as u64 + 1;
+        let tick = Instant::now();
+        let proposed = ledger
+            .propose(
+                GoalDraft {
+                    kind: GoalKind::Resource,
+                    origin: GoalOrigin::InternalDrive,
+                    priority_bp: 7_000,
+                    target_bp: 10_000,
+                    review_at_ns: time_ns + 100,
+                    abandon_after_ns: time_ns + 1_000,
+                    cost_budget_bp: 100,
+                    parent_goal_id: None,
+                    reason_code: 1,
+                    evidence: index as u64,
+                },
+                time_ns,
+            )
+            .unwrap();
+        ledger.activate(proposed.goal_id, time_ns, 2, 0).unwrap();
+        ledger
+            .record_progress(proposed.goal_id, 10_000, time_ns, 3, 0)
+            .unwrap();
+        ledger.complete(proposed.goal_id, time_ns, 4, 0).unwrap();
+        black_box(ledger.goal(proposed.goal_id));
+        samples.push(tick.elapsed().as_nanos());
+    }
+    let elapsed = start.elapsed().as_nanos();
+    let stats = summarize(samples, elapsed);
+    println!("FasTI M21 goal ledger benchmark");
+    println!("iterations={iterations}");
+    print_stats("goal_lifecycle", &stats);
+    println!(
+        "goal_state: goals={} transitions={} active={}",
+        ledger.len(),
+        ledger.transitions().count(),
+        ledger.active_len()
+    );
 }
 
 fn bench_scheduler(iterations: usize) -> Stats {
@@ -1092,7 +1139,7 @@ fn run_ipc_echo() {
 
 fn print_runtime_stats(name: &str, stats: &RuntimeStats) {
     println!(
-        "{name}: injected={} enqueued={} dropped={} handled={} actions_enqueued={} actions_dropped={} outputs_dropped={} scheduler_ticks={} overload_ticks={} memory_writes={} memory_write_failures={} memory_recalls={} memory_replays={} memory_replay_failures={} memory_restores={} memory_restore_failures={} memory_consolidations={} memory_consolidation_failures={} memory_consolidation_duplicates={} memory_consolidation_batches={} memory_consolidation_batch_failures={} memory_maintenance_journal_failures={}",
+        "{name}: injected={} enqueued={} dropped={} handled={} actions_enqueued={} actions_dropped={} outputs_dropped={} scheduler_ticks={} overload_ticks={} memory_writes={} memory_write_failures={} memory_recalls={} memory_replays={} memory_replay_failures={} memory_restores={} memory_restore_failures={} memory_consolidations={} memory_consolidation_failures={} memory_consolidation_duplicates={} memory_consolidation_batches={} memory_consolidation_batch_failures={} memory_maintenance_journal_failures={} drive_updates={} drive_update_failures={} goal_proposals={} goal_transitions={} goal_restores={} goal_restore_failures={} goal_store_failures={}",
         stats.world_events_injected,
         stats.world_events_enqueued,
         stats.world_events_dropped,
@@ -1115,6 +1162,13 @@ fn print_runtime_stats(name: &str, stats: &RuntimeStats) {
         stats.memory_consolidation_batches,
         stats.memory_consolidation_batch_failures,
         stats.memory_maintenance_journal_failures,
+        stats.drive_updates,
+        stats.drive_update_failures,
+        stats.goal_proposals,
+        stats.goal_transitions,
+        stats.goal_restores,
+        stats.goal_restore_failures,
+        stats.goal_store_failures,
     );
 }
 
@@ -1141,6 +1195,7 @@ fn parse_args() -> BenchArgs {
                     "maintenance-batch" => Mode::MaintenanceBatch,
                     "maintenance-journal" => Mode::MaintenanceJournal,
                     "maintenance-journal-compact" => Mode::MaintenanceJournalCompact,
+                    "goals" => Mode::Goals,
                     other => panic!("unknown mode: {other}"),
                 };
                 index += 2;
@@ -1266,6 +1321,10 @@ fn main() {
         Mode::MaintenanceJournalCompact => {
             let iterations = args.iterations.unwrap_or(20);
             bench_maintenance_journal_compact(iterations, args.journal_tasks as u64);
+        }
+        Mode::Goals => {
+            let iterations = args.iterations.unwrap_or(20_000);
+            bench_goals(iterations);
         }
     }
 }

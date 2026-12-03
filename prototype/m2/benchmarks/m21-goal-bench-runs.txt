@@ -1,0 +1,15 @@
+round=1
+FasTI M21 goal ledger benchmark
+iterations=200000
+goal_lifecycle: count=200000 p50=0.829us p95=2.155us p99=2.927us p99.9=9.205us max=1151.987us throughput=954560/s
+goal_state: goals=200000 transitions=800000 active=0
+round=2
+FasTI M21 goal ledger benchmark
+iterations=200000
+goal_lifecycle: count=200000 p50=0.825us p95=2.058us p99=2.758us p99.9=8.362us max=161.627us throughput=979951/s
+goal_state: goals=200000 transitions=800000 active=0
+round=3
+FasTI M21 goal ledger benchmark
+iterations=200000
+goal_lifecycle: count=200000 p50=0.825us p95=2.103us p99=2.848us p99.9=8.385us max=69.651us throughput=978553/s
+goal_state: goals=200000 transitions=800000 active=0

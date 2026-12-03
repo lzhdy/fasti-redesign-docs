@@ -4,14 +4,20 @@ use crate::action::{ActionCandidate, ActionGate};
 use crate::audit::AuditRing;
 use crate::bus::{bounded_channel, PublishError, Publisher, Subscriber};
 use crate::clock::LogicalClock;
+use crate::drive::{DriveError, DriveKind, DriveState};
 use crate::endocrine::{EndocrineChannel, EndocrineState};
 use crate::event::{
-    Event, Payload, KIND_ACTION_AUTHORIZATION, KIND_AUDIT_FAULT, KIND_ENDOCRINE_TRIGGERED,
+    Event, Payload, KIND_ACTION_AUTHORIZATION, KIND_AUDIT_FAULT, KIND_DRIVE_CHANGED,
+    KIND_ENDOCRINE_TRIGGERED, KIND_GOAL_PROPOSED, KIND_GOAL_RESTORED, KIND_GOAL_TRANSITION,
     KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED, KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED,
     KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT, KIND_WORLD_ACTION, KIND_WORLD_EVENT,
-    MODULE_ACTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_ENDOCRINE, MODULE_MEMORY, MODULE_MOTIVATION,
-    MODULE_NEURAL, MODULE_SOMATIC, MODULE_WORLD,
+    MODULE_ACTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_ENDOCRINE, MODULE_GOAL, MODULE_MEMORY,
+    MODULE_MOTIVATION, MODULE_NEURAL, MODULE_SOMATIC, MODULE_WORLD,
 };
+use crate::goal::{
+    GoalDraft, GoalError, GoalLedger, GoalLedgerSnapshot, GoalTransition, GoalTransitionKind,
+};
+use crate::goal_store::{GoalStorePort, InMemoryGoalStore};
 use crate::memory::{MemoryHistory, MemoryRecord};
 use crate::motivation::MotivationState;
 use crate::ports::{
@@ -29,10 +35,16 @@ pub struct RuntimeSnapshot {
     pub memory_len: usize,
     pub output_len: usize,
     pub audit_len: usize,
+    pub goal_len: usize,
+    pub active_goal_len: usize,
+    pub goal_transition_len: usize,
+    pub drive_total_pressure: u32,
 }
 
 pub const DEFAULT_PUMP_BATCH: usize = 1_024;
 pub const OVERLOAD_HIGH_WATERMARK_PERCENT: usize = 75;
+pub const DEFAULT_GOAL_CAPACITY: usize = 64;
+pub const DEFAULT_GOAL_HISTORY_CAPACITY: usize = 256;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TickReport {
@@ -69,10 +81,42 @@ pub struct RuntimeStats {
     pub memory_consolidation_batches: u64,
     pub memory_consolidation_batch_failures: u64,
     pub memory_maintenance_journal_failures: u64,
+    pub drive_updates: u64,
+    pub drive_update_failures: u64,
+    pub goal_proposals: u64,
+    pub goal_transitions: u64,
+    pub goal_restores: u64,
+    pub goal_restore_failures: u64,
+    pub goal_store_failures: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeGoalError {
+    Drive(DriveError),
+    Goal(GoalError),
+    Store(PortError),
+}
+
+impl From<DriveError> for RuntimeGoalError {
+    fn from(error: DriveError) -> Self {
+        Self::Drive(error)
+    }
+}
+
+impl From<GoalError> for RuntimeGoalError {
+    fn from(error: GoalError) -> Self {
+        Self::Goal(error)
+    }
+}
+
+impl From<PortError> for RuntimeGoalError {
+    fn from(error: PortError) -> Self {
+        Self::Store(error)
+    }
 }
 
 #[derive(Debug)]
-pub struct Runtime<S: MemoryStorePort = InMemoryStore> {
+pub struct Runtime<S: MemoryStorePort = InMemoryStore, G: GoalStorePort = InMemoryGoalStore> {
     clock: LogicalClock,
     publisher: Publisher,
     subscriber: Subscriber,
@@ -81,6 +125,8 @@ pub struct Runtime<S: MemoryStorePort = InMemoryStore> {
     motivation: MotivationState,
     memory: MemoryHistory,
     memory_store: S,
+    goals: GoalLedger,
+    goal_store: G,
     audit: AuditRing,
     action_gate: ActionGate,
     outputs: VecDeque<Event>,
@@ -92,21 +138,40 @@ pub struct Runtime<S: MemoryStorePort = InMemoryStore> {
 
 impl Runtime {
     pub fn new(bus_capacity: usize, audit_capacity: usize, memory_capacity: usize) -> Self {
-        Runtime::<InMemoryStore>::with_store(
+        Runtime::<InMemoryStore, InMemoryGoalStore>::with_stores(
             bus_capacity,
             audit_capacity,
             memory_capacity,
             InMemoryStore::new(memory_capacity),
+            InMemoryGoalStore::new(DEFAULT_GOAL_HISTORY_CAPACITY),
         )
     }
 }
 
-impl<S: MemoryStorePort> Runtime<S> {
+impl<S: MemoryStorePort> Runtime<S, InMemoryGoalStore> {
     pub fn with_store(
         bus_capacity: usize,
         audit_capacity: usize,
         memory_capacity: usize,
         memory_store: S,
+    ) -> Self {
+        Self::with_stores(
+            bus_capacity,
+            audit_capacity,
+            memory_capacity,
+            memory_store,
+            InMemoryGoalStore::new(DEFAULT_GOAL_HISTORY_CAPACITY),
+        )
+    }
+}
+
+impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
+    pub fn with_stores(
+        bus_capacity: usize,
+        audit_capacity: usize,
+        memory_capacity: usize,
+        memory_store: S,
+        goal_store: G,
     ) -> Self {
         let (publisher, subscriber) = bounded_channel(bus_capacity);
         Runtime {
@@ -118,6 +183,8 @@ impl<S: MemoryStorePort> Runtime<S> {
             motivation: MotivationState::default(),
             memory: MemoryHistory::new(memory_capacity),
             memory_store,
+            goals: GoalLedger::new(DEFAULT_GOAL_CAPACITY, DEFAULT_GOAL_HISTORY_CAPACITY),
+            goal_store,
             audit: AuditRing::new(audit_capacity),
             action_gate: ActionGate,
             outputs: VecDeque::with_capacity(bus_capacity),
@@ -154,6 +221,181 @@ impl<S: MemoryStorePort> Runtime<S> {
 
     pub fn stats(&self) -> RuntimeStats {
         self.stats
+    }
+
+    pub fn goals(&self) -> &GoalLedger {
+        &self.goals
+    }
+
+    pub fn drives(&self) -> DriveState {
+        self.goals.drives()
+    }
+
+    pub fn set_drive(&mut self, kind: DriveKind, value_bp: u16) -> Result<u16, RuntimeGoalError> {
+        let previous = self.goals.drives();
+        let mut next = previous;
+        next.set(kind, value_bp)?;
+        let delta = value_bp as i64 - previous.get(kind) as i64;
+        self.persist_drive_state(previous, next, kind.code() as u64, delta)?;
+        Ok(next.get(kind))
+    }
+
+    pub fn add_drive(&mut self, kind: DriveKind, amount_bp: u16) -> Result<u16, RuntimeGoalError> {
+        let previous = self.goals.drives();
+        let mut next = previous;
+        let value = next.add(kind, amount_bp);
+        let delta = value as i64 - previous.get(kind) as i64;
+        self.persist_drive_state(previous, next, kind.code() as u64, delta)?;
+        Ok(value)
+    }
+
+    pub fn subtract_drive(
+        &mut self,
+        kind: DriveKind,
+        amount_bp: u16,
+    ) -> Result<u16, RuntimeGoalError> {
+        let previous = self.goals.drives();
+        let mut next = previous;
+        let value = next.subtract(kind, amount_bp);
+        let delta = value as i64 - previous.get(kind) as i64;
+        self.persist_drive_state(previous, next, kind.code() as u64, delta)?;
+        Ok(value)
+    }
+
+    pub fn decay_drives(&mut self, decay_bp: u16) -> Result<(), RuntimeGoalError> {
+        let previous = self.goals.drives();
+        let mut next = previous;
+        next.decay_all(decay_bp);
+        let delta = next.total_pressure() as i64 - previous.total_pressure() as i64;
+        self.persist_drive_state(previous, next, DriveKind::COUNT as u64, delta)?;
+        Ok(())
+    }
+
+    pub fn propose_goal(&mut self, draft: GoalDraft) -> Result<GoalTransition, RuntimeGoalError> {
+        let time_ns = self.clock.now_ns();
+        self.apply_goal_mutation(|ledger| ledger.propose(draft, time_ns))
+    }
+
+    pub fn activate_goal(
+        &mut self,
+        goal_id: u64,
+        reason_code: u16,
+        evidence: u64,
+    ) -> Result<GoalTransition, RuntimeGoalError> {
+        let time_ns = self.clock.now_ns();
+        self.apply_goal_mutation(|ledger| ledger.activate(goal_id, time_ns, reason_code, evidence))
+    }
+
+    pub fn suspend_goal(
+        &mut self,
+        goal_id: u64,
+        reason_code: u16,
+        evidence: u64,
+    ) -> Result<GoalTransition, RuntimeGoalError> {
+        let time_ns = self.clock.now_ns();
+        self.apply_goal_mutation(|ledger| ledger.suspend(goal_id, time_ns, reason_code, evidence))
+    }
+
+    pub fn resume_goal(
+        &mut self,
+        goal_id: u64,
+        reason_code: u16,
+        evidence: u64,
+    ) -> Result<GoalTransition, RuntimeGoalError> {
+        let time_ns = self.clock.now_ns();
+        self.apply_goal_mutation(|ledger| ledger.resume(goal_id, time_ns, reason_code, evidence))
+    }
+
+    pub fn record_goal_progress(
+        &mut self,
+        goal_id: u64,
+        delta_bp: u16,
+        reason_code: u16,
+        evidence: u64,
+    ) -> Result<GoalTransition, RuntimeGoalError> {
+        let time_ns = self.clock.now_ns();
+        self.apply_goal_mutation(|ledger| {
+            ledger.record_progress(goal_id, delta_bp, time_ns, reason_code, evidence)
+        })
+    }
+
+    pub fn complete_goal(
+        &mut self,
+        goal_id: u64,
+        reason_code: u16,
+        evidence: u64,
+    ) -> Result<GoalTransition, RuntimeGoalError> {
+        let time_ns = self.clock.now_ns();
+        self.apply_goal_mutation(|ledger| ledger.complete(goal_id, time_ns, reason_code, evidence))
+    }
+
+    pub fn abandon_goal(
+        &mut self,
+        goal_id: u64,
+        reason_code: u16,
+        evidence: u64,
+    ) -> Result<GoalTransition, RuntimeGoalError> {
+        let time_ns = self.clock.now_ns();
+        self.apply_goal_mutation(|ledger| ledger.abandon(goal_id, time_ns, reason_code, evidence))
+    }
+
+    pub fn reprioritize_goal(
+        &mut self,
+        goal_id: u64,
+        priority_bp: u16,
+        reason_code: u16,
+        evidence: u64,
+    ) -> Result<GoalTransition, RuntimeGoalError> {
+        let time_ns = self.clock.now_ns();
+        self.apply_goal_mutation(|ledger| {
+            ledger.reprioritize(goal_id, priority_bp, time_ns, reason_code, evidence)
+        })
+    }
+
+    pub fn restore_goals(&mut self) -> Result<usize, PortError> {
+        self.stats.goal_restores += 1;
+        let snapshot = match self.goal_store.load_goals() {
+            Ok(Some(snapshot)) => snapshot,
+            Ok(None) => return Ok(0),
+            Err(error) => {
+                self.stats.goal_restore_failures += 1;
+                self.stats.goal_store_failures += 1;
+                self.record_goal_fault(error, 0, 0);
+                return Err(error);
+            }
+        };
+        match self.goals.restore(snapshot) {
+            Ok(count) => {
+                let event = self.clock.make_event(
+                    MODULE_GOAL,
+                    MODULE_AUDIT,
+                    KIND_GOAL_RESTORED,
+                    Payload::new(count as u64, 0, 0, 0),
+                );
+                self.audit.push(event);
+                Ok(count)
+            }
+            Err(_) => {
+                let error = PortError::Corrupted;
+                self.stats.goal_restore_failures += 1;
+                self.record_goal_fault(error, 0, 0);
+                Err(error)
+            }
+        }
+    }
+
+    pub fn compact_goals(&mut self) -> Result<(), PortError> {
+        let snapshot = self.goals.snapshot();
+        if let Err(error) = self.goal_store.replace_goal_snapshot(&snapshot) {
+            self.stats.goal_store_failures += 1;
+            self.record_goal_fault(error, 0, 0);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub fn goal_snapshot(&self) -> GoalLedgerSnapshot {
+        self.goals.snapshot()
     }
 
     pub fn recall_memory(&mut self, kind: u16, since_ns: u64, limit: usize) -> Vec<MemoryRecord> {
@@ -384,6 +626,10 @@ impl<S: MemoryStorePort> Runtime<S> {
             memory_len: self.memory.len(),
             output_len: self.outputs.len(),
             audit_len: self.audit.len(),
+            goal_len: self.goals.len(),
+            active_goal_len: self.goals.active_len(),
+            goal_transition_len: self.goals.transitions().count(),
+            drive_total_pressure: self.goals.drives().total_pressure(),
         }
     }
 
@@ -509,6 +755,104 @@ impl<S: MemoryStorePort> Runtime<S> {
             }
             _ => {}
         }
+    }
+
+    fn persist_drive_state(
+        &mut self,
+        previous: DriveState,
+        next: DriveState,
+        kind_code: u64,
+        delta: i64,
+    ) -> Result<(), RuntimeGoalError> {
+        if let Err(error) = self.goal_store.save_drives(next) {
+            *self.goals.drives_mut() = previous;
+            self.stats.drive_update_failures += 1;
+            self.stats.goal_store_failures += 1;
+            self.record_goal_fault(error, 0, kind_code);
+            return Err(RuntimeGoalError::Store(error));
+        }
+        *self.goals.drives_mut() = next;
+        self.stats.drive_updates += 1;
+        let current = DriveKind::from_code(kind_code as u16)
+            .map(|kind| next.get(kind) as u64)
+            .unwrap_or_else(|| next.total_pressure() as u64);
+        let event = self.clock.make_event(
+            MODULE_GOAL,
+            MODULE_AUDIT,
+            KIND_DRIVE_CHANGED,
+            Payload::new(
+                kind_code,
+                delta as u64,
+                current,
+                previous.total_pressure() as u64,
+            ),
+        );
+        self.audit.push(event);
+        Ok(())
+    }
+
+    fn apply_goal_mutation<F>(&mut self, mutate: F) -> Result<GoalTransition, RuntimeGoalError>
+    where
+        F: FnOnce(&mut GoalLedger) -> Result<GoalTransition, GoalError>,
+    {
+        let previous = self.goals.clone();
+        let transition = mutate(&mut self.goals)?;
+        let goal = self
+            .goals
+            .goal(transition.goal_id)
+            .cloned()
+            .ok_or(GoalError::NotFound(transition.goal_id))?;
+        let drives = self.goals.drives();
+        match self
+            .goal_store
+            .append_goal_transition(&transition, &goal, drives)
+        {
+            Ok(_) => {
+                if transition.kind == GoalTransitionKind::Proposed {
+                    self.stats.goal_proposals += 1;
+                } else {
+                    self.stats.goal_transitions += 1;
+                }
+                self.record_goal_event(&transition);
+                Ok(transition)
+            }
+            Err(error) => {
+                self.goals = previous;
+                self.stats.goal_store_failures += 1;
+                self.record_goal_fault(error, transition.goal_id, transition.id);
+                Err(RuntimeGoalError::Store(error))
+            }
+        }
+    }
+
+    fn record_goal_event(&mut self, transition: &GoalTransition) {
+        let kind = if transition.kind == GoalTransitionKind::Proposed {
+            KIND_GOAL_PROPOSED
+        } else {
+            KIND_GOAL_TRANSITION
+        };
+        let event = self.clock.make_event(
+            MODULE_GOAL,
+            MODULE_AUDIT,
+            kind,
+            Payload::new(
+                transition.goal_id,
+                transition.id,
+                transition.kind.code() as u64,
+                transition.reason_code as u64,
+            ),
+        );
+        self.audit.push(event);
+    }
+
+    fn record_goal_fault(&mut self, error: PortError, goal_id: u64, content: u64) {
+        let event = self.clock.make_event(
+            MODULE_GOAL,
+            MODULE_AUDIT,
+            KIND_AUDIT_FAULT,
+            Payload::new(goal_id, error.code(), content, 0),
+        );
+        self.audit.push(event);
     }
 
     fn record_port_fault(&mut self, error: PortError, parent_id: u32, record: MemoryRecord) {

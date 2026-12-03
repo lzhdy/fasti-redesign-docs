@@ -2,8 +2,11 @@ pub mod action;
 pub mod audit;
 pub mod bus;
 pub mod clock;
+pub mod drive;
 pub mod endocrine;
 pub mod event;
+pub mod goal;
+pub mod goal_store;
 pub mod memory;
 pub mod motivation;
 pub mod ports;
@@ -15,14 +18,21 @@ pub use action::{ActionCandidate, ActionGate};
 pub use audit::AuditRing;
 pub use bus::{bounded_channel, PublishError, Publisher, Subscriber};
 pub use clock::LogicalClock;
+pub use drive::{DriveError, DriveKind, DriveState};
 pub use endocrine::{EndocrineChannel, EndocrineSnapshot, EndocrineState};
 pub use event::{
-    Event, Payload, KIND_ACTION_AUTHORIZATION, KIND_AUDIT_FAULT, KIND_ENDOCRINE_TRIGGERED,
+    Event, Payload, KIND_ACTION_AUTHORIZATION, KIND_AUDIT_FAULT, KIND_DRIVE_CHANGED,
+    KIND_ENDOCRINE_TRIGGERED, KIND_GOAL_PROPOSED, KIND_GOAL_RESTORED, KIND_GOAL_TRANSITION,
     KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED, KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED,
     KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT, KIND_SOMATIC_CHANGED, KIND_WORLD_ACTION,
-    KIND_WORLD_EVENT, MODULE_ACTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_ENDOCRINE, MODULE_MEMORY,
-    MODULE_MOTIVATION, MODULE_NEURAL, MODULE_SOMATIC, MODULE_WORLD,
+    KIND_WORLD_EVENT, MODULE_ACTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_ENDOCRINE, MODULE_GOAL,
+    MODULE_MEMORY, MODULE_MOTIVATION, MODULE_NEURAL, MODULE_SOMATIC, MODULE_WORLD,
 };
+pub use goal::{
+    Goal, GoalDraft, GoalError, GoalKind, GoalLedger, GoalLedgerSnapshot, GoalOrigin, GoalStatus,
+    GoalTransition, GoalTransitionKind,
+};
+pub use goal_store::{FileGoalStore, GoalStorePort, InMemoryGoalStore};
 pub use memory::{MemoryHistory, MemoryRecord, MemoryRestoreError};
 pub use motivation::MotivationState;
 pub use ports::{
@@ -30,8 +40,8 @@ pub use ports::{
     MaintenanceResumeOutcome, MemoryStorePort, PortError,
 };
 pub use runtime::{
-    Runtime, RuntimeSnapshot, RuntimeStats, TickReport, DEFAULT_PUMP_BATCH,
-    OVERLOAD_HIGH_WATERMARK_PERCENT,
+    Runtime, RuntimeGoalError, RuntimeSnapshot, RuntimeStats, TickReport, DEFAULT_GOAL_CAPACITY,
+    DEFAULT_GOAL_HISTORY_CAPACITY, DEFAULT_PUMP_BATCH, OVERLOAD_HIGH_WATERMARK_PERCENT,
 };
 pub use scheduler::{LaneId, MultiRateScheduler};
 pub use somatic::{SomaticField, SomaticSnapshot, SomaticState};

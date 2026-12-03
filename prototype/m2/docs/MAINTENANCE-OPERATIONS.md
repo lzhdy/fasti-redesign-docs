@@ -1,7 +1,7 @@
 # FasTI L5 维护子系统运维手册
 
 日期：2026-12-03
-适用范围：M16–M20 L5 维护子系统工程化闭环
+适用范围：M16–M20 L5 维护子系统工程化闭环；M21 目标账本持久化边界
 
 ## 1. 组件与边界
 
@@ -10,6 +10,7 @@
 - `fasti-maintenance-status`：只读查询监督器状态 JSON。
 - `fasti-maintenancectl`：`start / stop / status` 运维入口。
 - Python `MaintenanceClient`：本机 stdin/stdout 客户端。
+- `GoalStorePort` / `FileGoalStore`：目标账本存储端口与文件持久化实现；当前由 Runtime API 使用，未接入 `fasti-maintenancectl` 命令。
 
 文件端口只属于 L5/独立维护进程，不进入 L0/L1。系统维持单写者部署模型，不提供多写者锁、fencing、网络服务、认证、加密或多租户隔离。
 
@@ -159,3 +160,18 @@ M19 10 分钟 soak（80,104 个任务、17 次真实 SIGKILL）实测：
 - [x] `accept + resume`（batch=8）p99 ≤ 5 ms；3 轮实测 1.503–2.719 ms。证据：`benchmarks/m19-ipc-runs.json`。
 - [x] 10 分钟 soak：0 丢失、0 重复增强、监督器 0 非预期退出。证据：`benchmarks/m19-soak.json`、`benchmarks/m19-soak.stderr`。
 - [x] 总纲、README、报告、原始输出和 Git 交付完整。阶段结论见 `benchmarks/2026-12-03-m16-m20-phase-summary.md`。
+
+## 10. M21 目标账本持久化运维
+
+`FileGoalStore` 使用独立目标文件，格式头为 `FASTI-GOALS-V1`。文件包含驱动状态、完整目标转移和快照目标/转移记录；单条追加在返回前同步，写入失败时尝试截断回滚，加载时只恢复最后一个不完整换行后的 torn tail。
+
+当前目标文件没有绑定到 `<memory-file>` 的自动派生物规则，也没有独立 CLI。部署方需显式选择目标文件路径，并通过 `Runtime::with_stores` 注入 `FileGoalStore`。同一目标文件必须维持单写者，不得让多个 Runtime 或维护进程同时写入。
+
+常用生命周期操作：
+
+1. 启动时调用 `Runtime::restore_goals()` 显式恢复目标与驱动；恢复失败不会覆盖热状态。
+2. 目标或驱动写入失败时，Runtime 回滚热状态、增加对应失败统计并写因果审计故障。
+3. 日志增长后调用 `Runtime::compact_goals()` 写原子快照；压缩失败时旧文件保持不变。
+4. 目标文件损坏时先停止写入并保留现场，不要直接删除；完整坏行返回 `Corrupted`，只有末行撕裂可按规则恢复。
+
+【工程约束】目标文件仍属于 L5/独立维护进程持久化边界，不进入 L0/L1；不提供多写者锁、网络服务、认证、多租户或断电级持久化承诺。目标账本的验收结果见 `benchmarks/2026-12-03-m21-goals.md`。

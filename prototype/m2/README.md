@@ -53,6 +53,9 @@ prototype/m2/
 │   │   │   ├── somatic.rs     躯体状态单一写者
 │   │   │   ├── endocrine.rs   HPA/HPT/社会通道慢变量
 │   │   │   ├── motivation.rs  压力与自我打断
+│   │   │   ├── drive.rs       有界内生驱动状态
+│   │   │   ├── goal.rs        持久目标账本与生命周期
+│   │   │   ├── goal_store.rs  目标存储端口、文件 journal 与快照
 │   │   │   ├── memory.rs      有界内存记忆与类型索引
 │   │   │   ├── ports.rs       内存/文件/故障注入端口适配
 │   │   │   ├── action.rs      行动候选与门控
@@ -60,7 +63,7 @@ prototype/m2/
 │   │   │   └── runtime.rs     最小闭环组合根
 │   │   └── tests/             跨模块契约测试（含过载/断连/有界输出/真实进程崩溃）
 │   └── fasti-bench/
-│       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal/maintenance-journal-compact 十三种基准模式
+│       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal/maintenance-journal-compact/goals 十四种基准模式
 │   └── fasti-maintenance/
 │       ├── src/main.rs             L5 独立维护进程入口（支持 --detached）
 │       ├── src/lib.rs              accept/resume/compact/status/health/quit 行协议
@@ -156,6 +159,12 @@ cargo run --release -p fasti-bench -- --mode maintenance-journal --iterations 12
 
 ```powershell
 cargo run --release -p fasti-bench -- --mode maintenance-journal-compact --iterations 20 --journal-tasks 50000
+```
+
+目标账本生命周期基准：
+
+```powershell
+cargo run --release -p fasti-bench -- --mode goals --iterations 200000
 ```
 
 L5 独立维护进程与 Python 编排：
@@ -382,6 +391,16 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】阶段验收全部通过，总纲升级 v0.23，根 README、M2 README、changelog、基准报告和原始输出完成回写。
 
 【工程约束】阶段收口不改变文件端口边界：仍不进入 L0/L1，维持单写者和本机可信 IPC，不引入网络、认证、多租户、多写者或断电级持久化承诺。
+
+## M21 内生驱动与持久目标账本（2026-12-03）
+
+【实读】新增 `DriveState` 与 `GoalLedger`。驱动包含 Energy、Threat、Uncertainty、Commitment、Maintenance 五类，取值 0–10,000 基点，支持有界增减、统一衰减、总压力和稳定并列裁决。目标覆盖 Proposed、Active、Suspended、Completed、Abandoned，记录目标版本、transition id、原因码、证据和逻辑时间。
+
+【实读】新增 `GoalStorePort`、`InMemoryGoalStore` 和 `FileGoalStore`。文件格式为 `FASTI-GOALS-V1`，支持幂等转移、torn-tail 恢复、原子快照压缩和重启后 ID 续接。`Runtime` 扩展为记忆与目标双存储泛型，目标或驱动写入失败时回滚热状态并记录因果审计故障。`GoalOrigin` 没有 User 变体，世界事件不会自动创建或激活目标。
+
+【实读】118 项测试及全量 verify 通过，其中 7 项目标 Runtime 集成测试覆盖世界事件无目标特权、目标生命周期、文件恢复、目标/驱动失败回滚、驱动有界审计和内存目标存储显式恢复。20 万次目标生命周期 Release 基准连续 3 轮 p99 为 2.758–2.927 μs，p99.9 为 8.362–9.205 μs。详细报告见 `benchmarks/2026-12-03-m21-goals.md`，原始输出见 `benchmarks/m21-goal-bench-runs.txt` 与 `benchmarks/m21-lifecycle-verify.txt`。
+
+【工程约束】文件目标端口仍不进入 L0/L1，只作为 L5 或独立维护进程的持久化边界；维持单写者部署，不引入网络、认证、多租户、多写者或断电级持久化承诺。M21 只完成驱动与目标账本底座，注意分配、短程规划、行动结果学习和完整闭环验收留待 M22–M24。
 
 ## 与 M1 的关系
 
