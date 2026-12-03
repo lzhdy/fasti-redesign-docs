@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -74,6 +74,8 @@ impl Default for MaintenanceResumeOutcome {
 const MAX_STRENGTH_BP: u16 = 10_000;
 const CONSOLIDATION_STEP_BP: u16 = 1_000;
 const MAINTENANCE_JOURNAL_HEADER: &str = "FASTI-MAINTENANCE-V1";
+const MAINTENANCE_JOURNAL_HEADER_V2: &str = "FASTI-MAINTENANCE-V2";
+const MAINTENANCE_JOURNAL_COMPACT_THRESHOLD: usize = 1_024;
 
 fn consolidate_strength(strength_bp: u16, steps: usize) -> u16 {
     let increment = (steps.min(10) as u16) * CONSOLIDATION_STEP_BP;
@@ -123,6 +125,11 @@ pub trait MemoryStorePort {
             outcomes,
             journal_error: None,
         })
+    }
+    /// Atomically compacts completed maintenance journal entries when supported.
+    /// Returns `true` only when the on-disk journal was rewritten.
+    fn compact_maintenance_journal(&mut self) -> Result<bool, PortError> {
+        Ok(false)
     }
     fn len(&self) -> usize;
 
@@ -253,15 +260,32 @@ struct MaintenanceJournalEntry {
 struct MaintenanceJournal {
     path: PathBuf,
     entries: Vec<MaintenanceJournalEntry>,
+    index_by_task: HashMap<u64, usize>,
+    pending_count: usize,
+    watermark: u64,
 }
 
 impl MaintenanceJournal {
+    fn new(path: PathBuf, watermark: u64) -> Self {
+        Self {
+            path,
+            entries: Vec::new(),
+            index_by_task: HashMap::new(),
+            pending_count: 0,
+            watermark,
+        }
+    }
+
+    fn rebuild_index(&mut self) {
+        self.index_by_task.clear();
+        for (index, entry) in self.entries.iter().enumerate() {
+            self.index_by_task.insert(entry.task_id, index);
+        }
+    }
+
     fn open(path: PathBuf) -> Result<Self, PortError> {
         if !path.exists() {
-            return Ok(Self {
-                path,
-                entries: Vec::new(),
-            });
+            return Ok(Self::new(path, 0));
         }
         let bytes = std::fs::read(&path).map_err(|_| PortError::Io)?;
         let (bytes, has_torn_tail) = complete_prefix(&bytes);
@@ -269,44 +293,49 @@ impl MaintenanceJournal {
             if has_torn_tail {
                 truncate_and_sync_path(&path, 0)?;
             }
-            return Ok(Self {
-                path,
-                entries: Vec::new(),
-            });
+            return Ok(Self::new(path, 0));
         }
         let text = std::str::from_utf8(&bytes).map_err(|_| PortError::Corrupted)?;
         let mut lines = text.lines();
-        if lines.next() != Some(MAINTENANCE_JOURNAL_HEADER) {
-            return Err(PortError::Corrupted);
-        }
-        let mut entries: Vec<MaintenanceJournalEntry> = Vec::new();
+        let watermark = parse_journal_header(lines.next().ok_or(PortError::Corrupted)?)?;
+        let mut journal = Self::new(path, watermark);
         for line in lines {
             if line.trim().is_empty() {
                 continue;
             }
             if let Some(task_id) = line.strip_prefix("A,") {
                 let task_id = parse_journal_task_id(task_id)?;
-                if !entries.iter().any(|entry| entry.task_id == task_id) {
-                    entries.push(MaintenanceJournalEntry {
-                        task_id,
-                        completed: false,
-                    });
+                if task_id <= watermark || journal.index_by_task.contains_key(&task_id) {
+                    continue;
                 }
+                journal.index_by_task.insert(task_id, journal.entries.len());
+                journal.entries.push(MaintenanceJournalEntry {
+                    task_id,
+                    completed: false,
+                });
+                journal.pending_count += 1;
             } else if let Some(task_id) = line.strip_prefix("C,") {
                 let task_id = parse_journal_task_id(task_id)?;
-                let entry = entries
-                    .iter_mut()
-                    .find(|entry| entry.task_id == task_id)
+                if task_id <= watermark {
+                    continue;
+                }
+                let index = journal
+                    .index_by_task
+                    .get(&task_id)
+                    .copied()
                     .ok_or(PortError::Corrupted)?;
-                entry.completed = true;
+                if !journal.entries[index].completed {
+                    journal.entries[index].completed = true;
+                    journal.pending_count -= 1;
+                }
             } else {
                 return Err(PortError::Corrupted);
             }
         }
         if has_torn_tail {
-            truncate_and_sync_path(&path, bytes.len() as u64)?;
+            truncate_and_sync_path(&journal.path, bytes.len() as u64)?;
         }
-        Ok(Self { path, entries })
+        Ok(journal)
     }
 
     fn accept(&mut self, task_ids: &[u64]) -> Result<(), PortError> {
@@ -314,10 +343,17 @@ impl MaintenanceJournal {
             return Err(PortError::InvalidTask);
         }
         let mut text = String::new();
+        let mut new_task_ids = Vec::new();
+        let mut seen = HashSet::new();
         for task_id in task_ids {
-            if !self.entries.iter().any(|entry| entry.task_id == *task_id) {
-                text.push_str(&format!("A,{task_id}\n"));
+            if *task_id <= self.watermark
+                || self.index_by_task.contains_key(task_id)
+                || !seen.insert(*task_id)
+            {
+                continue;
             }
+            text.push_str(&format!("A,{task_id}\n"));
+            new_task_ids.push(*task_id);
         }
         if text.is_empty() {
             return Ok(());
@@ -331,14 +367,16 @@ impl MaintenanceJournal {
             text.insert_str(0, &format!("{MAINTENANCE_JOURNAL_HEADER}\n"));
         }
         append_and_sync_path(&self.path, text.as_bytes())?;
-        for task_id in task_ids {
-            if !self.entries.iter().any(|entry| entry.task_id == *task_id) {
-                self.entries.push(MaintenanceJournalEntry {
-                    task_id: *task_id,
-                    completed: false,
-                });
-            }
+        let first_index = self.entries.len();
+        let added_count = new_task_ids.len();
+        for (offset, task_id) in new_task_ids.into_iter().enumerate() {
+            self.index_by_task.insert(task_id, first_index + offset);
+            self.entries.push(MaintenanceJournalEntry {
+                task_id,
+                completed: false,
+            });
         }
+        self.pending_count += added_count;
         Ok(())
     }
 
@@ -352,30 +390,107 @@ impl MaintenanceJournal {
 
     fn complete(&mut self, task_ids: &[u64]) -> Result<(), PortError> {
         let mut text = String::new();
+        let mut completed_indices = Vec::new();
+        let mut seen = HashSet::new();
         for task_id in task_ids {
-            if self
-                .entries
-                .iter()
-                .any(|entry| entry.task_id == *task_id && !entry.completed)
-            {
-                text.push_str(&format!("C,{task_id}\n"));
+            if *task_id <= self.watermark || !seen.insert(*task_id) {
+                continue;
+            }
+            if let Some(&index) = self.index_by_task.get(task_id) {
+                if !self.entries[index].completed {
+                    text.push_str(&format!("C,{task_id}\n"));
+                    completed_indices.push(index);
+                }
             }
         }
         if text.is_empty() {
             return Ok(());
         }
         append_and_sync_path(&self.path, text.as_bytes())?;
-        for task_id in task_ids {
-            if let Some(entry) = self
-                .entries
-                .iter_mut()
-                .find(|entry| entry.task_id == *task_id)
-            {
-                entry.completed = true;
-            }
+        let completed_count = completed_indices.len();
+        for index in completed_indices {
+            self.entries[index].completed = true;
+        }
+        self.pending_count -= completed_count;
+        Ok(())
+    }
+
+    fn maybe_compact(&mut self, checkpoint: u64) -> Result<(), PortError> {
+        if self.pending_count == 0 && self.entries.len() >= MAINTENANCE_JOURNAL_COMPACT_THRESHOLD {
+            self.compact(checkpoint)?;
         }
         Ok(())
     }
+
+    fn compact(&mut self, checkpoint: u64) -> Result<bool, PortError> {
+        if self.pending_count != 0 {
+            return Ok(false);
+        }
+        let target_watermark = self.watermark.max(checkpoint);
+        let has_removable_entries = self
+            .entries
+            .iter()
+            .any(|entry| entry.task_id <= target_watermark);
+        if target_watermark == self.watermark && !has_removable_entries {
+            return Ok(false);
+        }
+        let retained = self
+            .entries
+            .iter()
+            .filter(|entry| entry.task_id > target_watermark)
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut text = String::new();
+        text.push_str(&format!(
+            "{MAINTENANCE_JOURNAL_HEADER_V2},{target_watermark}\n"
+        ));
+        for entry in &retained {
+            text.push_str(&format!("A,{}\nC,{}\n", entry.task_id, entry.task_id));
+        }
+        self.rewrite_atomic(text.as_bytes())?;
+        self.watermark = target_watermark;
+        self.entries = retained;
+        self.pending_count = 0;
+        self.rebuild_index();
+        Ok(true)
+    }
+
+    fn rewrite_atomic(&self, bytes: &[u8]) -> Result<(), PortError> {
+        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let mut temp_name = self.path.file_name().ok_or(PortError::Io)?.to_os_string();
+        temp_name.push(format!(".tmp.{}.{}", std::process::id(), counter));
+        let temp_path = self.path.with_file_name(temp_name);
+        let mut file = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&temp_path)
+            .map_err(|_| PortError::Io)?;
+        let result = (|| {
+            file.write_all(bytes).map_err(|_| PortError::Io)?;
+            file.sync_all().map_err(|_| PortError::Io)
+        })();
+        drop(file);
+        if let Err(error) = result {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(error);
+        }
+        if std::fs::rename(&temp_path, &self.path).is_err() {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(PortError::Io);
+        }
+        Ok(())
+    }
+}
+
+fn parse_journal_header(line: &str) -> Result<u64, PortError> {
+    if line == MAINTENANCE_JOURNAL_HEADER {
+        return Ok(0);
+    }
+    if let Some(watermark) = line.strip_prefix("FASTI-MAINTENANCE-V2,") {
+        return watermark.parse::<u64>().map_err(|_| PortError::Corrupted);
+    }
+    Err(PortError::Corrupted)
 }
 
 fn parse_journal_task_id(value: &str) -> Result<u64, PortError> {
@@ -442,6 +557,8 @@ pub struct FileMemoryStore {
     fail_atomic_replace: bool,
     #[cfg(test)]
     fail_journal_complete: bool,
+    #[cfg(test)]
+    fail_journal_compact: bool,
 }
 
 impl FileMemoryStore {
@@ -462,6 +579,8 @@ impl FileMemoryStore {
             fail_atomic_replace: false,
             #[cfg(test)]
             fail_journal_complete: false,
+            #[cfg(test)]
+            fail_journal_compact: false,
         };
         store.load()?;
         Ok(store)
@@ -482,7 +601,22 @@ impl FileMemoryStore {
     /// Synchronously journals accepted task IDs before any consolidation is attempted.
     pub fn accept_maintenance_batch(&mut self, task_ids: &[u64]) -> Result<(), PortError> {
         self.ensure_available()?;
+        if task_ids.iter().any(|task_id| *task_id == 0) {
+            return Err(PortError::InvalidTask);
+        }
+        self.journal.maybe_compact(self.last_task_id)?;
         self.journal.accept(task_ids)
+    }
+
+    /// Atomically compacts completed journal entries covered by the memory checkpoint.
+    /// Returns `false` when pending work or an already-compact journal makes rewriting unnecessary.
+    pub fn compact_maintenance_journal(&mut self) -> Result<bool, PortError> {
+        self.ensure_available()?;
+        #[cfg(test)]
+        if self.fail_journal_compact {
+            return Err(PortError::Io);
+        }
+        self.journal.compact(self.last_task_id)
     }
 
     /// Returns accepted task IDs that do not yet have a durable completion marker.
@@ -611,6 +745,10 @@ impl MemoryStorePort for FileMemoryStore {
 
     fn resume_maintenance_batch(&mut self) -> Result<MaintenanceResumeOutcome, PortError> {
         FileMemoryStore::resume_maintenance_batch(self)
+    }
+
+    fn compact_maintenance_journal(&mut self) -> Result<bool, PortError> {
+        FileMemoryStore::compact_maintenance_journal(self)
     }
 
     fn write(&mut self, record: MemoryRecord) -> Result<(), PortError> {
@@ -857,6 +995,10 @@ mod tests {
             "fasti-memory-store-{}-{counter}.txt",
             std::process::id()
         ))
+    }
+
+    fn journal_path(path: &Path) -> PathBuf {
+        maintenance_journal_path(path).expect("journal path")
     }
 
     fn record(id: u32, time_ns: u64, content: u64) -> MemoryRecord {
@@ -1173,6 +1315,129 @@ mod tests {
         );
         assert_eq!(store.pending_maintenance_tasks(), vec![1]);
         let _ = std::fs::remove_file(&journal_path);
+    }
+
+    #[test]
+    fn file_store_journal_compacts_completed_tasks_to_checkpoint() {
+        let path = temp_path();
+        let journal = journal_path(&path);
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        store.write(record(1, 0, 10)).unwrap();
+        let task_ids = (1..=8).collect::<Vec<_>>();
+        store.accept_maintenance_batch(&task_ids).unwrap();
+        assert_eq!(
+            store.resume_maintenance_batch().unwrap().journal_error,
+            None
+        );
+        assert!(store.compact_maintenance_journal().unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&journal).unwrap(),
+            "FASTI-MAINTENANCE-V2,8\n"
+        );
+        assert!(!store.compact_maintenance_journal().unwrap());
+        drop(store);
+
+        let mut reopened = FileMemoryStore::new(&path).unwrap();
+        assert_eq!(reopened.last_task_id(), 8);
+        assert!(reopened.pending_maintenance_tasks().is_empty());
+        let before = std::fs::read(&journal).unwrap();
+        reopened.accept_maintenance_batch(&[1, 8, 8]).unwrap();
+        assert_eq!(std::fs::read(&journal).unwrap(), before);
+        reopened.accept_maintenance_batch(&[9]).unwrap();
+        assert_eq!(reopened.pending_maintenance_tasks(), vec![9]);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&journal);
+    }
+
+    #[test]
+    fn file_store_journal_compaction_refuses_pending_work() {
+        let path = temp_path();
+        let journal = journal_path(&path);
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        store.accept_maintenance_batch(&[1, 2]).unwrap();
+        let before = std::fs::read(&journal).unwrap();
+        assert!(!store.compact_maintenance_journal().unwrap());
+        assert_eq!(std::fs::read(&journal).unwrap(), before);
+        assert_eq!(store.pending_maintenance_tasks(), vec![1, 2]);
+        let _ = std::fs::remove_file(&journal);
+    }
+
+    #[test]
+    fn file_store_journal_compaction_retains_uncovered_completed_entries() {
+        let path = temp_path();
+        let journal = journal_path(&path);
+        std::fs::write(&path, "FASTI-MEMORY-V2,3\n1,0,1,10,5000\n").unwrap();
+        std::fs::write(
+            &journal,
+            "FASTI-MAINTENANCE-V1\nA,1\nC,1\nA,2\nC,2\nA,3\nC,3\nA,4\nC,4\nA,5\nC,5\n",
+        )
+        .unwrap();
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        assert_eq!(store.last_task_id(), 3);
+        assert!(store.compact_maintenance_journal().unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&journal).unwrap(),
+            "FASTI-MAINTENANCE-V2,3\nA,4\nC,4\nA,5\nC,5\n"
+        );
+        drop(store);
+
+        let mut reopened = FileMemoryStore::new(&path).unwrap();
+        assert!(reopened.pending_maintenance_tasks().is_empty());
+        let before = std::fs::read(&journal).unwrap();
+        reopened.accept_maintenance_batch(&[4, 5]).unwrap();
+        assert_eq!(std::fs::read(&journal).unwrap(), before);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&journal);
+    }
+
+    #[test]
+    fn file_store_journal_compaction_failure_preserves_old_file() {
+        let path = temp_path();
+        let journal = journal_path(&path);
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        store.write(record(1, 0, 10)).unwrap();
+        store.accept_maintenance_batch(&[1, 2]).unwrap();
+        store.resume_maintenance_batch().unwrap();
+        let before = std::fs::read(&journal).unwrap();
+        store.fail_journal_compact = true;
+        assert_eq!(store.compact_maintenance_journal(), Err(PortError::Io));
+        assert_eq!(std::fs::read(&journal).unwrap(), before);
+        store.fail_journal_compact = false;
+        assert!(store.compact_maintenance_journal().unwrap());
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&journal);
+    }
+
+    #[test]
+    fn file_store_accept_compacts_after_threshold() {
+        let path = temp_path();
+        let journal = journal_path(&path);
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        store.write(record(1, 0, 10)).unwrap();
+        let task_ids = (1..=MAINTENANCE_JOURNAL_COMPACT_THRESHOLD as u64).collect::<Vec<_>>();
+        store.accept_maintenance_batch(&task_ids).unwrap();
+        store.resume_maintenance_batch().unwrap();
+        assert!(std::fs::read_to_string(&journal)
+            .unwrap()
+            .starts_with("FASTI-MAINTENANCE-V1\n"));
+
+        store
+            .accept_maintenance_batch(&[MAINTENANCE_JOURNAL_COMPACT_THRESHOLD as u64 + 1])
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&journal).unwrap(),
+            format!(
+                "FASTI-MAINTENANCE-V2,{}\nA,{}\n",
+                MAINTENANCE_JOURNAL_COMPACT_THRESHOLD,
+                MAINTENANCE_JOURNAL_COMPACT_THRESHOLD + 1
+            )
+        );
+        assert_eq!(
+            store.pending_maintenance_tasks(),
+            vec![MAINTENANCE_JOURNAL_COMPACT_THRESHOLD as u64 + 1]
+        );
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&journal);
     }
 
     #[test]
