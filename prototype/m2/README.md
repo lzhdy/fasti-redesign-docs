@@ -59,11 +59,12 @@ prototype/m2/
 │   │   │   ├── memory.rs      有界内存记忆与类型索引
 │   │   │   ├── ports.rs       内存/文件/故障注入端口适配
 │   │   │   ├── action.rs      行动候选与门控
+│   │   │   ├── attention.rs   Appraisal、有界注意工作记忆与进展见证
 │   │   │   ├── audit.rs       有界只读审计环
 │   │   │   └── runtime.rs     最小闭环组合根
 │   │   └── tests/             跨模块契约测试（含过载/断连/有界输出/真实进程崩溃）
 │   └── fasti-bench/
-│       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal/maintenance-journal-compact/goals 十四种基准模式
+│       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal/maintenance-journal-compact/goals/attention 十五种基准模式
 │   └── fasti-maintenance/
 │       ├── src/main.rs             L5 独立维护进程入口（支持 --detached）
 │       ├── src/lib.rs              accept/resume/compact/status/health/quit 行协议
@@ -165,6 +166,12 @@ cargo run --release -p fasti-bench -- --mode maintenance-journal-compact --itera
 
 ```powershell
 cargo run --release -p fasti-bench -- --mode goals --iterations 200000
+```
+
+注意分配周期基准：
+
+```powershell
+cargo run --release -p fasti-bench -- --mode attention --iterations 200000
 ```
 
 L5 独立维护进程与 Python 编排：
@@ -401,6 +408,16 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】118 项测试及全量 verify 通过，其中 7 项目标 Runtime 集成测试覆盖世界事件无目标特权、目标生命周期、文件恢复、目标/驱动失败回滚、驱动有界审计和内存目标存储显式恢复。20 万次目标生命周期 Release 基准连续 3 轮 p99 为 2.758–2.927 μs，p99.9 为 8.362–9.205 μs。详细报告见 `benchmarks/2026-12-03-m21-goals.md`，原始输出见 `benchmarks/m21-goal-bench-runs.txt` 与 `benchmarks/m21-lifecycle-verify.txt`。
 
 【工程约束】文件目标端口仍不进入 L0/L1，只作为 L5 或独立维护进程的持久化边界；维持单写者部署，不引入网络、认证、多租户、多写者或断电级持久化承诺。M21 只完成驱动与目标账本底座，注意分配、短程规划、行动结果学习和完整闭环验收留待 M22–M24。
+
+## M22 注意分配与评价（2026-12-03）
+
+【实读】新增 `Appraisal` 与 `AttentionManager`。评价保留威胁、新颖性、目标相关性、不确定性、可靠性和打断成本六个分量，计算 0–10,000 基点的注意显著性；该分数只用于注意排序，不是 M23 的多账本动作价值。默认焦点容量 4、队列容量 32，支持放行、抢占、排队、降级、丢弃和搁置。
+
+【实读】高威胁抢占必须同时满足威胁阈值、1,500 基点滞回和 50 ms 冷却；队首候选等待 1 s 后可防饥饿晋升；焦点显著性按 1,000 bp/s 衰减。`ProgressWitness` 记录新证据、状态变化、有效决策、新增承诺和明确终止；连续 3 个无见证周期后睡眠 100 ms，睡眠期间新候选搁置。Runtime 已接入世界事件评价、注意决策与进展见证审计、空闲 tick 维护、快照和统计；`MemoryHistory` 新增内容索引用于新颖性判断。
+
+【实读】134 项测试及全量 verify 通过，其中 8 项 Runtime 注意集成测试覆盖世界事件审计且不创建目标、重复内容降新颖性、高威胁抢占、空闲与非见证流量反空循环、见证复位、手工目标候选链接和确定性回放。20 万次注意周期 Release 基准连续 3 轮 p99 为 0.184–0.185 μs，p99.9 为 0.253–0.267 μs。详细报告见 `benchmarks/2026-12-03-m22-attention.md`，原始输出见 `benchmarks/m22-attention-bench-runs.txt` 与 `benchmarks/m22-lifecycle-verify.txt`。
+
+【工程约束】M22 尚未用注意决策门控动作选择，世界事件仍沿用既有记忆写入和 observe 动作路径；该边界在 M23 接入多账本动作估值与短程规划时收敛。当前不引入大模型、自然语言、网络、多智能体或真实机器人。
 
 ## 与 M1 的关系
 

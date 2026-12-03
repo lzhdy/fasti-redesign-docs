@@ -23,6 +23,7 @@ pub struct MemoryHistory {
     capacity: usize,
     records: BTreeMap<(u64, u32), MemoryRecord>,
     kind_index: BTreeMap<(u16, u64, u32), ()>,
+    content_index: BTreeMap<u64, u32>,
     next_id: u32,
 }
 
@@ -32,6 +33,7 @@ impl MemoryHistory {
             capacity,
             records: BTreeMap::new(),
             kind_index: BTreeMap::new(),
+            content_index: BTreeMap::new(),
             next_id: 1,
         }
     }
@@ -51,10 +53,12 @@ impl MemoryHistory {
         if self.records.len() == self.capacity {
             if let Some(((time_ns, id), evicted)) = self.records.pop_first() {
                 self.kind_index.remove(&(evicted.kind, time_ns, id));
+                self.remove_content_index(evicted.content);
             }
         }
         self.kind_index
             .insert((record.kind, record.time_ns, record.id), ());
+        *self.content_index.entry(record.content).or_insert(0) += 1;
         self.records.insert((record.time_ns, record.id), record);
         record
     }
@@ -81,13 +85,19 @@ impl MemoryHistory {
         let keep_from = records.len().saturating_sub(self.capacity);
         self.records.clear();
         self.kind_index.clear();
+        self.content_index.clear();
         for record in records.into_iter().skip(keep_from).take(self.capacity) {
             self.kind_index
                 .insert((record.kind, record.time_ns, record.id), ());
+            *self.content_index.entry(record.content).or_insert(0) += 1;
             self.records.insert((record.time_ns, record.id), record);
         }
         self.next_id = next_id;
         Ok(self.records.len())
+    }
+
+    pub fn contains_content(&self, content: u64) -> bool {
+        self.content_index.contains_key(&content)
     }
 
     pub fn recall(&self, kind: u16, since_ns: u64, limit: usize) -> Vec<MemoryRecord> {
@@ -123,6 +133,15 @@ impl MemoryHistory {
             .map(|(_, record)| record)
     }
 
+    fn remove_content_index(&mut self, content: u64) {
+        if let Some(count) = self.content_index.get_mut(&content) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.content_index.remove(&content);
+            }
+        }
+    }
+
     pub fn consolidate(&mut self) {
         self.consolidate_by(1);
     }
@@ -138,6 +157,28 @@ impl MemoryHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn content_index_tracks_duplicates_eviction_and_restore() {
+        let mut memory = MemoryHistory::new(2);
+        memory.write(0, 1, 10);
+        memory.write(1, 1, 10);
+        assert!(memory.contains_content(10));
+        memory.write(2, 1, 20);
+        assert!(memory.contains_content(10));
+        memory.write(3, 1, 30);
+        assert!(!memory.contains_content(10));
+        assert!(memory.contains_content(20));
+        assert!(memory.contains_content(30));
+
+        let mut restored = MemoryHistory::new(2);
+        restored
+            .restore(memory.replay(0).copied().collect())
+            .unwrap();
+        assert!(restored.contains_content(20));
+        assert!(restored.contains_content(30));
+        assert!(!restored.contains_content(10));
+    }
 
     #[test]
     fn capacity_is_bounded() {

@@ -1,18 +1,23 @@
 use std::collections::VecDeque;
 
 use crate::action::{ActionCandidate, ActionGate};
+use crate::attention::{
+    Appraisal, AttentionCandidate, AttentionConfig, AttentionDecision, AttentionDecisionKind,
+    AttentionDisposition, AttentionManager, AttentionSource, ProgressWitness,
+};
 use crate::audit::AuditRing;
 use crate::bus::{bounded_channel, PublishError, Publisher, Subscriber};
 use crate::clock::LogicalClock;
 use crate::drive::{DriveError, DriveKind, DriveState};
 use crate::endocrine::{EndocrineChannel, EndocrineState};
 use crate::event::{
-    Event, Payload, KIND_ACTION_AUTHORIZATION, KIND_AUDIT_FAULT, KIND_DRIVE_CHANGED,
-    KIND_ENDOCRINE_TRIGGERED, KIND_GOAL_PROPOSED, KIND_GOAL_RESTORED, KIND_GOAL_TRANSITION,
-    KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED, KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED,
-    KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT, KIND_WORLD_ACTION, KIND_WORLD_EVENT,
-    MODULE_ACTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_ENDOCRINE, MODULE_GOAL, MODULE_MEMORY,
-    MODULE_MOTIVATION, MODULE_NEURAL, MODULE_SOMATIC, MODULE_WORLD,
+    Event, Payload, KIND_ACTION_AUTHORIZATION, KIND_ATTENTION_DECISION, KIND_ATTENTION_SLEEP,
+    KIND_AUDIT_FAULT, KIND_DRIVE_CHANGED, KIND_ENDOCRINE_TRIGGERED, KIND_GOAL_PROPOSED,
+    KIND_GOAL_RESTORED, KIND_GOAL_TRANSITION, KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED,
+    KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT,
+    KIND_PROGRESS_WITNESS, KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION, MODULE_ATTENTION,
+    MODULE_AUDIT, MODULE_BRAIN, MODULE_ENDOCRINE, MODULE_GOAL, MODULE_MEMORY, MODULE_MOTIVATION,
+    MODULE_NEURAL, MODULE_SOMATIC, MODULE_WORLD,
 };
 use crate::goal::{
     GoalDraft, GoalError, GoalLedger, GoalLedgerSnapshot, GoalTransition, GoalTransitionKind,
@@ -39,6 +44,9 @@ pub struct RuntimeSnapshot {
     pub active_goal_len: usize,
     pub goal_transition_len: usize,
     pub drive_total_pressure: u32,
+    pub attention_focus_len: usize,
+    pub attention_queue_len: usize,
+    pub attention_no_progress_cycles: u32,
 }
 
 pub const DEFAULT_PUMP_BATCH: usize = 1_024;
@@ -88,6 +96,16 @@ pub struct RuntimeStats {
     pub goal_restores: u64,
     pub goal_restore_failures: u64,
     pub goal_store_failures: u64,
+    pub attention_submitted: u64,
+    pub attention_admitted: u64,
+    pub attention_preempted: u64,
+    pub attention_queued: u64,
+    pub attention_degraded: u64,
+    pub attention_dropped: u64,
+    pub attention_expired: u64,
+    pub attention_starvation_promotions: u64,
+    pub attention_sleeps: u64,
+    pub attention_shelved: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,10 +145,12 @@ pub struct Runtime<S: MemoryStorePort = InMemoryStore, G: GoalStorePort = InMemo
     memory_store: S,
     goals: GoalLedger,
     goal_store: G,
+    attention: AttentionManager,
     audit: AuditRing,
     action_gate: ActionGate,
     outputs: VecDeque<Event>,
     output_capacity: usize,
+    progress_witness_generation: u64,
     stats: RuntimeStats,
     next_action_id: u32,
     scheduler: MultiRateScheduler,
@@ -185,14 +205,21 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
             memory_store,
             goals: GoalLedger::new(DEFAULT_GOAL_CAPACITY, DEFAULT_GOAL_HISTORY_CAPACITY),
             goal_store,
+            attention: AttentionManager::default(),
             audit: AuditRing::new(audit_capacity),
             action_gate: ActionGate,
             outputs: VecDeque::with_capacity(bus_capacity),
             output_capacity: bus_capacity,
             stats: RuntimeStats::default(),
+            progress_witness_generation: 0,
             next_action_id: 1,
             scheduler: MultiRateScheduler::default(),
         }
+    }
+
+    pub fn with_attention_config(mut self, config: AttentionConfig) -> Self {
+        self.attention = AttentionManager::new(config);
+        self
     }
 
     pub fn publisher(&self) -> Publisher {
@@ -229,6 +256,70 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
 
     pub fn drives(&self) -> DriveState {
         self.goals.drives()
+    }
+
+    pub fn attention(&self) -> &AttentionManager {
+        &self.attention
+    }
+
+    pub fn submit_attention_candidate(
+        &mut self,
+        candidate: AttentionCandidate,
+    ) -> AttentionDecision {
+        let decision = self.attention.submit(candidate, self.clock.now_ns());
+        self.stats.attention_submitted += 1;
+        self.record_attention_decision(decision, 0);
+        decision
+    }
+
+    pub fn maintain_attention(&mut self) -> Vec<AttentionDecision> {
+        self.maintain_attention_at(self.clock.now_ns())
+    }
+
+    fn maintain_attention_at(&mut self, now_ns: u64) -> Vec<AttentionDecision> {
+        let decisions = self.attention.maintain(now_ns);
+        for decision in &decisions {
+            self.record_attention_decision(*decision, 0);
+        }
+        decisions
+    }
+
+    pub fn record_progress_witness(&mut self, witness: ProgressWitness) -> AttentionDisposition {
+        self.record_progress_witness_at(witness, self.clock.now_ns())
+    }
+
+    fn record_progress_witness_at(
+        &mut self,
+        witness: ProgressWitness,
+        now_ns: u64,
+    ) -> AttentionDisposition {
+        if !witness.is_empty() {
+            self.progress_witness_generation = self.progress_witness_generation.wrapping_add(1);
+        }
+        let disposition = self.attention.record_witness(witness, now_ns);
+        let event = self.clock.make_event(
+            MODULE_ATTENTION,
+            MODULE_AUDIT,
+            KIND_PROGRESS_WITNESS,
+            Payload::new(
+                witness.bits() as u64,
+                self.attention.stats().no_progress_cycles as u64,
+                disposition as u64,
+                0,
+            ),
+        );
+        self.audit.push(event);
+        if disposition == AttentionDisposition::Sleep {
+            self.stats.attention_sleeps += 1;
+            let sleep = self.clock.make_event(
+                MODULE_ATTENTION,
+                MODULE_AUDIT,
+                KIND_ATTENTION_SLEEP,
+                Payload::new(0, 0, 0, 0),
+            );
+            self.audit.push(sleep);
+        }
+        disposition
     }
 
     pub fn set_drive(&mut self, kind: DriveKind, value_bp: u16) -> Result<u16, RuntimeGoalError> {
@@ -630,6 +721,9 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
             active_goal_len: self.goals.active_len(),
             goal_transition_len: self.goals.transitions().count(),
             drive_total_pressure: self.goals.drives().total_pressure(),
+            attention_focus_len: self.attention.focus_len(),
+            attention_queue_len: self.attention.queue_len(),
+            attention_no_progress_cycles: self.attention.stats().no_progress_cycles,
         }
     }
 
@@ -704,12 +798,28 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
             budget = (budget / 4).max(1);
             self.stats.overload_ticks += 1;
         }
+        let witness_generation_before = self.progress_witness_generation;
         let handled = if budget == 0 {
             0
         } else {
             self.pump_batch(budget)
         };
         self.stats.scheduler_ticks += 1;
+        let attention_now = now_ns.max(self.clock.now_ns());
+        let attention_decisions = self.maintain_attention_at(attention_now);
+        if self.progress_witness_generation == witness_generation_before {
+            let witness = if attention_decisions.iter().any(|decision| {
+                matches!(
+                    decision.kind,
+                    AttentionDecisionKind::Admit | AttentionDecisionKind::Preempt
+                )
+            }) {
+                ProgressWitness::EFFECTIVE_DECISION
+            } else {
+                ProgressWitness::empty()
+            };
+            self.record_progress_witness_at(witness, attention_now);
+        }
         TickReport {
             due_lanes,
             lane,
@@ -825,6 +935,38 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
         }
     }
 
+    fn record_attention_decision(&mut self, decision: AttentionDecision, parent_id: u32) {
+        match decision.kind {
+            AttentionDecisionKind::Admit => self.stats.attention_admitted += 1,
+            AttentionDecisionKind::Preempt => self.stats.attention_preempted += 1,
+            AttentionDecisionKind::Queue => self.stats.attention_queued += 1,
+            AttentionDecisionKind::Degrade => self.stats.attention_degraded += 1,
+            AttentionDecisionKind::Drop => self.stats.attention_dropped += 1,
+            AttentionDecisionKind::Shelve => self.stats.attention_shelved += 1,
+        }
+        if decision.reason == crate::attention::AttentionReason::Starvation {
+            self.stats.attention_starvation_promotions += 1;
+        }
+        if decision.reason == crate::attention::AttentionReason::Expired {
+            self.stats.attention_expired += 1;
+        }
+        let mut event = self.clock.make_event(
+            MODULE_ATTENTION,
+            MODULE_AUDIT,
+            KIND_ATTENTION_DECISION,
+            Payload::new(
+                decision.candidate_id,
+                decision.kind.code() as u64 | ((decision.reason.code() as u64) << 16),
+                decision.salience_bp as u64,
+                decision.displaced_id.unwrap_or(0),
+            ),
+        );
+        if parent_id != 0 {
+            event = event.with_parent(parent_id);
+        }
+        self.audit.push(event);
+    }
+
     fn record_goal_event(&mut self, transition: &GoalTransition) {
         let kind = if transition.kind == GoalTransitionKind::Proposed {
             KIND_GOAL_PROPOSED
@@ -882,6 +1024,38 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
     fn handle_world_event(&mut self, event: Event) {
         let threat = f64::from_bits(event.payload.word(0));
         let content = event.payload.word(1);
+        let now_ns = self.clock.now_ns();
+        let threat_bp = if threat.is_finite() {
+            (threat.clamp(0.0, 1.0) * 10_000.0).round() as u16
+        } else {
+            0
+        };
+        let novelty_bp = if self.memory.contains_content(content) {
+            0
+        } else {
+            10_000
+        };
+        let appraisal = Appraisal::new(threat_bp, novelty_bp, 0, 0, 10_000, 1_000);
+        let candidate = AttentionCandidate {
+            id: event.id as u64,
+            source: AttentionSource::WorldEvent,
+            goal_id: None,
+            appraisal,
+            created_at_ns: now_ns,
+            expires_at_ns: now_ns.saturating_add(self.attention.config().ttl_ns),
+            reason_code: event.kind,
+            evidence: content,
+        };
+        self.stats.attention_submitted += 1;
+        let attention_decision = self.attention.submit(candidate, now_ns);
+        self.record_attention_decision(attention_decision, event.id);
+        let mut witness = ProgressWitness::NEW_EVIDENCE;
+        if matches!(
+            attention_decision.kind,
+            AttentionDecisionKind::Admit | AttentionDecisionKind::Preempt
+        ) {
+            witness = witness.union(ProgressWitness::EFFECTIVE_DECISION);
+        }
         let memory_event = self
             .clock
             .make_event(
@@ -901,6 +1075,7 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
         }
 
         if threat > 0.0 {
+            witness = witness.union(ProgressWitness::STATE_CHANGE);
             let _ = self.endocrine.trigger(EndocrineChannel::Hpa, threat);
             let endocrine_event = self
                 .clock
@@ -967,6 +1142,7 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G> {
             }
             self.audit.push(action);
         }
+        self.record_progress_witness(witness);
     }
 }
 

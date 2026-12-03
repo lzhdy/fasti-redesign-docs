@@ -1,0 +1,15 @@
+round=1
+FasTI M22 attention benchmark
+iterations=200000
+attention_cycle: count=200000 p50=0.062us p95=0.150us p99=0.185us p99.9=0.267us max=1092.917us throughput=8585064/s
+attention_state: focus=4 queue=32 submitted=200000 admitted=10025 preempted=9630 queued=10776 degraded=32 dropped=199964
+round=2
+FasTI M22 attention benchmark
+iterations=200000
+attention_cycle: count=200000 p50=0.062us p95=0.150us p99=0.185us p99.9=0.259us max=13.419us throughput=9049531/s
+attention_state: focus=4 queue=32 submitted=200000 admitted=10025 preempted=9630 queued=10776 degraded=32 dropped=199964
+round=3
+FasTI M22 attention benchmark
+iterations=200000
+attention_cycle: count=200000 p50=0.062us p95=0.150us p99=0.184us p99.9=0.253us max=14.945us throughput=9173675/s
+attention_state: focus=4 queue=32 submitted=200000 admitted=10025 preempted=9630 queued=10776 degraded=32 dropped=199964

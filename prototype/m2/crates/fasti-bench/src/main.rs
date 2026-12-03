@@ -7,9 +7,11 @@ use std::thread;
 use std::time::Instant;
 
 use fasti_core::{
-    bounded_channel, Event, FileMemoryStore, GoalDraft, GoalKind, GoalLedger, GoalOrigin,
-    InMemoryStore, MemoryHistory, MemoryRecord, MemoryStorePort, MultiRateScheduler, Payload,
-    Runtime, RuntimeStats, KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_NEURAL, MODULE_WORLD,
+    bounded_channel, Appraisal, AttentionCandidate, AttentionConfig, AttentionDecisionKind,
+    AttentionManager, AttentionSource, Event, FileMemoryStore, GoalDraft, GoalKind, GoalLedger,
+    GoalOrigin, InMemoryStore, MemoryHistory, MemoryRecord, MemoryStorePort, MultiRateScheduler,
+    Payload, ProgressWitness, Runtime, RuntimeStats, KIND_WORLD_ACTION, KIND_WORLD_EVENT,
+    MODULE_NEURAL, MODULE_WORLD,
 };
 
 #[derive(Debug)]
@@ -53,6 +55,7 @@ enum Mode {
     MaintenanceJournal,
     MaintenanceJournalCompact,
     Goals,
+    Attention,
 }
 
 impl Default for BenchArgs {
@@ -209,6 +212,59 @@ fn bench_goals(iterations: usize) {
         ledger.len(),
         ledger.transitions().count(),
         ledger.active_len()
+    );
+}
+
+fn bench_attention(iterations: usize) {
+    assert!(iterations > 0, "iterations must be > 0");
+    let mut manager = AttentionManager::new(AttentionConfig::default());
+    let mut samples = Vec::with_capacity(iterations);
+    let start = Instant::now();
+    for index in 0..iterations {
+        let now_ns = index as u64 * 1_000_000;
+        let threat_bp = ((index % 101) as u16) * 100;
+        let candidate = AttentionCandidate {
+            id: index as u64 + 1,
+            source: AttentionSource::WorldEvent,
+            goal_id: None,
+            appraisal: Appraisal::new(threat_bp, 5_000, 2_500, 1_000, 10_000, 500),
+            created_at_ns: now_ns,
+            expires_at_ns: now_ns + 5_000_000_000,
+            reason_code: 0,
+            evidence: index as u64,
+        };
+        let tick = Instant::now();
+        let decision = manager.submit(candidate, now_ns);
+        if index % 16 == 0 {
+            black_box(manager.maintain(now_ns));
+        }
+        let witness = if matches!(
+            decision.kind,
+            AttentionDecisionKind::Admit | AttentionDecisionKind::Preempt
+        ) {
+            ProgressWitness::EFFECTIVE_DECISION
+        } else {
+            ProgressWitness::NEW_EVIDENCE
+        };
+        black_box(manager.record_witness(witness, now_ns));
+        samples.push(tick.elapsed().as_nanos());
+    }
+    let elapsed = start.elapsed().as_nanos();
+    let stats = summarize(samples, elapsed);
+    println!("FasTI M22 attention benchmark");
+    println!("iterations={iterations}");
+    print_stats("attention_cycle", &stats);
+    let manager_stats = manager.stats();
+    println!(
+        "attention_state: focus={} queue={} submitted={} admitted={} preempted={} queued={} degraded={} dropped={}",
+        manager.focus_len(),
+        manager.queue_len(),
+        manager_stats.submitted,
+        manager_stats.admitted,
+        manager_stats.preempted,
+        manager_stats.queued,
+        manager_stats.degraded,
+        manager_stats.dropped,
     );
 }
 
@@ -1139,7 +1195,7 @@ fn run_ipc_echo() {
 
 fn print_runtime_stats(name: &str, stats: &RuntimeStats) {
     println!(
-        "{name}: injected={} enqueued={} dropped={} handled={} actions_enqueued={} actions_dropped={} outputs_dropped={} scheduler_ticks={} overload_ticks={} memory_writes={} memory_write_failures={} memory_recalls={} memory_replays={} memory_replay_failures={} memory_restores={} memory_restore_failures={} memory_consolidations={} memory_consolidation_failures={} memory_consolidation_duplicates={} memory_consolidation_batches={} memory_consolidation_batch_failures={} memory_maintenance_journal_failures={} drive_updates={} drive_update_failures={} goal_proposals={} goal_transitions={} goal_restores={} goal_restore_failures={} goal_store_failures={}",
+        "{name}: injected={} enqueued={} dropped={} handled={} actions_enqueued={} actions_dropped={} outputs_dropped={} scheduler_ticks={} overload_ticks={} memory_writes={} memory_write_failures={} memory_recalls={} memory_replays={} memory_replay_failures={} memory_restores={} memory_restore_failures={} memory_consolidations={} memory_consolidation_failures={} memory_consolidation_duplicates={} memory_consolidation_batches={} memory_consolidation_batch_failures={} memory_maintenance_journal_failures={} drive_updates={} drive_update_failures={} goal_proposals={} goal_transitions={} goal_restores={} goal_restore_failures={} goal_store_failures={} attention_submitted={} attention_admitted={} attention_preempted={} attention_queued={} attention_degraded={} attention_dropped={} attention_expired={} attention_starvation_promotions={} attention_sleeps={} attention_shelved={}",
         stats.world_events_injected,
         stats.world_events_enqueued,
         stats.world_events_dropped,
@@ -1169,6 +1225,16 @@ fn print_runtime_stats(name: &str, stats: &RuntimeStats) {
         stats.goal_restores,
         stats.goal_restore_failures,
         stats.goal_store_failures,
+        stats.attention_submitted,
+        stats.attention_admitted,
+        stats.attention_preempted,
+        stats.attention_queued,
+        stats.attention_degraded,
+        stats.attention_dropped,
+        stats.attention_expired,
+        stats.attention_starvation_promotions,
+        stats.attention_sleeps,
+        stats.attention_shelved,
     );
 }
 
@@ -1196,6 +1262,7 @@ fn parse_args() -> BenchArgs {
                     "maintenance-journal" => Mode::MaintenanceJournal,
                     "maintenance-journal-compact" => Mode::MaintenanceJournalCompact,
                     "goals" => Mode::Goals,
+                    "attention" => Mode::Attention,
                     other => panic!("unknown mode: {other}"),
                 };
                 index += 2;
@@ -1325,6 +1392,10 @@ fn main() {
         Mode::Goals => {
             let iterations = args.iterations.unwrap_or(20_000);
             bench_goals(iterations);
+        }
+        Mode::Attention => {
+            let iterations = args.iterations.unwrap_or(200_000);
+            bench_attention(iterations);
         }
     }
 }

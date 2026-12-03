@@ -26,6 +26,8 @@ cargo run --release -p fasti-bench -- --mode maintenance-journal-compact --itera
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 cargo run --release -p fasti-bench -- --mode goals --iterations 20000
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+cargo run --release -p fasti-bench -- --mode attention --iterations 20000
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 cargo build --release -p fasti-maintenance --bins
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 python .\scripts\maintenance_client.py --self-test

@@ -1,0 +1,335 @@
+   Compiling fasti-core v0.1.0 (/home/user/fasti-redesign-docs/prototype/m2/crates/fasti-core)
+   Compiling fasti-maintenance v0.1.0 (/home/user/fasti-redesign-docs/prototype/m2/crates/fasti-maintenance)
+   Compiling fasti-bench v0.1.0 (/home/user/fasti-redesign-docs/prototype/m2/crates/fasti-bench)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 24.66s
+     Running unittests src/main.rs (target/debug/build/fasti-bench/9ba6ef83d4334b5a/out/fasti_bench-9ba6ef83d4334b5a)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/fasti-core/f938ae0ae6ec4579/out/fasti_core-f938ae0ae6ec4579)
+
+running 74 tests
+test action::tests::denies_irreversible_high_risk_action ... ok
+test action::tests::allows_reversible_high_risk_action ... ok
+test attention::tests::no_progress_sleeps_and_new_candidates_are_shelved ... ok
+test attention::tests::appraisal_is_reliability_weighted_and_cost_bounded ... ok
+test attention::tests::expired_and_duplicate_candidates_are_dropped ... ok
+test attention::tests::focus_and_queue_are_bounded ... ok
+test attention::tests::preemption_cooldown_blocks_immediate_second_switch ... ok
+test attention::tests::threat_preemption_requires_hysteresis ... ok
+test attention::tests::starvation_promotes_oldest_queued_candidate ... ok
+test audit::tests::audit_ring_is_bounded ... ok
+test bus::tests::depth_tracks_publish_and_receive ... ok
+test bus::tests::bounded_channel_preserves_order ... ok
+test drive::tests::dominant_drive_uses_stable_tie_break ... ok
+test bus::tests::disconnected_subscriber_returns_immediately ... ok
+test bus::tests::full_queue_does_not_block ... ok
+test drive::tests::drives_are_bounded_and_decay ... ok
+test clock::tests::event_ids_and_time_are_deterministic ... ok
+test drive::tests::invalid_drive_value_is_rejected ... ok
+test endocrine::tests::rejects_negative_intensity ... ok
+test endocrine::tests::hpa_rises_and_decays ... ok
+test goal::tests::invalid_transition_is_rejected_without_mutation ... ok
+test goal::tests::goal_lifecycle_records_versions_and_reasons ... ok
+test goal::tests::snapshot_round_trip_preserves_ids_and_drives ... ok
+test goal::tests::ledger_capacity_and_history_are_bounded ... ok
+test goal_store::tests::in_memory_store_round_trip_is_idempotent ... ok
+test memory::tests::batch_consolidation_is_capped ... ok
+test memory::tests::capacity_is_bounded ... ok
+test memory::tests::consolidation_increases_strength ... ok
+test memory::tests::content_index_tracks_duplicates_eviction_and_restore ... ok
+test memory::tests::recall_filters_kind_and_time_and_returns_newest_first ... ok
+test memory::tests::recall_index_is_updated_on_eviction_and_restore ... ok
+test memory::tests::restore_rejects_invalid_records_without_mutating_history ... ok
+test memory::tests::restore_sorts_bounds_and_continues_ids ... ok
+test memory::tests::zero_capacity_does_not_retain_records ... ok
+test motivation::tests::low_urgency_does_not_interrupt ... ok
+test motivation::tests::pressure_is_bounded ... ok
+test ports::tests::batch_consolidation_rejects_zero_without_partial_apply ... ok
+test ports::tests::faulting_store_injects_all_failure_modes ... ok
+test ports::tests::batch_consolidation_matches_sequential_semantics ... ok
+test goal_store::tests::torn_tail_is_truncated_before_replay ... ok
+test goal_store::tests::file_store_recovers_and_compacts ... ok
+test ports::tests::file_maintenance_tasks_survive_reopen_and_upgrade_v1 ... ok
+test ports::tests::file_atomic_replace_failure_preserves_checkpoint_and_allows_retry ... ok
+test ports::tests::file_batch_failure_rolls_back_and_retries ... ok
+test ports::tests::file_store_does_not_hide_complete_corruption_with_torn_tail ... ok
+test ports::tests::file_store_accept_is_idempotent_and_rejects_zero_atomically ... ok
+test ports::tests::file_store_empty_journal_is_reinitialized_with_header ... ok
+test ports::tests::file_store_ignores_stale_atomic_temp_file ... ok
+test ports::tests::file_store_accepts_and_resumes_pending_maintenance_tasks ... ok
+test ports::tests::file_store_injects_timeout_and_partial_write ... ok
+test ports::tests::file_store_accept_compacts_after_threshold ... ok
+test ports::tests::file_store_journal_compaction_refuses_pending_work ... ok
+test ports::tests::file_store_journal_compaction_retains_uncovered_completed_entries ... ok
+test ports::tests::file_store_journal_recovers_torn_tail_and_rejects_complete_corruption ... ok
+test ports::tests::file_store_journal_compaction_failure_preserves_old_file ... ok
+test ports::tests::file_store_injects_faults_into_read_and_consolidate ... ok
+test ports::tests::file_store_recovers_torn_tail_on_load ... ok
+test ports::tests::file_store_partial_append_rolls_back_to_previous_length ... ok
+test ports::tests::file_store_reports_corrupted_v2_checkpoint ... ok
+test ports::tests::file_store_reports_corrupted_line ... ok
+test ports::tests::file_store_journal_compacts_completed_tasks_to_checkpoint ... ok
+test ports::tests::in_memory_store_writes_replays_and_consolidates ... ok
+test ports::tests::maintenance_tasks_require_nonzero_ids_and_are_idempotent ... ok
+test runtime::tests::same_script_is_deterministic ... ok
+test runtime::tests::tick_degrades_budget_above_high_watermark ... ok
+test ports::tests::file_store_round_trips_and_loads_existing_file ... ok
+test runtime::tests::tick_uses_l0_budget_and_reports_queue_depth ... ok
+test runtime::tests::world_event_runs_minimal_closed_loop ... ok
+test scheduler::tests::fast_lane_fires_more_often ... ok
+test scheduler::tests::lanes_fire_in_priority_order ... ok
+test somatic::tests::consumes_energy_through_single_writer ... ok
+test somatic::tests::rejects_out_of_range_values ... ok
+test ports::tests::file_store_resume_reports_journal_failure_without_losing_outcome ... ok
+test ports::tests::file_store_resume_after_commit_before_completion_is_idempotent ... ok
+
+test result: ok. 74 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests/attention_runtime_tests.rs (target/debug/build/fasti-core/c43c45c70b222958/out/attention_runtime_tests-c43c45c70b222958)
+
+running 8 tests
+test high_threat_preempts_lower_salience_focus ... ok
+test attention_replay_is_deterministic ... ok
+test non_witness_event_traffic_still_advances_no_progress_guard ... ok
+test manual_goal_candidate_retains_goal_link_and_commitment_witness ... ok
+test progress_witness_resets_no_progress_counter ... ok
+test idle_ticks_sleep_after_no_progress ... ok
+test world_event_appraisal_is_audited_without_goal_privilege ... ok
+test repeated_content_reduces_novelty_and_salience ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/contract_tests.rs (target/debug/build/fasti-core/120c4b80cba2bf8b/out/contract_tests-120c4b80cba2bf8b)
+
+running 15 tests
+test bounded_bus_preserves_event_order ... ok
+test runtime_batch_failure_does_not_change_hot_memory ... ok
+test runtime_does_not_consolidate_hot_memory_when_port_fails ... ok
+test runtime_isolates_port_failure_and_records_audit_fault ... ok
+test runtime_isolates_maintenance_fault_matrix ... ok
+test runtime_isolates_restore_and_replay_faults ... ok
+test runtime_rejects_zero_maintenance_task_ids ... ok
+test runtime_replay_is_deterministic ... ok
+test runtime_replay_reads_port_and_audits_result ... ok
+test runtime_batch_consolidation_updates_hot_memory_by_applied_tasks ... ok
+test runtime_isolates_timeout_and_partial_write_faults ... ok
+test runtime_consolidates_port_before_hot_memory ... ok
+test runtime_writes_through_injected_file_port ... ok
+test runtime_restores_file_memory_and_continues_ids ... ok
+test runtime_resumes_pending_maintenance_after_restart ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/crash_recovery_tests.rs (target/debug/build/fasti-core/bf8cae68ed310bf4/out/crash_recovery_tests-bf8cae68ed310bf4)
+
+running 6 tests
+test crash_after_completion_has_no_pending_work ... ok
+test crash_after_journal_compaction_keeps_compact_state ... ok
+test crash_drill_child ... ok
+test crash_after_accept_resumes_once ... ok
+test crash_after_commit_before_completion_is_idempotent ... ok
+test crash_before_journal_compaction_recovers_and_compacts ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+     Running tests/goal_runtime_tests.rs (target/debug/build/fasti-core/dc9edca609c00434/out/goal_runtime_tests-dc9edca609c00434)
+
+running 7 tests
+test drive_updates_are_bounded_and_audited ... ok
+test drive_update_failure_rolls_back_and_audits ... ok
+test goal_store_failure_rolls_back_hot_state_and_audits ... ok
+test goal_lifecycle_is_audited_and_bounded ... ok
+test in_memory_goal_store_supports_explicit_restore ... ok
+test world_event_does_not_create_or_activate_goals ... ok
+test file_goal_store_restore_continues_ids_and_drives ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/overload_tests.rs (target/debug/build/fasti-core/54238b3233764624/out/overload_tests-54238b3233764624)
+
+running 5 tests
+test overload_reports_drops_without_blocking ... ok
+test inject_world_event_returns_the_event_even_when_the_queue_is_full ... ok
+test drain_outputs_returns_only_the_bounded_batch ... ok
+test output_queue_is_bounded_and_reports_overflow ... ok
+test pump_batch_limits_events_handled_per_call ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/fasti-maintenance/f6f3a02a0331a5c3/out/fasti_maintenance-f6f3a02a0331a5c3)
+
+running 10 tests
+test supervisor::tests::event_line_contains_structured_fields ... ok
+test supervisor::tests::audit_log_is_bounded_and_counts_dropped_events ... ok
+test supervisor::tests::audit_zero_capacity_drops_without_panicking ... ok
+test supervisor::tests::restart_delay_never_drops_below_safety_floor ... ok
+test supervisor::tests::backoff_grows_and_is_capped ... ok
+test supervisor::tests::restart_history_is_pruned_by_window ... ok
+test tests::protocol_rejects_invalid_commands_and_task_lists ... ok
+test supervisor::tests::status_file_round_trips_and_escapes_failure_text ... ok
+test tests::open_resumes_pending_tasks_before_serving ... ok
+test tests::protocol_handles_accept_resume_compact_status_and_quit ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/fasti-maintenance/83f8672807233af8/out/fasti_maintenance-83f8672807233af8)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/fasti-maintenance-status.rs (target/debug/build/fasti-maintenance/a81dfe3b20ff94f3/out/fasti_maintenance_status-a81dfe3b20ff94f3)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/fasti-maintenance-supervisor.rs (target/debug/build/fasti-maintenance/1757abdba8725648/out/fasti_maintenance_supervisor-1757abdba8725648)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/fasti-maintenancectl.rs (target/debug/build/fasti-maintenance/c27021e7941db990/out/fasti_maintenancectl-c27021e7941db990)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/ops_process_tests.rs (target/debug/build/fasti-maintenance/a346adcaffb47532/out/ops_process_tests-a346adcaffb47532)
+
+running 1 test
+test unix::maintenancectl_starts_queries_and_stops_detached_supervisor ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s
+
+     Running tests/supervisor_process_tests.rs (target/debug/build/fasti-maintenance/83312998f58549b9/out/supervisor_process_tests-83312998f58549b9)
+
+running 5 tests
+test supervisor_does_not_restart_after_clean_quit ... ok
+test supervisor_restarts_a_worker_that_stops_answering_health_checks ... ok
+test supervisor_restarts_after_sigkill_and_resumes_pending_tasks ... ok
+test supervisor_retries_startup_failure_then_recovers ... ok
+test supervisor_escalates_repeated_startup_crashes_without_tight_loop ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.92s
+
+     Running tests/worker_process_tests.rs (target/debug/build/fasti-maintenance/45266b67a37a9135/out/worker_process_tests-45266b67a37a9135)
+
+running 3 tests
+test detached_worker_stays_alive_after_stdin_closes ... ok
+test worker_process_accepts_resumes_compacts_and_reports_status ... ok
+test worker_restart_after_sigkill_auto_resumes_pending_tasks ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+
+   Doc-tests fasti_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests fasti_maintenance
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Compiling fasti-core v0.1.0 (/home/user/fasti-redesign-docs/prototype/m2/crates/fasti-core)
+   Compiling fasti-bench v0.1.0 (/home/user/fasti-redesign-docs/prototype/m2/crates/fasti-bench)
+    Finished `release` profile [optimized] target(s) in 7.16s
+     Running `target/release/fasti-bench --iterations 200000`
+FasTI M2/M3 microbenchmark
+iterations=200000
+bus_roundtrip: count=200000 p50=0.074us p95=0.087us p99=0.100us p99.9=0.177us max=22.746us throughput=8174571/s
+runtime_closed_loop: count=200000 p50=0.493us p95=0.809us p99=1.054us p99.9=6.073us max=30.728us throughput=1672232/s
+scheduler_poll: count=200000 p50=0.029us p95=0.040us p99=0.047us p99.9=0.062us max=12.811us throughput=15741917/s
+    Finished `release` profile [optimized] target(s) in 0.17s
+     Running `target/release/fasti-bench --mode burst --iterations 1000 --burst-size 128 --bus-capacity 32`
+FasTI M3 burst benchmark
+burst_config: bursts=1000 burst_size=128 bus_capacity=32 accepted=32000 dropped=96000 drop_ratio=0.7500 drained=32000
+burst_inject: count=128000 p50=0.051us p95=0.060us p99=0.068us p99.9=0.139us max=11.624us throughput=4823608/s
+burst_pump: count=1000 p50=14.245us p95=19.400us p99=23.277us p99.9=28.219us max=29.147us throughput=37684/s
+burst_runtime: injected=128000 enqueued=32000 dropped=96000 handled=64000 actions_enqueued=32000 actions_dropped=0 outputs_dropped=0 scheduler_ticks=0 overload_ticks=0 memory_writes=32000 memory_write_failures=0 memory_recalls=0 memory_replays=0 memory_replay_failures=0 memory_restores=0 memory_restore_failures=0 memory_consolidations=0 memory_consolidation_failures=0 memory_consolidation_duplicates=0 memory_consolidation_batches=0 memory_consolidation_batch_failures=0 memory_maintenance_journal_failures=0 drive_updates=0 drive_update_failures=0 goal_proposals=0 goal_transitions=0 goal_restores=0 goal_restore_failures=0 goal_store_failures=0 attention_submitted=32000 attention_admitted=4 attention_preempted=0 attention_queued=18 attention_degraded=14 attention_dropped=31964 attention_expired=0 attention_starvation_promotions=0 attention_sleeps=0 attention_shelved=0
+    Finished `release` profile [optimized] target(s) in 0.10s
+     Running `target/release/fasti-bench --mode concurrent --producers 4 --iterations 10000 --bus-capacity 256 --max-batch 64`
+FasTI M5 concurrent benchmark
+concurrent_config: producers=4 events_per_producer=10000 bus_capacity=256 max_batch=64 accepted=40000 dropped=0 drop_ratio=0.0000 handled=40000 drained=40000
+concurrent_pump: count=1031 p50=18.340us p95=29.899us p99=35.075us p99.9=38.525us max=47.126us throughput=59193/s
+concurrent_runtime: injected=0 enqueued=0 dropped=0 handled=40000 actions_enqueued=0 actions_dropped=0 outputs_dropped=0 scheduler_ticks=0 overload_ticks=0 memory_writes=0 memory_write_failures=0 memory_recalls=0 memory_replays=0 memory_replay_failures=0 memory_restores=0 memory_restore_failures=0 memory_consolidations=0 memory_consolidation_failures=0 memory_consolidation_duplicates=0 memory_consolidation_batches=0 memory_consolidation_batch_failures=0 memory_maintenance_journal_failures=0 drive_updates=0 drive_update_failures=0 goal_proposals=0 goal_transitions=0 goal_restores=0 goal_restore_failures=0 goal_store_failures=0 attention_submitted=0 attention_admitted=0 attention_preempted=0 attention_queued=0 attention_degraded=0 attention_dropped=0 attention_expired=0 attention_starvation_promotions=0 attention_sleeps=0 attention_shelved=0
+    Finished `release` profile [optimized] target(s) in 0.10s
+     Running `target/release/fasti-bench --mode scheduled --iterations 10000 --burst-size 64 --bus-capacity 1024 --preload-percent 80`
+FasTI M6 scheduled benchmark
+scheduled_config: ticks=10000 events_per_tick=64 bus_capacity=1024 preload_percent=80 preload=819 handled=640000 degraded_ticks=10000 queue_peak=883 queue_len=819
+scheduled_tick: count=10000 p50=1.477us p95=1.877us p99=2.829us p99.9=8.632us max=15.628us throughput=370881/s
+scheduled_runtime: injected=0 enqueued=0 dropped=0 handled=640000 actions_enqueued=0 actions_dropped=0 outputs_dropped=0 scheduler_ticks=10000 overload_ticks=10000 memory_writes=0 memory_write_failures=0 memory_recalls=0 memory_replays=0 memory_replay_failures=0 memory_restores=0 memory_restore_failures=0 memory_consolidations=0 memory_consolidation_failures=0 memory_consolidation_duplicates=0 memory_consolidation_batches=0 memory_consolidation_batch_failures=0 memory_maintenance_journal_failures=0 drive_updates=0 drive_update_failures=0 goal_proposals=0 goal_transitions=0 goal_restores=0 goal_restore_failures=0 goal_store_failures=0 attention_submitted=0 attention_admitted=0 attention_preempted=0 attention_queued=0 attention_degraded=0 attention_dropped=0 attention_expired=0 attention_starvation_promotions=0 attention_sleeps=3333 attention_shelved=0
+    Finished `release` profile [optimized] target(s) in 0.10s
+     Running `target/release/fasti-bench --mode ports --iterations 2000`
+FasTI M7 port write benchmark
+iterations=2000
+port_memory_write: count=2000 p50=0.027us p95=0.028us p99=0.031us p99.9=1.293us max=1.453us throughput=14293065/s
+port_file_write: count=2000 p50=144.063us p95=181.504us p99=233.739us p99.9=907.426us max=989.056us throughput=6600/s
+port_summary: file_p99_ratio=7540.0x memory_p99_ns=31 file_p99_ns=233739 file_max_ns=989056
+    Finished `release` profile [optimized] target(s) in 0.10s
+     Running `target/release/fasti-bench --mode memory --iterations 2000`
+FasTI M8 memory recall benchmark
+memory_config: capacity=4096 iterations=2000 limit=8
+memory_recall: count=2000 p50=0.417us p95=0.455us p99=0.526us p99.9=4.154us max=16.168us throughput=2123124/s
+    Finished `release` profile [optimized] target(s) in 0.11s
+     Running `target/release/fasti-bench --mode maintenance --iterations 100`
+FasTI M9 maintenance benchmark
+iterations=100 records=256
+maintenance_memory_consolidate: count=100 p50=0.277us p95=0.400us p99=0.435us p99.9=0.435us max=1.030us throughput=2986501/s
+maintenance_file_consolidate: count=100 p50=2029.896us p95=2204.066us p99=2256.576us p99.9=2256.576us max=2340.101us throughput=486/s
+maintenance_file_duplicate: count=100 p50=0.038us p95=0.040us p99=0.040us p99.9=0.040us max=0.126us throughput=14092446/s
+maintenance_summary: file_p99_ratio=5187.5x duplicate_p99_ratio=56414.40x
+    Finished `release` profile [optimized] target(s) in 0.10s
+     Running `target/release/fasti-bench --mode maintenance-batch --iterations 20 --batch-size 8`
+FasTI M10 maintenance batch benchmark
+batches=20 batch_size=8 tasks=160 records=256
+maintenance_batch_memory: count=20 p50=0.257us p95=0.363us p99=0.363us p99.9=0.363us max=0.964us throughput=2539360/s
+maintenance_batch_file: count=20 p50=2090.173us p95=2714.909us p99=2714.909us p99.9=2714.909us max=2884.642us throughput=455/s
+maintenance_batch_file_duplicate: count=20 p50=0.114us p95=0.152us p99=0.152us p99.9=0.152us max=7.329us throughput=1920307/s
+maintenance_batch_summary: file_p99_ratio=7479.1x file_per_task_p99_us=339.364 duplicate_per_task_p99_us=0.019 file_tasks_per_sec=3644
+    Finished `release` profile [optimized] target(s) in 0.10s
+     Running `target/release/fasti-bench --mode maintenance-journal --iterations 20 --batch-size 8`
+FasTI M12 maintenance journal benchmark
+batches=20 batch_size=8 tasks=160 records=256
+maintenance_journal_direct: count=20 p50=2059.492us p95=2201.971us p99=2201.971us p99.9=2201.971us max=2309.499us throughput=479/s
+maintenance_journal_accept_resume: count=20 p50=2411.660us p95=2627.855us p99=2627.855us p99.9=2627.855us max=2878.628us throughput=407/s
+maintenance_journal_summary: p99_ratio=1.19x per_task_p99_us=328.482 tasks_per_sec=3258
+    Finished `release` profile [optimized] target(s) in 0.10s
+     Running `target/release/fasti-bench --mode maintenance-journal-compact --iterations 20 --journal-tasks 50000`
+FasTI M14 maintenance journal compaction benchmark
+iterations=20 tasks=50000 records=256
+maintenance_journal_compact_open_before: count=20 p50=5263.317us p95=5449.972us p99=5449.972us p99.9=5449.972us max=5720.444us throughput=186/s
+maintenance_journal_compact_open_after: count=20 p50=37.193us p95=47.318us p99=47.318us p99.9=47.318us max=63.349us throughput=25230/s
+maintenance_journal_compact_old_id_accept: count=20 p50=0.191us p95=0.230us p99=0.230us p99.9=0.230us max=1.003us throughput=3678499/s
+maintenance_journal_compact_summary: before_bytes=777809 after_bytes=27 compaction_us=1152.007 open_p99_ratio=0.01x
+    Finished `release` profile [optimized] target(s) in 0.11s
+     Running `target/release/fasti-bench --mode goals --iterations 20000`
+FasTI M21 goal ledger benchmark
+iterations=20000
+goal_lifecycle: count=20000 p50=0.735us p95=1.994us p99=2.542us p99.9=8.275us max=21.463us throughput=1079296/s
+goal_state: goals=20000 transitions=80000 active=0
+    Finished `release` profile [optimized] target(s) in 0.10s
+     Running `target/release/fasti-bench --mode attention --iterations 20000`
+FasTI M22 attention benchmark
+iterations=20000
+attention_cycle: count=20000 p50=0.061us p95=0.109us p99=0.168us p99.9=0.296us max=17.215us throughput=9032608/s
+attention_state: focus=4 queue=32 submitted=20000 admitted=845 preempted=827 queued=918 degraded=25 dropped=19964
+   Compiling fasti-maintenance v0.1.0 (/home/user/fasti-redesign-docs/prototype/m2/crates/fasti-maintenance)
+    Finished `release` profile [optimized] target(s) in 7.71s
+maintenance-client-self-test: ok
+maintenance-bench-self-test: ok
+maintenance-resilience-self-test: ok
+FasTI M15 Python -> Rust maintenance worker benchmark
+iterations=200 warmup=20 batch_size=8 final_last_task_id=1600 final_pending=0
+maintenance_worker_status: count=200 p50=18.045us p95=24.632us p99=34.348us p99.9=39.650us max=74.048us throughput=51618/s
+maintenance_worker_accept_resume: count=200 p50=820.039us p95=1417.249us p99=2133.071us p99.9=2301.472us max=4064.060us throughput=1088/s
+self-test: ok
+FasTI Python -> Rust IPC benchmark
+count=1000 p50=17.095us p95=20.954us p99=26.459us p99.9=33.464us max=45.005us throughput=56834/s
