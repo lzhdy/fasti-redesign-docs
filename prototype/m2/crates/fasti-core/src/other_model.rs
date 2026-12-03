@@ -175,18 +175,11 @@ impl OtherModel {
         content_token: u64,
         threat_bp: u16,
     ) -> bool {
-        if observer_id == 0
-            || evidence_id == 0
-            || parent_event_id == 0
-            || role_code != WorldObserverRole::Other.code()
-        {
+        let Some(relation_key) =
+            Self::valid_identity_input(observer_id, role_code, evidence_id, parent_event_id)
+        else {
             return false;
-        }
-
-        let relation_key = other_relation_key(observer_id, role_code);
-        if relation_key == 0 {
-            return false;
-        }
+        };
 
         let evidence = OtherEvidenceRef {
             relation_key,
@@ -218,7 +211,7 @@ impl OtherModel {
                     identity,
                     evidence: Vec::new(),
                     hypotheses: BTreeMap::new(),
-                    relationship_weight_bp: Self::weight_bp(1),
+                    relationship_weight_bp: Self::weight_bp(1, 0),
                 },
             );
         }
@@ -234,7 +227,6 @@ impl OtherModel {
         state.identity.evidence_count = state.evidence.len() as u32;
         state.identity.last_evidence_id = evidence_id;
         state.identity.last_parent_event_id = parent_event_id;
-        state.relationship_weight_bp = Self::weight_bp(state.identity.evidence_count);
 
         let hypothesis = state
             .hypotheses
@@ -252,11 +244,15 @@ impl OtherModel {
                 updated_at_ns: time_ns,
             });
         hypothesis.support_count = hypothesis.support_count.saturating_add(1);
-        hypothesis.status_code = OtherHypothesisStatus::Active.code();
+        hypothesis.status_code =
+            Self::status_for_counts(hypothesis.support_count, hypothesis.counter_count);
         hypothesis.support_evidence_id = evidence_id;
-        hypothesis.confidence_bp = Self::confidence_bp(hypothesis.support_count);
+        hypothesis.confidence_bp =
+            Self::confidence_bp(hypothesis.support_count, hypothesis.counter_count);
         hypothesis.version = self.revision_version.saturating_add(1);
         hypothesis.updated_at_ns = time_ns;
+        state.relationship_weight_bp =
+            Self::weight_bp(hypothesis.support_count, hypothesis.counter_count);
 
         self.revision_version = self.revision_version.saturating_add(1);
         self.continuity_version = self
@@ -272,28 +268,99 @@ impl OtherModel {
         true
     }
 
-    pub(crate) fn rebuild(&mut self, memories: &[MemoryRecord]) {
+    pub(crate) fn record_counter(
+        &mut self,
+        observer_id: u16,
+        role_code: u16,
+        evidence_id: u64,
+        parent_event_id: u32,
+        time_ns: u64,
+        content_token: u64,
+        threat_bp: u16,
+    ) -> bool {
+        let Some(relation_key) =
+            Self::valid_identity_input(observer_id, role_code, evidence_id, parent_event_id)
+        else {
+            return false;
+        };
+        let Some(state) = self.identities.get_mut(&relation_key) else {
+            return false;
+        };
+
+        let evidence = OtherEvidenceRef {
+            relation_key,
+            evidence_id,
+            parent_event_id,
+            time_ns,
+            layer_code: OtherEvidenceLayer::Behavior.code(),
+            content_token,
+            threat_bp,
+        };
+        if state.evidence.len() >= MAX_EVIDENCE_REFS_PER_OTHER {
+            state.evidence.remove(0);
+        }
+        state.evidence.push(evidence);
+        state.identity.last_seen_ns = time_ns;
+        state.identity.evidence_count = state.evidence.len() as u32;
+        state.identity.last_evidence_id = evidence_id;
+        state.identity.last_parent_event_id = parent_event_id;
+
+        let Some(hypothesis) = state
+            .hypotheses
+            .get_mut(&OtherHypothesisKind::Observation.code())
+        else {
+            return false;
+        };
+        hypothesis.counter_count = hypothesis.counter_count.saturating_add(1);
+        hypothesis.counter_evidence_id = evidence_id;
+        hypothesis.status_code =
+            Self::status_for_counts(hypothesis.support_count, hypothesis.counter_count);
+        hypothesis.confidence_bp =
+            Self::confidence_bp(hypothesis.support_count, hypothesis.counter_count);
+        hypothesis.version = self.revision_version.saturating_add(1);
+        hypothesis.updated_at_ns = time_ns;
+        state.relationship_weight_bp =
+            Self::weight_bp(hypothesis.support_count, hypothesis.counter_count);
+
+        self.revision_version = self.revision_version.saturating_add(1);
+        self.continuity_version = self
+            .continuity_version
+            .max(evidence_id)
+            .max(u64::from(parent_event_id))
+            .max(self.revision_version);
+
+        self.recent_evidence.push_back(evidence);
+        if self.recent_evidence.len() > MAX_RECENT_EVIDENCE_REFS {
+            self.recent_evidence.pop_front();
+        }
+        true
+    }
+
+    pub(crate) fn rebuild(&mut self, memories: &[MemoryRecord]) -> usize {
         self.identities.clear();
         self.recent_evidence.clear();
         self.revision_version = 0;
 
         let mut continuity = 0u64;
+        let mut invalid = 0usize;
         let mut grouped: BTreeMap<u64, Vec<OtherEvidenceRef>> = BTreeMap::new();
         for record in memories {
             continuity = continuity
                 .max(u64::from(record.id))
                 .max(record.evidence_id)
                 .max(u64::from(record.parent_event_id));
-            if record.kind != crate::memory::MemoryKind::Relational
-                || record.relation_key == 0
-                || record.evidence_id == 0
-                || record.parent_event_id == 0
-            {
+            if record.kind != crate::memory::MemoryKind::Relational {
                 continue;
             }
             let observer_id = (record.relation_key >> 16) as u16;
             let role_code = record.relation_key as u16;
-            if observer_id == 0 || role_code != WorldObserverRole::Other.code() {
+            if record.relation_key == 0
+                || record.evidence_id == 0
+                || record.parent_event_id == 0
+                || observer_id == 0
+                || role_code != WorldObserverRole::Other.code()
+            {
+                invalid += 1;
                 continue;
             }
             grouped
@@ -336,7 +403,7 @@ impl OtherModel {
                 status_code: OtherHypothesisStatus::Active.code(),
                 support_count,
                 counter_count: 0,
-                confidence_bp: Self::confidence_bp(support_count),
+                confidence_bp: Self::confidence_bp(support_count, 0),
                 support_evidence_id: last.evidence_id,
                 counter_evidence_id: 0,
                 version: continuity,
@@ -350,7 +417,7 @@ impl OtherModel {
                     identity,
                     evidence,
                     hypotheses,
-                    relationship_weight_bp: Self::weight_bp(support_count),
+                    relationship_weight_bp: Self::weight_bp(support_count, 0),
                 },
             );
         }
@@ -365,6 +432,7 @@ impl OtherModel {
         self.recent_evidence = recent.into_iter().skip(skip).collect();
         self.continuity_version = continuity;
         self.revision_version = continuity;
+        invalid
     }
 
     pub(crate) fn advance(&mut self, now_ns: u64) {
@@ -374,7 +442,9 @@ impl OtherModel {
                 continue;
             }
             for hypothesis in state.hypotheses.values_mut() {
-                hypothesis.status_code = OtherHypothesisStatus::Stale.code();
+                if hypothesis.status_code != OtherHypothesisStatus::Countered.code() {
+                    hypothesis.status_code = OtherHypothesisStatus::Stale.code();
+                }
                 hypothesis.confidence_bp =
                     hypothesis.confidence_bp.saturating_sub(OTHER_DECAY_STEP_BP);
             }
@@ -415,12 +485,41 @@ impl OtherModel {
         }
     }
 
-    fn confidence_bp(support_count: u32) -> u16 {
-        (1_000u32.saturating_add(support_count.saturating_mul(500))).min(10_000) as u16
+    fn valid_identity_input(
+        observer_id: u16,
+        role_code: u16,
+        evidence_id: u64,
+        parent_event_id: u32,
+    ) -> Option<u64> {
+        if observer_id == 0
+            || evidence_id == 0
+            || parent_event_id == 0
+            || role_code != WorldObserverRole::Other.code()
+        {
+            return None;
+        }
+        let relation_key = other_relation_key(observer_id, role_code);
+        (relation_key != 0).then_some(relation_key)
     }
 
-    fn weight_bp(evidence_count: u32) -> u16 {
-        evidence_count.saturating_mul(500).min(10_000) as u16
+    fn status_for_counts(support_count: u32, counter_count: u32) -> u16 {
+        if counter_count >= support_count && counter_count > 0 {
+            OtherHypothesisStatus::Countered.code()
+        } else {
+            OtherHypothesisStatus::Active.code()
+        }
+    }
+
+    fn confidence_bp(support_count: u32, counter_count: u32) -> u16 {
+        let support = support_count.saturating_mul(500);
+        let counter = counter_count.saturating_mul(500);
+        (1_000u32.saturating_add(support).saturating_sub(counter)).clamp(0, 10_000) as u16
+    }
+
+    fn weight_bp(support_count: u32, counter_count: u32) -> u16 {
+        let support = support_count.saturating_mul(500);
+        let counter = counter_count.saturating_mul(500);
+        support.saturating_sub(counter).clamp(0, 10_000) as u16
     }
 }
 
@@ -475,12 +574,102 @@ mod tests {
         let before = memories;
 
         let mut model = OtherModel::new();
-        model.rebuild(&memories);
+        let invalid = model.rebuild(&memories);
 
+        assert_eq!(invalid, 0);
         assert_eq!(memories, before);
         let snapshot = model.snapshot();
         assert_eq!(snapshot.identities.len(), 1);
         assert_eq!(snapshot.continuity_version, 40);
         assert_eq!(snapshot.recent_evidence[0].content_token, 77);
+    }
+
+    #[test]
+    fn counter_evidence_records_counter_ref_without_deleting_support_evidence() {
+        let mut model = OtherModel::new();
+        let role = WorldObserverRole::Other.code();
+
+        assert!(model.record_behavior(7, role, 10, 9, 1, 7, 0));
+        assert!(model.record_counter(7, role, 12, 11, 2, 8, 0));
+
+        let snapshot = model.snapshot();
+        let hypothesis = &snapshot.hypotheses[0];
+        assert_eq!(hypothesis.support_count, 1);
+        assert_eq!(hypothesis.counter_count, 1);
+        assert_eq!(hypothesis.support_evidence_id, 10);
+        assert_eq!(hypothesis.counter_evidence_id, 12);
+        assert_eq!(
+            hypothesis.status_code,
+            OtherHypothesisStatus::Countered.code()
+        );
+        assert_eq!(hypothesis.confidence_bp, 1_000);
+        assert_eq!(snapshot.recent_evidence.len(), 2);
+        assert!(snapshot
+            .recent_evidence
+            .iter()
+            .any(|evidence| evidence.evidence_id == 10));
+        assert!(snapshot
+            .recent_evidence
+            .iter()
+            .any(|evidence| evidence.evidence_id == 12));
+
+        let relationship = model
+            .relationship_ref(other_relation_key(7, role))
+            .expect("relationship reference");
+        assert_eq!(relationship.counter_count, 1);
+        assert_eq!(relationship.relation_weight_bp, 0);
+    }
+
+    #[test]
+    fn stale_identity_decays_without_dropping_evidence_references() {
+        let mut model = OtherModel::new();
+        let role = WorldObserverRole::Other.code();
+
+        assert!(model.record_behavior(7, role, 10, 9, 1, 7, 0));
+        model.advance(2 + OTHER_STALE_AFTER_NS);
+
+        let snapshot = model.snapshot();
+        let hypothesis = &snapshot.hypotheses[0];
+        assert_eq!(hypothesis.status_code, OtherHypothesisStatus::Stale.code());
+        assert_eq!(hypothesis.confidence_bp, 1_000);
+        assert_eq!(snapshot.recent_evidence.len(), 1);
+
+        let relationship = model
+            .relationship_ref(other_relation_key(7, role))
+            .expect("relationship reference");
+        assert_eq!(relationship.relation_weight_bp, 0);
+    }
+
+    #[test]
+    fn rebuild_counts_invalid_relational_records_without_creating_identity() {
+        let memories = [
+            MemoryRecord {
+                id: 4,
+                time_ns: 10,
+                kind: MemoryKind::Relational,
+                content: 77,
+                strength_bp: 5_000,
+                evidence_id: 40,
+                parent_event_id: 4,
+                relation_key: other_relation_key(7, WorldObserverRole::Other.code()),
+            },
+            MemoryRecord {
+                id: 5,
+                time_ns: 11,
+                kind: MemoryKind::Relational,
+                content: 78,
+                strength_bp: 5_000,
+                evidence_id: 0,
+                parent_event_id: 5,
+                relation_key: other_relation_key(8, WorldObserverRole::Other.code()),
+            },
+        ];
+
+        let mut model = OtherModel::new();
+        let invalid = model.rebuild(&memories);
+
+        assert_eq!(invalid, 1);
+        let snapshot = model.snapshot();
+        assert_eq!(snapshot.identities.len(), 1);
     }
 }

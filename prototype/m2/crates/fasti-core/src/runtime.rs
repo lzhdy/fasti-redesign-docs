@@ -450,6 +450,55 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         snapshot
     }
 
+    pub fn record_other_counter(
+        &mut self,
+        observer_id: u16,
+        content_token: u64,
+        parent_event_id: u32,
+    ) -> bool {
+        let role = WorldObserverRole::Other.code();
+        let evidence_event = self.clock.make_event(
+            MODULE_OTHER,
+            MODULE_AUDIT,
+            KIND_OTHER_MODEL_UPDATED,
+            Payload::new(content_token, observer_id as u64, parent_event_id as u64, 0),
+        );
+        let accepted = self.other_model.record_counter(
+            observer_id,
+            role,
+            u64::from(evidence_event.id),
+            parent_event_id,
+            evidence_event.time_ns,
+            content_token,
+            0,
+        );
+        if accepted {
+            let snapshot = self.other_model.snapshot();
+            let mut update = self.clock.make_event(
+                MODULE_OTHER,
+                MODULE_AUDIT,
+                KIND_OTHER_MODEL_UPDATED,
+                Payload::new(
+                    snapshot.revision_version,
+                    observer_id as u64,
+                    snapshot.identities.len() as u64,
+                    snapshot.recent_evidence.len() as u64,
+                ),
+            );
+            if parent_event_id != 0 {
+                update = update.with_parent(parent_event_id);
+            }
+            self.audit.push(update);
+            return true;
+        }
+        self.record_other_fault(
+            u64::from(evidence_event.id),
+            observer_id as u64,
+            parent_event_id,
+        );
+        false
+    }
+
     /// Restores the learning ledger from the durable store. Returns the
     /// number of recovered entries.
     pub fn restore_learning(&mut self) -> Result<usize, PortError> {
@@ -1808,7 +1857,10 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
 
     fn rebuild_other_model(&mut self) {
         let relational = self.memory.recall(MemoryKind::Relational, 0, usize::MAX);
-        self.other_model.rebuild(&relational);
+        let invalid = self.other_model.rebuild(&relational);
+        for _ in 0..invalid {
+            self.record_other_fault(0, 0, 0);
+        }
     }
 
     fn record_other_world_event(&mut self, event: Event, world_meta: Option<&WorldEnvelopeMeta>) {
