@@ -46,6 +46,18 @@ impl WorkerProcess {
         let status = self.child.wait().expect("wait for worker");
         assert!(status.success(), "worker exited with {status}");
     }
+
+    fn kill(&mut self) {
+        self.child.kill().expect("kill maintenance worker");
+        let status = self.child.wait().expect("wait for killed worker");
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            assert_eq!(status.signal(), Some(9), "expected SIGKILL on Linux");
+        }
+        #[cfg(not(unix))]
+        assert!(!status.success(), "expected forced worker termination");
+    }
 }
 
 impl Drop for WorkerProcess {
@@ -100,6 +112,30 @@ fn worker_process_accepts_resumes_compacts_and_reports_status() {
     assert!(status.starts_with("ok\tlast_task_id=2\tpending=0\tjournal_bytes="));
     assert_eq!(worker.request("compact"), "ok\tcompacted=1");
     worker.quit();
+
+    let store = FileMemoryStore::new(&path).unwrap();
+    assert_eq!(store.last_task_id(), 2);
+    assert_eq!(store.replay(0).unwrap()[0].strength_bp, 7_000);
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(sidecar(&path));
+}
+
+#[test]
+fn worker_restart_after_sigkill_auto_resumes_pending_tasks() {
+    let path = temp_path();
+    {
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        store.write(record()).unwrap();
+    }
+    let mut worker = WorkerProcess::spawn(&path);
+    assert_eq!(worker.request("accept\t1,2"), "ok\taccepted=2\tpending=2");
+    worker.kill();
+    drop(worker);
+
+    let mut restarted = WorkerProcess::spawn(&path);
+    let status = restarted.request("status");
+    assert!(status.starts_with("ok\tlast_task_id=2\tpending=0\tjournal_bytes="));
+    restarted.quit();
 
     let store = FileMemoryStore::new(&path).unwrap();
     assert_eq!(store.last_task_id(), 2);
