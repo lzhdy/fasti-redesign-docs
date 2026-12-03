@@ -580,6 +580,7 @@ fn irreversible_high_risk_action_is_rejected_by_second_gate() {
 
     assert_eq!(runtime.stats().sandbox_action_failures, 1);
     assert_eq!(runtime.stats().sandbox_actions, 0);
+    assert_eq!(runtime.snapshot().output_len, 0);
     assert!(runtime.sandbox().unwrap().last_action_id().is_none());
 }
 

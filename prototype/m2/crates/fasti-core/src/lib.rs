@@ -19,6 +19,7 @@ pub mod runtime;
 pub mod sandbox;
 pub mod scheduler;
 pub mod somatic;
+pub mod world_boundary;
 
 pub use action::{ActionCandidate, ActionGate};
 pub use attention::{
@@ -72,15 +73,16 @@ pub use port_contracts::{
     all_port_contracts, ActionOutcome, ActionPort, AuditPort, EndocrinePort, InMemoryNeuralPort,
     InMemorySelfSocialPort, InMemoryWorldPort, MotivationPort, NeuralPort, PortContract,
     PortSideEffect, PortStatus, SelfSocialPort, SelfSocialQuery, SelfSocialSnapshot, SomaticPort,
-    TimeScale, WorldAction, WorldInput, WorldOutcome, WorldPort,
+    TimeScale,
 };
 pub use ports::{
     FaultMode, FaultingStore, FileMemoryStore, InMemoryStore, MaintenanceOutcome,
     MaintenanceResumeOutcome, MemoryStorePort, PortError,
 };
 pub use runtime::{
-    Runtime, RuntimeGoalError, RuntimeSnapshot, RuntimeStats, TickReport, DEFAULT_GOAL_CAPACITY,
-    DEFAULT_GOAL_HISTORY_CAPACITY, DEFAULT_PUMP_BATCH, OVERLOAD_HIGH_WATERMARK_PERCENT,
+    Runtime, RuntimeGoalError, RuntimeSnapshot, RuntimeStats, TickReport, WorldEventError,
+    DEFAULT_GOAL_CAPACITY, DEFAULT_GOAL_HISTORY_CAPACITY, DEFAULT_PUMP_BATCH,
+    OVERLOAD_HIGH_WATERMARK_PERCENT,
 };
 pub use sandbox::{
     DeterministicSandbox, SandboxError, SandboxEventKind, SandboxOutcome, SandboxZone,
@@ -88,3 +90,8 @@ pub use sandbox::{
 };
 pub use scheduler::{LaneId, MultiRateScheduler};
 pub use somatic::{SomaticField, SomaticSnapshot, SomaticState};
+pub use world_boundary::{
+    decode_world_envelope, encode_world_payload, WorldAction, WorldActionReceipt, WorldBoundary,
+    WorldEnvelopeMeta, WorldInput, WorldInputRequest, WorldObserverRole, WorldOutcome, WorldPort,
+    WORLD_PROTOCOL_VERSION,
+};

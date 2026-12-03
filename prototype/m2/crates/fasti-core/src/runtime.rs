@@ -1,5 +1,3 @@
-use std::collections::VecDeque;
-
 use crate::action::{ActionCandidate, ActionGate};
 use crate::attention::{
     Appraisal, AttentionCandidate, AttentionConfig, AttentionDecision, AttentionDecisionKind,
@@ -43,6 +41,13 @@ use crate::sandbox::{
 };
 use crate::scheduler::{LaneId, MultiRateScheduler};
 use crate::somatic::{SomaticField, SomaticSnapshot, SomaticState};
+use crate::world_boundary::{WorldBoundary, WorldInputRequest};
+
+#[derive(Debug)]
+pub enum WorldEventError {
+    Boundary(PortError),
+    Bus(PublishError),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RuntimeSnapshot {
@@ -204,8 +209,7 @@ pub struct Runtime<
     last_decision_explored: bool,
     audit: AuditRing,
     action_gate: ActionGate,
-    outputs: VecDeque<Event>,
-    output_capacity: usize,
+    world: WorldBoundary,
     progress_witness_generation: u64,
     stats: RuntimeStats,
     next_action_id: u32,
@@ -296,8 +300,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             last_decision_explored: false,
             audit: AuditRing::new(audit_capacity),
             action_gate: ActionGate,
-            outputs: VecDeque::with_capacity(bus_capacity),
-            output_capacity: bus_capacity,
+            world: WorldBoundary::new(bus_capacity),
             stats: RuntimeStats::default(),
             progress_witness_generation: 0,
             next_action_id: 1,
@@ -443,15 +446,15 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
     }
 
     pub fn outputs(&self) -> impl Iterator<Item = &Event> {
-        self.outputs.iter()
+        self.world.outputs()
     }
 
-    pub fn drain_outputs(&mut self) -> impl Iterator<Item = Event> + '_ {
-        self.outputs.drain(..)
+    pub fn drain_outputs(&mut self) -> impl Iterator<Item = Event> {
+        self.world.drain_outputs().into_iter()
     }
 
     pub fn output_capacity(&self) -> usize {
-        self.output_capacity
+        self.world.output_capacity()
     }
 
     pub fn stats(&self) -> RuntimeStats {
@@ -946,7 +949,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             hpa: self.endocrine.snapshot().hpa,
             motivation_pressure: self.motivation.pressure(),
             memory_len: self.memory.len(),
-            output_len: self.outputs.len(),
+            output_len: self.world.output_len(),
             audit_len: self.audit.len(),
             goal_len: self.goals.len(),
             active_goal_len: self.goals.active_len(),
@@ -974,21 +977,51 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
     pub fn inject_world_event(&mut self, threat: f64, content: u64) -> Event {
         match self.try_inject_world_event(threat, content) {
             Ok(event) => event,
-            Err(PublishError::Full(event) | PublishError::Disconnected(event)) => event,
+            Err(WorldEventError::Bus(
+                PublishError::Full(event) | PublishError::Disconnected(event),
+            )) => event,
+            Err(WorldEventError::Boundary(error)) => {
+                panic!("legacy inject_world_event requires a valid environment envelope: {error:?}")
+            }
         }
     }
 
+    /// Compatibility shim for M25/M26 numeric environment events.
+    ///
+    /// New external adapters should use [`Runtime::inject_world_envelope`],
+    /// which returns the same boundary validation errors without this legacy
+    /// numeric API shape.
     pub fn try_inject_world_event(
         &mut self,
         threat: f64,
         content: u64,
-    ) -> Result<Event, PublishError> {
-        let event = self.clock.make_event(
-            MODULE_WORLD,
-            MODULE_NEURAL,
-            KIND_WORLD_EVENT,
-            Payload::new(threat.to_bits(), content, 0, 0),
-        );
+    ) -> Result<Event, WorldEventError> {
+        let event = self
+            .admit_world_input(WorldInputRequest::environment(threat, content))
+            .map_err(WorldEventError::Boundary)?;
+        self.publish_world_event(event)
+            .map_err(WorldEventError::Bus)
+    }
+
+    pub fn inject_world_envelope(
+        &mut self,
+        request: WorldInputRequest,
+    ) -> Result<Event, PortError> {
+        let event = self.admit_world_input(request)?;
+        match self.publish_world_event(event) {
+            Ok(event) => Ok(event),
+            Err(PublishError::Full(event) | PublishError::Disconnected(event)) => Ok(event),
+        }
+    }
+
+    fn admit_world_input(&mut self, request: WorldInputRequest) -> Result<Event, PortError> {
+        let queued = self.world.inject(&mut self.clock, request)?;
+        let event = self.world.perceive_event().ok_or(PortError::Corrupted)?;
+        debug_assert_eq!(queued.id, event.id);
+        Ok(event)
+    }
+
+    fn publish_world_event(&mut self, event: Event) -> Result<Event, PublishError> {
         self.stats.world_events_injected += 1;
         let result = self.publisher.publish(event);
         match &result {
@@ -1118,16 +1151,34 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         match event.kind {
             KIND_WORLD_EVENT => self.handle_world_event(event),
             KIND_WORLD_ACTION => {
-                if self.output_capacity == 0 {
-                    self.stats.outputs_dropped += 1;
+                if let Err(error) = self.world.validate_action(&event) {
+                    match error {
+                        PortError::InvalidInput => self.stats.sandbox_action_failures += 1,
+                        _ => self.stats.outputs_dropped += 1,
+                    }
                     return;
                 }
-                if self.outputs.len() >= self.output_capacity {
-                    self.outputs.pop_front();
+                if !self.handle_sandbox_action(event) {
+                    return;
+                }
+                let receipt = match self.world.accept_action(event) {
+                    Ok(receipt) => receipt,
+                    Err(PortError::Capacity) => {
+                        self.stats.outputs_dropped += 1;
+                        return;
+                    }
+                    Err(PortError::InvalidInput) => {
+                        self.stats.sandbox_action_failures += 1;
+                        return;
+                    }
+                    Err(_) => {
+                        self.stats.outputs_dropped += 1;
+                        return;
+                    }
+                };
+                if receipt.evicted_output {
                     self.stats.outputs_dropped += 1;
                 }
-                self.outputs.push_back(event);
-                self.handle_sandbox_action(event);
             }
             _ => {}
         }
@@ -1794,17 +1845,18 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
 
     /// Decodes a published world action against the configured sandbox, runs the
     /// second safety gate, feeds the outcome back into the learning ledger, and
-    /// commits the resulting physical state. Without a sandbox configured the
-    /// action remains an audit/output entry only.
+    /// commits the resulting physical state. Returns `false` when the action is
+    /// not allowed to enter the world output queue; without a sandbox configured
+    /// the first-gated action remains an output-only audit envelope.
     ///
     /// The sandbox is `Copy`: the action executes against a detached candidate.
     /// The durable learning update and ledger `apply` both succeed before the
     /// real sandbox (and its `last_action_id` / `next_outcome_id`) is written
     /// back, so a store failure leaves the real sandbox untouched and the action
     /// can be retried without a `DuplicateAction`.
-    fn handle_sandbox_action(&mut self, event: Event) {
+    fn handle_sandbox_action(&mut self, event: Event) -> bool {
         let Some(original) = self.sandbox else {
-            return;
+            return true;
         };
         let mut candidate = original;
         let action_id = event.payload.word(0) as u32;
@@ -1817,7 +1869,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             None => {
                 self.stats.sandbox_action_failures += 1;
                 self.record_sandbox_fault(action_id as u64, event.payload.word(2));
-                return;
+                return false;
             }
         };
         let goal_id = match event.payload.word(3) {
@@ -1829,7 +1881,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         if !self.action_gate.authorize(gate_candidate) {
             self.stats.sandbox_action_failures += 1;
             self.record_sandbox_fault(action_id as u64, kind.code() as u64);
-            return;
+            return false;
         }
         let goal = goal_id.and_then(|id| self.goals.goal(id));
         // AdvanceGoal 必须指向存在且 Active 的目标；Proposed/Suspended/Completed/
@@ -1840,7 +1892,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             self.stats.sandbox_action_failures += 1;
             self.record_sandbox_fault(action_id as u64, kind.code() as u64);
             self.record_outcome_failure(event.id, action_id, kind, SandboxError::InvalidGoal);
-            return;
+            return true;
         }
         let goal_kind = goal.map(|candidate_goal| candidate_goal.kind);
         let now_ns = self.clock.now_ns();
@@ -1850,7 +1902,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
                 self.stats.sandbox_action_failures += 1;
                 self.record_sandbox_fault(action_id as u64, kind.code() as u64);
                 self.record_outcome_failure(event.id, action_id, kind, error);
-                return;
+                return true;
             }
         };
 
@@ -1879,7 +1931,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             // 预览未产生候选更新：记故障并返回，不写驱动、不推进学习水位。
             self.stats.learning_store_failures += 1;
             self.record_learning_fault(PortError::InvalidTask, feedback.outcome_id);
-            return;
+            return true;
         };
         match self.learning_store.append_learning_update(update) {
             Ok(true) => {}
@@ -1888,20 +1940,20 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
                 if !self.learning_store_matches(update) {
                     self.stats.learning_store_failures += 1;
                     self.record_learning_fault(PortError::Corrupted, update.outcome_id);
-                    return;
+                    return true;
                 }
             }
             Err(error) => {
                 self.stats.learning_store_failures += 1;
                 self.record_learning_fault(error, update.outcome_id);
-                return;
+                return true;
             }
         }
 
         // 驱动四区 + 目标进度/完成在同一副本账本内原子提交；失败时真实账本完全不变，
         // 学习 next_outcome_id 不推进，sandbox 不回写，重试不会双驱动或双进度。
         if self.commit_outcome_ledger(&outcome, &candidate).is_err() {
-            return;
+            return true;
         }
 
         let applied = match self.learning.apply(&feedback) {
@@ -1909,7 +1961,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             Err(_) => {
                 self.stats.learning_store_failures += 1;
                 self.record_learning_fault(PortError::Corrupted, feedback.outcome_id);
-                return;
+                return true;
             }
         };
 
@@ -1943,6 +1995,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             )
             .with_parent(event.id);
         self.audit.push(learning_event);
+        true
     }
 
     /// 原子提交驱动四区 + 目标进度/完成：克隆账本副本，在副本内按 sandbox 绝对水位镜像

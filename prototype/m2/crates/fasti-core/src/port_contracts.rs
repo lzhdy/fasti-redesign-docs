@@ -5,6 +5,7 @@ use crate::event::{Event, Payload};
 use crate::motivation::MotivationState;
 use crate::ports::PortError;
 use crate::somatic::{SomaticField, SomaticSnapshot, SomaticState};
+pub use crate::world_boundary::{WorldAction, WorldInput, WorldOutcome, WorldPort};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TimeScale {
@@ -63,9 +64,9 @@ pub fn all_port_contracts() -> &'static [PortContract] {
             time_scale: TimeScale::L1,
             side_effects: &[PortSideEffect::ExternalEffect, PortSideEffect::BoundedEvent],
             failure_semantics:
-                "非法载荷在边界拒绝；适配器不可用时返回 Unavailable，不写入内部状态。",
-            audit_event: "world.event",
-            status: PortStatus::Placeholder,
+                "M27 由 WorldBoundary 校验协议、观察者信封和有界队列；非法载荷在边界拒绝，不写入内部总线。",
+            audit_event: "world.event/world.action",
+            status: PortStatus::Implemented,
         },
         PortContract {
             name: "SomaticPort",
@@ -168,31 +169,6 @@ pub fn all_port_contracts() -> &'static [PortContract] {
             status: PortStatus::Implemented,
         },
     ]
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WorldInput {
-    pub source: u16,
-    pub kind: u16,
-    pub payload: Payload,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WorldAction {
-    pub candidate_id: u32,
-    pub kind: u16,
-    pub reversible: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WorldOutcome {
-    pub delivered: bool,
-    pub evidence: u64,
-}
-
-pub trait WorldPort {
-    fn perceive(&mut self) -> Result<Option<WorldInput>, PortError>;
-    fn act(&mut self, action: WorldAction) -> Result<WorldOutcome, PortError>;
 }
 
 #[derive(Debug, Default)]

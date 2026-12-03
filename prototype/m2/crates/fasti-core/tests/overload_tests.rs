@@ -1,13 +1,13 @@
-use fasti_core::{
-    Event, Payload, PublishError, Runtime, KIND_WORLD_ACTION, MODULE_NEURAL, MODULE_WORLD,
-};
+use fasti_core::{Event, Payload, Runtime, WorldEventError, MODULE_NEURAL, MODULE_WORLD};
+
+const NO_OP_EVENT_KIND: u16 = 9_999;
 
 #[test]
 fn overload_reports_drops_without_blocking() {
     let mut runtime = Runtime::new(1, 64, 16);
     assert!(runtime.try_inject_world_event(0.1, 1).is_ok());
     let error = runtime.try_inject_world_event(0.1, 2).unwrap_err();
-    assert!(matches!(error, PublishError::Full(_)));
+    assert!(matches!(error, WorldEventError::Bus(_)));
 
     let stats = runtime.stats();
     assert_eq!(stats.world_events_injected, 2);
@@ -52,7 +52,7 @@ fn pump_batch_limits_events_handled_per_call() {
                 0,
                 MODULE_WORLD,
                 MODULE_NEURAL,
-                KIND_WORLD_ACTION,
+                NO_OP_EVENT_KIND,
                 Payload::default(),
             ))
             .unwrap();

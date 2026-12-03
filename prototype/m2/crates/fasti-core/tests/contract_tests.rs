@@ -526,7 +526,13 @@ fn m26_port_contracts_register_expected_roles() {
         .filter(|contract| contract.status == PortStatus::Placeholder)
         .map(|contract| contract.name)
         .collect();
-    assert_eq!(placeholder, ["WorldPort", "NeuralPort", "SelfSocialPort"]);
+    assert_eq!(placeholder, ["NeuralPort", "SelfSocialPort"]);
+
+    let world = contracts
+        .iter()
+        .find(|contract| contract.name == "WorldPort")
+        .unwrap();
+    assert_eq!(world.status, PortStatus::Implemented);
 
     let audit = contracts
         .iter()
@@ -571,7 +577,7 @@ fn audit_observer_is_append_only_and_does_not_expose_mutation() {
 }
 
 #[test]
-fn placeholder_world_neural_self_social_do_not_claim_real_semantics() {
+fn remaining_placeholder_ports_and_world_test_double_do_not_claim_real_semantics() {
     let text = source_file("port_contracts.rs");
     for name in ["WorldPort", "NeuralPort", "SelfSocialPort"] {
         assert!(text.contains(name));

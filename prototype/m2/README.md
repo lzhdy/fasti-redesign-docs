@@ -49,6 +49,7 @@ prototype/m2/
 │   │   │   ├── event.rs       固定尺寸事件，热路径零堆分配
 │   │   │   ├── clock.rs       逻辑时钟、事件序号、因果父节点
 │   │   │   ├── bus.rs         有界非阻塞事件通道
+│   │   │   ├── world_boundary.rs M27 世界边界、外部信封、有界输入/输出队列
 │   │   │   ├── scheduler.rs   L0–L6 多速率调度
 │   │   │   ├── somatic.rs     躯体状态单一写者
 │   │   │   ├── endocrine.rs   HPA/HPT/社会通道慢变量
@@ -86,7 +87,7 @@ prototype/m2/
 │       └── tests/autonomy_tests.rs 确定性重放、恢复、故障注入、学习有效性与预算测试
 ├── benchmarks/                实机基准报告与原始输出
 ├── deploy/systemd/            内置监督器与 systemd 外部监督部署样例
-├── docs/                      运维手册、M26 端口契约与 CI 工单拆分
+├── docs/                      运维手册、M26 端口契约/CI 工单与 M27 世界边界工单
 └── scripts/                   Windows/Linux 验证、soak、Python IPC、维护进程基准与 M19 故障演练脚本
 ```
 
@@ -502,6 +503,14 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 ## M26 端口契约与第一版 CI（工单拆分）
 
 【实读】M26 工单见 [`docs/M26-WORK-ORDERS.md`](docs/M26-WORK-ORDERS.md)：先补齐 World/Somatic/Neural/Endocrine/Motivation/Action/SelfSocial/Audit 端口契约、写者隔离和静态依赖测试；第一版 CI 只跑 Linux `cargo fmt --check` 与 `cargo test --workspace`，基准、soak 和真实进程演练后置夜间/可选 job。M26 不实现世界边界实体、神经隔离实体，也不接真实模型或网络适配器。
+
+## M27 WorldBoundary 实体层（2026-12-03）
+
+【实读】M27 工单见 [`docs/M27-WORK-ORDERS.md`](docs/M27-WORK-ORDERS.md)。新增 `crates/fasti-core/src/world_boundary.rs`，把 M26 的 WorldPort 占位接成进程内确定性实体：有界外部输入队列、动作输出队列、环境/他者/观察者信封、协议版本、关联 ID、非法载荷拒绝和输出淘汰计数。Runtime 新增 `inject_world_envelope`，旧数值 API 保留为环境事件兼容入口；动作必须经过 ActionGate 首次授权和沙箱前二次门控，二次门控拒绝或无法识别的动作不进入输出队列。
+
+【实读】新增 `tests/world_boundary_tests.rs`，覆盖他者/观察者信封、非法输入不进总线/审计、旧数值 `try_*` API 边界错误不 panic、授权动作经输出边界、畸形动作拒绝和源码静态依赖禁区；M24 门控测试补充断言二次门控拒绝时输出队列为空。全量 `cargo fmt --all -- --check` 与 `cargo test --workspace` 通过：253 项测试、0 失败、0 跳过。
+
+【工程约束】当前 WorldBoundary 不是网络服务、硬件驱动、自然语言入口、多写者队列或认证边界；Other/Observer 只是外部角色信封，不代表他者心智、关系历史或自我模型已经落地。NeuralPort 与 SelfSocialPort 仍为 🔌 占位。
 
 ## 与 M1 的关系
 
