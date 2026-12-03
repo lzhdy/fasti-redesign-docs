@@ -1,5 +1,10 @@
 [workspace]
-members = ["crates/fasti-core", "crates/fasti-bench", "crates/fasti-maintenance"]
+members = [
+    "crates/fasti-core",
+    "crates/fasti-bench",
+    "crates/fasti-maintenance",
+    "crates/fasti-autonomy",
+]
 resolver = "2"
 
 [workspace.package]

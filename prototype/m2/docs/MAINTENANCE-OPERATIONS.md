@@ -226,6 +226,49 @@ M23 将世界事件路径从固定 observe 改为决策引擎选行动。建议�
 
 ### 13.4 文件学习存储
 
-`FileLearningStore` 文件头为 `FASTI-LEARNING-V1`，条目镜像 `E,` 行、追加更新 `U,` 行；追加按行同步，快照替换走临时文件 + `sync_all` + 原子 rename；追加日志达到 1,024 行后 best-effort 压缩为条目镜像，压缩失败保留高水位计数，下次追加再试。条目与近期更新窗口有界，但压缩失败被吞掉且当前没有 compaction failure 计数，持续失败时 `U` 行可能无界增长，需由外部运维监控日志大小。跨会话启动时调用 `Runtime::restore_learning()` 恢复学习水位与条目；沙箱本身不持久化，本地编号重启后从 1 开始。Sandbox Resource 没有自动恢复或 Rest 动作，长时间运行必须由外部 `inject_sandbox_event(Resource, ...)` 回补，否则会耗尽并持续产生负奖励。
+`FileLearningStore` 文件头为 `FASTI-LEARNING-V1`，条目镜像 `E,` 行、追加更新 `U,` 行；追加按行同步，快照替换走临时文件 + `sync_all` + 原子 rename；追加日志达到 1,024 行后 best-effort 压缩为条目镜像，压缩失败保留高水位计数，下次追加再试。条目与近期更新窗口有界，但压缩失败被吞掉且当前没有 compaction failure 计数，持续失败时 `U` 行可能无界增长，需由外部运维监控日志大小。跨会话启动时调用 `Runtime::restore_learning()` 恢复学习水位与条目；沙箱本身不持久化，本地编号重启后从 1 开始。Sandbox Resource 没有自动恢复或 Rest 动作，长时间运行必须由外部 `inject_sandbox_event(Resource, ...)` 回补，否则会耗尽并持续产生负奖励。M25 验收脚本同时通过慢路径 `Runtime::restore_energy(40.0)` 恢复躯体能量；只回补沙箱 Resource 而不恢复躯体能量，会让决策可用度持续下降并最终只剩 Wait/Sleep。
 
 【工程约束】学习文件仍属于 L5/独立维护进程持久化边界，不进入 L0/L1；同一学习文件必须维持单写者。沙箱是纯内存确定性假实现，不接大模型、自然语言、网络、真实机器人、多智能体或多写者；不宣称父目录 fsync、机器断电或文件系统掉数据后的持久性。
+
+## 14. M25 自主闭环 soak 运维
+
+### 14.1 运行入口
+
+`fasti-autonomy` 是独立验收工位，不是 L0/L1 常驻服务。短 soak 与 30 分钟 soak 命令：
+
+```bash
+cargo run --release -p fasti-autonomy -- --ticks 1000 --tick-ms 20 --restart-ms 140 --decision-ms 40 --goal-cooldown-ms 500 --state-dir /tmp/fasti-autonomy-smoke
+cargo run --release -p fasti-autonomy -- --duration-sec 1800 --tick-ms 100 --restart-sec 300 --decision-ms 1000 --goal-cooldown-sec 45 --progress-sec 60 --state-dir /tmp/fasti-autonomy-soak
+cargo run --release -p fasti-autonomy bench --iterations 20000 --state-dir /tmp/fasti-autonomy-bench
+```
+
+状态目录包含 `memory.fasti`、`goals.fasti`、`learning.fasti`。同一状态目录必须维持单写者，不得同时运行两个 soak 或多个 Runtime 写入。
+
+### 14.2 报告字段
+
+stdout 输出一行 JSON，stderr 按 `--progress-sec` 输出进度。重点字段：
+
+- `restarts`、`logical_duration_ms`、`wall_duration_ms`、`tick_overruns`、`max_tick_us`；
+- `accepted_goals`、`completed_goals`、`abandoned_goals`、`completed_transitions`、`lost_goals`、`duplicate_completions`；
+- `world_events`、`decisions`、`sandbox_actions`、`learning_updates`；
+- `audit_faults`、`sandbox_action_failures`、`goal_store_failures`、`learning_store_failures`、`memory_write_failures`；
+- `max_queue_len`、`max_output_len`、`max_audit_len`、`max_goal_len`、`max_memory_len`、`max_learning_entries`；
+- `max_rss_kb`、`max_state_bytes`、`trace_hash`、`final_zones`、`passed`。
+
+正常 soak 的 `passed=true` 要求：至少完成 1 个目标、0 丢失、0 重复完成、行动与学习非零、各容器不超过容量、0 审计/存储/沙箱行动故障。故障注入测试单独验证 `passed=false` 的故障场景不会崩溃，并检查 `KIND_AUDIT_FAULT`。
+
+M25 最终 30 分钟 soak 记录：18,000 tick、5 次重启、1,077 次行动与学习、40 目标全完成、0 丢失/重复/故障；峰值 RSS 2,404 KB、状态文件 139,562 B。另有 3 次 tick 超时、最大 tick 198.109 ms，说明慢路径文件 I/O 与宿主调度仍会产生尾延迟。
+
+### 14.3 重启与恢复排查
+
+- 重启时驱动先消费新增审计并汇总统计，再重新打开三份文件存储，调用 `restore_memory`、`restore_goals`、`restore_learning`，最后把逻辑时钟推进到重启前水位。
+- 若重开目标文件返回 `Corrupted`，保留现场并检查是否为完整坏行；只有末行撕裂可按规则恢复。M25 已修复「紧凑快照后继续追加 `T` 行」的合法格式被误判问题。
+- 沙箱四区不持久化，重启后从固定初始水位开始；`final_zones` 只代表最后一个会话段，不代表整个 soak 的沙箱历史。
+- 若 `tick_overruns` 持续增长，先检查文件系统延迟、磁盘空间和同机负载，不要通过跳过恢复或关闭审计来掩盖。
+- 若行动与学习计数停滞而逻辑时钟仍推进，检查躯体能量是否耗尽。`Resource` 四区水位正常不代表躯体能量足够；首次 M25 soak 在 60 秒后停在 21 次行动，根因即只回补 Resource 未恢复躯体能量。
+
+### 14.4 能量恢复慢路径
+
+`Runtime::restore_energy` 只用于维护或环境脚本，不进入 L0/L1。它拒绝负数和非有限值，按 100% 饱和恢复，并写 `KIND_SOMATIC_CHANGED` 审计；M25 环境脚本每 5 秒回补 5,000 bp Resource 与 40.0 躯体能量。不要把定时器直接当内生动机，也不要把该慢路径塞进认知 tick。
+
+【工程约束】`fasti-autonomy` 的文件读写发生在慢速验收/运维路径，不进入 L0/L1。该工位不提供网络服务、认证、多租户、多写者或断电级持久化承诺；30 分钟 soak 只代表当前云主机 Linux 环境。

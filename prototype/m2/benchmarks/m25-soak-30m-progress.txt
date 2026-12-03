@@ -1,0 +1,32 @@
+    Finished `release` profile [optimized] target(s) in 0.29s
+     Running `target/release/fasti-autonomy --duration-sec 1800 --tick-ms 100 --restart-sec 300 --decision-ms 1000 --goal-cooldown-sec 45 --progress-sec 60 --state-dir /tmp/fasti-m25-soak-state`
+autonomy progress: ticks=600 restarts=0 logical_s=60 actions=33 learning=33 goals=2 completed=2 queue=0 rss_kb=768
+autonomy progress: ticks=1200 restarts=0 logical_s=120 actions=69 learning=69 goals=3 completed=3 queue=0 rss_kb=896
+autonomy progress: ticks=1800 restarts=0 logical_s=180 actions=103 learning=103 goals=4 completed=4 queue=0 rss_kb=896
+autonomy progress: ticks=2400 restarts=0 logical_s=240 actions=141 learning=141 goals=6 completed=6 queue=0 rss_kb=1152
+autonomy progress: ticks=3000 restarts=0 logical_s=300 actions=174 learning=174 goals=7 completed=7 queue=0 rss_kb=1152
+autonomy progress: ticks=3600 restarts=1 logical_s=360 actions=209 learning=209 goals=8 completed=8 queue=0 rss_kb=964
+autonomy progress: ticks=4200 restarts=1 logical_s=420 actions=250 learning=250 goals=10 completed=10 queue=0 rss_kb=964
+autonomy progress: ticks=4800 restarts=1 logical_s=480 actions=285 learning=285 goals=11 completed=11 queue=0 rss_kb=1092
+autonomy progress: ticks=5400 restarts=1 logical_s=540 actions=321 learning=321 goals=12 completed=12 queue=0 rss_kb=1092
+autonomy progress: ticks=6000 restarts=1 logical_s=600 actions=357 learning=357 goals=14 completed=14 queue=0 rss_kb=1220
+autonomy progress: ticks=6600 restarts=2 logical_s=660 actions=392 learning=392 goals=15 completed=15 queue=0 rss_kb=868
+autonomy progress: ticks=7200 restarts=2 logical_s=720 actions=426 learning=426 goals=16 completed=16 queue=0 rss_kb=996
+autonomy progress: ticks=7800 restarts=2 logical_s=780 actions=467 learning=467 goals=18 completed=18 queue=0 rss_kb=1124
+autonomy progress: ticks=8400 restarts=2 logical_s=840 actions=503 learning=503 goals=19 completed=19 queue=0 rss_kb=1252
+autonomy progress: ticks=9000 restarts=2 logical_s=900 actions=538 learning=538 goals=20 completed=20 queue=0 rss_kb=1252
+autonomy progress: ticks=9600 restarts=3 logical_s=960 actions=573 learning=573 goals=22 completed=22 queue=0 rss_kb=1508
+autonomy progress: ticks=10200 restarts=3 logical_s=1020 actions=607 learning=607 goals=23 completed=23 queue=0 rss_kb=1636
+autonomy progress: ticks=10800 restarts=3 logical_s=1080 actions=643 learning=643 goals=24 completed=24 queue=0 rss_kb=1764
+autonomy progress: ticks=11400 restarts=3 logical_s=1140 actions=681 learning=681 goals=26 completed=26 queue=0 rss_kb=1764
+autonomy progress: ticks=12000 restarts=3 logical_s=1200 actions=718 learning=718 goals=27 completed=27 queue=0 rss_kb=1892
+autonomy progress: ticks=12600 restarts=4 logical_s=1260 actions=753 learning=753 goals=28 completed=28 queue=0 rss_kb=2020
+autonomy progress: ticks=13200 restarts=4 logical_s=1320 actions=789 learning=789 goals=30 completed=30 queue=0 rss_kb=2148
+autonomy progress: ticks=13800 restarts=4 logical_s=1380 actions=825 learning=825 goals=31 completed=31 queue=0 rss_kb=2276
+autonomy progress: ticks=14400 restarts=4 logical_s=1440 actions=859 learning=859 goals=32 completed=32 queue=0 rss_kb=2276
+autonomy progress: ticks=15000 restarts=4 logical_s=1500 actions=896 learning=896 goals=34 completed=34 queue=0 rss_kb=2276
+autonomy progress: ticks=15600 restarts=5 logical_s=1560 actions=933 learning=933 goals=35 completed=35 queue=0 rss_kb=2404
+autonomy progress: ticks=16200 restarts=5 logical_s=1620 actions=969 learning=969 goals=36 completed=36 queue=0 rss_kb=2404
+autonomy progress: ticks=16800 restarts=5 logical_s=1680 actions=1007 learning=1007 goals=38 completed=38 queue=0 rss_kb=2404
+autonomy progress: ticks=17400 restarts=5 logical_s=1740 actions=1041 learning=1041 goals=39 completed=39 queue=0 rss_kb=2404
+autonomy progress: ticks=18000 restarts=5 logical_s=1800 actions=1077 learning=1077 goals=40 completed=40 queue=0 rss_kb=2404

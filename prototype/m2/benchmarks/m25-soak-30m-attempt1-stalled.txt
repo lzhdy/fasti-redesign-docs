@@ -1,0 +1,6 @@
+    Finished `release` profile [optimized] target(s) in 0.17s
+     Running `target/release/fasti-autonomy --duration-sec 1800 --tick-ms 100 --restart-sec 300 --decision-ms 1000 --goal-cooldown-sec 45 --progress-sec 60 --state-dir /tmp/fasti-m25-soak-state`
+autonomy progress: ticks=600 restarts=0 logical_s=60 actions=21 learning=21 goals=2 completed=1 queue=0 rss_kb=640
+autonomy progress: ticks=1200 restarts=0 logical_s=120 actions=21 learning=21 goals=2 completed=1 queue=0 rss_kb=768
+autonomy progress: ticks=1800 restarts=0 logical_s=180 actions=21 learning=21 goals=2 completed=1 queue=0 rss_kb=896
+autonomy progress: ticks=2400 restarts=0 logical_s=240 actions=21 learning=21 goals=2 completed=1 queue=0 rss_kb=1024

@@ -1022,6 +1022,27 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         }
     }
 
+    /// Restores somatic energy from an external maintenance event.
+    ///
+    /// This is intentionally a slow-path API: it writes an audit event and is
+    /// never called by L0/L1. Negative or non-finite amounts are rejected.
+    pub fn restore_energy(&mut self, amount: f32) {
+        if self.somatic.restore_energy(amount).is_ok() {
+            let event = self.clock.make_event(
+                MODULE_SOMATIC,
+                MODULE_BRAIN,
+                crate::event::KIND_SOMATIC_CHANGED,
+                Payload::new(
+                    (SomaticField::Energy as u64) << 32 | amount.to_bits() as u64,
+                    0,
+                    0,
+                    0,
+                ),
+            );
+            self.audit.push(event);
+        }
+    }
+
     pub fn tick(&mut self, now_ns: u64) -> TickReport {
         let due_lanes = self.scheduler.poll(now_ns);
         let lane = due_lanes.iter().flatten().next().copied();

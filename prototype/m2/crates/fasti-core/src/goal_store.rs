@@ -373,7 +373,7 @@ fn parse_snapshot(text: &str, history_capacity: usize) -> Result<GoalLedgerSnaps
                 }
                 snapshot.transitions.push(transition);
             }
-            "T" if !compact && fields.len() == 30 => {
+            "T" if fields.len() == 30 => {
                 let transition = parse_transition(&fields[1..10])?;
                 let goal = parse_goal(&fields[10..25])?;
                 let drives = parse_drives(&fields[25..30])?;
@@ -623,8 +623,19 @@ mod tests {
         reopened.replace_goal_snapshot(&snapshot).unwrap();
         drop(reopened);
 
-        let reopened = FileGoalStore::new(&path).unwrap();
+        let mut reopened = FileGoalStore::new(&path).unwrap();
         assert_eq!(reopened.snapshot().unwrap().goals[0].version, 2);
+        ledger.record_progress(1, 100, 3, 3, 44).unwrap();
+        let progressed = ledger.transitions().last().unwrap().clone();
+        reopened
+            .append_goal_transition(&progressed, ledger.goal(1).unwrap(), ledger.drives())
+            .unwrap();
+        drop(reopened);
+
+        let reopened = FileGoalStore::new(&path).unwrap();
+        let snapshot = reopened.snapshot().unwrap();
+        assert_eq!(snapshot.goals[0].version, 3);
+        assert_eq!(snapshot.goals[0].progress_bp, 100);
         let _ = std::fs::remove_file(&path);
     }
 

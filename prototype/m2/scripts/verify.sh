@@ -36,6 +36,34 @@ if [ "$sandbox_actions" -lt 2000 ] || [ "$learning_updates" -lt 2000 ]; then
 fi
 echo "SANDBOX SMOKE: iterations=20000 sandbox_actions=${sandbox_actions} learning_updates=${learning_updates} OK"
 
+# M25 自主闭环短 soak：精确 1000 tick，覆盖目标完成、学习、环境事件、重启恢复与有界性。
+AUTONOMY_OUT="$(mktemp)"
+AUTONOMY_STATE="$(mktemp -d)"
+trap 'rm -f "$SANDBOX_OUT" "$AUTONOMY_OUT"; rm -rf "$AUTONOMY_STATE"' EXIT
+cargo run --release -p fasti-autonomy -- --ticks 1000 --tick-ms 20 --restart-ms 140 --decision-ms 40 --goal-cooldown-ms 500 --progress-sec 3600 --state-dir "$AUTONOMY_STATE" | tee "$AUTONOMY_OUT"
+python3 - "$AUTONOMY_OUT" <<'PY'
+import json, sys
+report = json.load(open(sys.argv[1], encoding="utf-8"))
+assert report["passed"] is True, report
+assert report["restarts"] > 0, report
+assert report["lost_goals"] == 0, report
+assert report["duplicate_completions"] == 0, report
+assert report["sandbox_actions"] > 0 and report["learning_updates"] > 0, report
+print("AUTONOMY SMOKE: restart/recovery/bounds OK")
+PY
+
+# M25 L2/L3 tick 微基准：L2 p99 < 50ms，L3 p99 < 100ms。
+BENCH_OUT="$(mktemp)"
+trap 'rm -f "$SANDBOX_OUT" "$AUTONOMY_OUT" "$BENCH_OUT"; rm -rf "$AUTONOMY_STATE"' EXIT
+cargo run --release -p fasti-autonomy bench --iterations 20000 --state-dir "$AUTONOMY_STATE" | tee "$BENCH_OUT"
+python3 - "$BENCH_OUT" <<'PY'
+import json, sys
+report = json.load(open(sys.argv[1], encoding="utf-8"))
+assert report["cognitive_tick"]["p99_ns"] < 50_000_000, report
+assert report["regulation_tick"]["p99_ns"] < 100_000_000, report
+print("AUTONOMY BENCH: L2/L3 budgets OK")
+PY
+
 cargo build --release -p fasti-maintenance --bins
 python3 scripts/maintenance_client.py --self-test
 python3 scripts/bench-python-maintenance.py --self-test

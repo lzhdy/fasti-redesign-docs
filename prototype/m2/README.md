@@ -79,6 +79,10 @@ prototype/m2/
 │       │                          监督器状态只读查询入口
 │       └── src/bin/fasti-maintenancectl.rs
 │                                  start/stop/status 运维入口
+│   └── fasti-autonomy/
+│       ├── src/lib.rs              M25 自主闭环驱动、重启恢复、trace hash 与 L2/L3 基准
+│       ├── src/main.rs             soak/bench CLI
+│       └── tests/autonomy_tests.rs 确定性重放、恢复、故障注入、学习有效性与预算测试
 ├── benchmarks/                实机基准报告与原始输出
 ├── deploy/systemd/            内置监督器与 systemd 外部监督部署样例
 ├── docs/                      L5 维护子系统运维手册
@@ -191,6 +195,21 @@ cargo run --release -p fasti-bench -- --mode sandbox --iterations 20000
 ```
 
 烟测要求输出包含 `iterations=20000`，且 `sandbox_actions`、`learning_updates` 与迭代数同量级；若计数仍停留在个位数/低十位（Runtime 空转模式），判定基准未覆盖真实行动与学习路径，不得视为通过。
+
+M25 自主闭环短 soak 与 L2/L3 tick 基准：
+
+```bash
+cargo run --release -p fasti-autonomy -- --ticks 1000 --tick-ms 20 --restart-ms 140 --decision-ms 40 --goal-cooldown-ms 500 --state-dir /tmp/fasti-autonomy-smoke
+cargo run --release -p fasti-autonomy bench --iterations 20000 --state-dir /tmp/fasti-autonomy-bench
+```
+
+30 分钟真实 soak：
+
+```bash
+cargo run --release -p fasti-autonomy -- --duration-sec 1800 --tick-ms 100 --restart-sec 300 --decision-ms 1000 --goal-cooldown-sec 45 --progress-sec 60 --state-dir /tmp/fasti-autonomy-soak
+```
+
+`fasti-autonomy` 只通过 Runtime 公开 API 注入环境事件、提议/激活目标、执行 tick/pump 和恢复文件存储；定时器不直接生成目标。输出 JSON 包含目标、行动、学习、故障、队列/审计/学习容量、RSS、状态文件字节数和 trace hash。
 
 L5 独立维护进程与 Python 编排：
 
@@ -462,6 +481,16 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】222 项测试及全量 `verify.sh` 通过；20,000 次沙箱+学习 Release 基准连续 3 轮均执行 20,000 次真实动作与学习更新，p50 为 0.429–0.434 μs、p95 为 0.529–0.629 μs、p99 为 0.656–0.740 μs、吞吐为 1.91–1.99 M 次/秒。详细报告与原始输出见 `benchmarks/2026-12-03-m24-sandbox-learning.md` 和 `benchmarks/2026-12-03-m24-sandbox-bench-runs.txt`。
 
 【工程约束】沙箱是纯内存确定性假实现，不接大模型、自然语言、网络、真实机器人、多智能体或多写者；文件学习端口仍只作为 L5/独立维护进程的持久化边界，不进入 L0/L1 热路径，不宣称父目录 fsync 或断电级持久化。Sandbox Resource 没有自动恢复或 Rest 动作，长时间运行必须由外部 `inject_sandbox_event(Resource, ...)` 回补；当前实现不是资源自持闭环。
+
+## M25 自主闭环验收与阶段收口（2026-12-03）
+
+【实读】新增独立 `fasti-autonomy` 验收工位，使用记忆/目标/学习三文件存储与确定性沙箱。驱动只通过 Runtime 公开 API 工作：每 5 秒资源回补、7 秒新证据、19 秒威胁、31 秒维护事件，1 秒周期决策，45 秒目标冷却；每 300 秒从文件恢复目标、学习水位与逻辑时钟。定时器只注入环境事件，不直接生成目标；目标来源仅 `InternalDrive`、`WorldEvent`、`Maintenance`。
+
+【实读】M25 暴露并修复三个跨模块问题：紧凑目标快照后继续追加 `T` 过渡行会导致重开 `Corrupted`；同一 tick 先周期决策再处理世界事件，可能让已完成目标收到第二个动作并触发 `InvalidGoal`；首次 30 分钟 soak 在 60 秒后因躯体能量耗尽导致行动停滞，随后新增慢路径 `Runtime::restore_energy` 并由环境脚本每 5 秒恢复躯体能量。另修复验收 trace hash 只覆盖最后一个事件的问题，改为全审计事件链式哈希。修复与回归测试已纳入 `fasti-core` 和 `fasti-autonomy`。
+
+【实读】229 项测试及全量 `verify.sh` 通过。M25 1000 tick 短 soak 完成 142 次重启、40 个目标全部完成、86 次沙箱行动与学习更新，0 目标丢失、0 重复完成、0 审计/存储/行动失败。30 分钟真实 soak 完成 18,000 tick、5 次重启、1,077 次沙箱行动与学习更新、40 个目标全部完成、0 丢失、0 重复完成、0 故障，`passed=true`；峰值审计 7,435、目标 40、记忆 1,428、学习 63、RSS 2,404 KB、状态文件 139,562 B。确定性重放得到相同 trace hash；记忆故障注入被审计且闭环继续；固定情境晚期预测误差低于早期。L2 cognitive tick p99 为 1,821 ns，L3 regulation tick p99 为 1,893,082 ns。详细结果见 `benchmarks/2026-12-03-m25-autonomy.md` 与 `benchmarks/m25-soak-30m.json`；M21–M25 阶段总结见 `benchmarks/2026-12-03-m21-m25-phase-summary.md`。
+
+【工程约束】沙箱四区仍是纯内存状态，重启后从固定初始水位开始；M25 验证目标、学习水位与逻辑时间恢复，不宣称沙箱断电级持久化。文件存储维持单写者，不进入 L0/L1，不接大模型、自然语言、网络、真实机器人、多智能体、多写者或多租户。
 
 ## 与 M1 的关系
 

@@ -13,6 +13,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fasti-autonomy"
+version = "0.1.0"
+dependencies = [
+ "fasti-core",
+]
+
+[[package]]
 name = "fasti-bench"
 version = "0.1.0"
 dependencies = [

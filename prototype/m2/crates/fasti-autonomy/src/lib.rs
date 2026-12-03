@@ -1,0 +1,887 @@
+//! M25 autonomy acceptance driver.
+//!
+//! The driver is deliberately outside `fasti-core`: it scripts world events,
+//! proposes goals through the public Runtime API, samples bounded resources,
+//! and restarts from the durable stores. It is an acceptance harness, not an
+//! L0/L1 runtime component.
+
+use std::collections::BTreeSet;
+use std::error::Error;
+use std::fmt;
+use std::fs;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use fasti_core::{
+    ActionKind, DeterministicSandbox, FileGoalStore, FileLearningStore, FileMemoryStore, GoalDraft,
+    GoalKind, GoalOrigin, GoalStatus, GoalTransitionKind, LearningFeedback, LearningLedger,
+    PortError, Runtime, RuntimeGoalError, RuntimeStats, SandboxEventKind, SandboxZoneKind,
+    DEFAULT_GOAL_CAPACITY, DEFAULT_LEARNING_CAPACITY, KIND_AUDIT_FAULT, KIND_GOAL_PROPOSED,
+    KIND_GOAL_TRANSITION,
+};
+
+const NS_PER_MS: u128 = 1_000_000;
+const NS_PER_SEC: u128 = 1_000_000_000;
+
+#[derive(Clone, Debug)]
+pub struct AutonomyConfig {
+    pub duration: Duration,
+    pub tick_interval: Duration,
+    pub restart_interval: Duration,
+    pub decision_interval: Duration,
+    pub goal_cooldown: Duration,
+    pub progress_interval: Duration,
+    pub state_dir: PathBuf,
+    pub seed: u64,
+    pub bus_capacity: usize,
+    pub audit_capacity: usize,
+    pub memory_capacity: usize,
+    pub require_completion: bool,
+}
+
+impl Default for AutonomyConfig {
+    fn default() -> Self {
+        Self {
+            duration: Duration::from_secs(1_800),
+            tick_interval: Duration::from_millis(100),
+            restart_interval: Duration::from_secs(300),
+            decision_interval: Duration::from_secs(1),
+            goal_cooldown: Duration::from_secs(45),
+            progress_interval: Duration::from_secs(60),
+            state_dir: PathBuf::from("fasti-autonomy-state"),
+            seed: 42,
+            bus_capacity: 256,
+            audit_capacity: 8_192,
+            memory_capacity: 4_096,
+            require_completion: true,
+        }
+    }
+}
+
+impl AutonomyConfig {
+    fn tick_ns(&self) -> u64 {
+        (self.tick_interval.as_nanos() / NS_PER_MS * NS_PER_MS) as u64
+    }
+
+    fn decision_ns(&self) -> u64 {
+        (self.decision_interval.as_nanos() / NS_PER_MS * NS_PER_MS) as u64
+    }
+
+    fn restart_ticks(&self) -> u64 {
+        if self.restart_interval.is_zero() {
+            0
+        } else {
+            (self.restart_interval.as_nanos() / self.tick_interval.as_nanos().max(1)) as u64
+        }
+    }
+
+    fn goal_cooldown_ns(&self) -> u64 {
+        self.goal_cooldown.as_nanos() as u64
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AutonomyReport {
+    pub ticks: u64,
+    pub restarts: u64,
+    pub logical_duration_ms: u128,
+    pub wall_duration_ms: u128,
+    pub tick_overruns: u64,
+    pub max_tick_us: u128,
+    pub world_events: u64,
+    pub decisions: u64,
+    pub sandbox_actions: u64,
+    pub sandbox_action_failures: u64,
+    pub learning_updates: u64,
+    pub goal_proposals: u64,
+    pub goal_transitions: u64,
+    pub goal_store_failures: u64,
+    pub learning_store_failures: u64,
+    pub memory_write_failures: u64,
+    pub attention_sleeps: u64,
+    pub decision_safety_denied: u64,
+    pub audit_faults: u64,
+    pub accepted_goals: usize,
+    pub completed_goals: usize,
+    pub abandoned_goals: usize,
+    pub completed_transitions: u64,
+    pub duplicate_completions: u64,
+    pub lost_goals: usize,
+    pub max_queue_len: usize,
+    pub max_output_len: usize,
+    pub max_audit_len: usize,
+    pub max_goal_len: usize,
+    pub max_memory_len: usize,
+    pub max_learning_entries: usize,
+    pub max_rss_kb: u64,
+    pub max_state_bytes: u64,
+    pub trace_hash: u64,
+    pub final_zones: Option<[u16; 4]>,
+    pub passed: bool,
+}
+
+impl AutonomyReport {
+    pub fn to_json(&self) -> String {
+        format!(
+            concat!(
+                "{{\"ticks\":{},\"restarts\":{},\"logical_duration_ms\":{},\"wall_duration_ms\":{},",
+                "\"tick_overruns\":{},\"max_tick_us\":{},\"world_events\":{},\"decisions\":{},",
+                "\"sandbox_actions\":{},\"sandbox_action_failures\":{},\"learning_updates\":{},",
+                "\"goal_proposals\":{},\"goal_transitions\":{},\"goal_store_failures\":{},",
+                "\"learning_store_failures\":{},\"memory_write_failures\":{},\"attention_sleeps\":{},",
+                "\"decision_safety_denied\":{},\"audit_faults\":{},\"accepted_goals\":{},",
+                "\"completed_goals\":{},\"abandoned_goals\":{},\"completed_transitions\":{},",
+                "\"duplicate_completions\":{},\"lost_goals\":{},\"max_queue_len\":{},",
+                "\"max_output_len\":{},\"max_audit_len\":{},\"max_goal_len\":{},\"max_memory_len\":{},",
+                "\"max_learning_entries\":{},\"max_rss_kb\":{},\"max_state_bytes\":{},\"trace_hash\":{},",
+                "\"final_zones\":{},\"passed\":{}}}"
+            ),
+            self.ticks,
+            self.restarts,
+            self.logical_duration_ms,
+            self.wall_duration_ms,
+            self.tick_overruns,
+            self.max_tick_us,
+            self.world_events,
+            self.decisions,
+            self.sandbox_actions,
+            self.sandbox_action_failures,
+            self.learning_updates,
+            self.goal_proposals,
+            self.goal_transitions,
+            self.goal_store_failures,
+            self.learning_store_failures,
+            self.memory_write_failures,
+            self.attention_sleeps,
+            self.decision_safety_denied,
+            self.audit_faults,
+            self.accepted_goals,
+            self.completed_goals,
+            self.abandoned_goals,
+            self.completed_transitions,
+            self.duplicate_completions,
+            self.lost_goals,
+            self.max_queue_len,
+            self.max_output_len,
+            self.max_audit_len,
+            self.max_goal_len,
+            self.max_memory_len,
+            self.max_learning_entries,
+            self.max_rss_kb,
+            self.max_state_bytes,
+            self.trace_hash,
+            self.final_zones
+                .map(|zones| format!("[{},{},{},{}]", zones[0], zones[1], zones[2], zones[3]))
+                .unwrap_or_else(|| "null".to_string()),
+            self.passed,
+        )
+    }
+}
+
+#[derive(Debug)]
+pub enum AutonomyError {
+    Io(String),
+    Port(PortError),
+    Goal(String),
+    InvalidConfig(&'static str),
+}
+
+impl fmt::Display for AutonomyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(message) => write!(f, "autonomy I/O error: {message}"),
+            Self::Port(error) => write!(f, "autonomy port error: {error:?}"),
+            Self::Goal(message) => write!(f, "autonomy goal error: {message}"),
+            Self::InvalidConfig(message) => write!(f, "invalid autonomy config: {message}"),
+        }
+    }
+}
+
+impl Error for AutonomyError {}
+
+impl From<PortError> for AutonomyError {
+    fn from(error: PortError) -> Self {
+        Self::Port(error)
+    }
+}
+
+impl From<RuntimeGoalError> for AutonomyError {
+    fn from(error: RuntimeGoalError) -> Self {
+        Self::Goal(format!("{error:?}"))
+    }
+}
+
+#[derive(Default)]
+struct Totals {
+    world_events: u64,
+    decisions: u64,
+    sandbox_actions: u64,
+    sandbox_action_failures: u64,
+    learning_updates: u64,
+    goal_proposals: u64,
+    goal_transitions: u64,
+    goal_store_failures: u64,
+    learning_store_failures: u64,
+    memory_write_failures: u64,
+    attention_sleeps: u64,
+    decision_safety_denied: u64,
+}
+
+impl Totals {
+    fn absorb(&mut self, stats: RuntimeStats) {
+        self.world_events += stats.world_events_injected;
+        self.decisions += stats.decisions;
+        self.sandbox_actions += stats.sandbox_actions;
+        self.sandbox_action_failures += stats.sandbox_action_failures;
+        self.learning_updates += stats.learning_updates;
+        self.goal_proposals += stats.goal_proposals;
+        self.goal_transitions += stats.goal_transitions;
+        self.goal_store_failures += stats.goal_store_failures;
+        self.learning_store_failures += stats.learning_store_failures;
+        self.memory_write_failures += stats.memory_write_failures;
+        self.attention_sleeps += stats.attention_sleeps;
+        self.decision_safety_denied += stats.decision_safety_denied;
+    }
+}
+
+type PersistentRuntime = Runtime<FileMemoryStore, FileGoalStore, FileLearningStore>;
+
+struct Session {
+    runtime: PersistentRuntime,
+    memory_path: PathBuf,
+    goal_path: PathBuf,
+    learning_path: PathBuf,
+}
+
+impl Session {
+    fn new(config: &AutonomyConfig) -> Result<Self, AutonomyError> {
+        fs::create_dir_all(&config.state_dir)
+            .map_err(|error| AutonomyError::Io(error.to_string()))?;
+        let memory_path = config.state_dir.join("memory.fasti");
+        let goal_path = config.state_dir.join("goals.fasti");
+        let learning_path = config.state_dir.join("learning.fasti");
+        let memory_store = FileMemoryStore::new(&memory_path)
+            .map_err(|error| AutonomyError::Io(format!("open memory store: {error:?}")))?;
+        let goal_store = FileGoalStore::new(&goal_path)
+            .map_err(|error| AutonomyError::Io(format!("open goal store: {error:?}")))?;
+        let learning_store = FileLearningStore::new(&learning_path)
+            .map_err(|error| AutonomyError::Io(format!("open learning store: {error:?}")))?;
+        let runtime = Runtime::with_all_stores(
+            config.bus_capacity,
+            config.audit_capacity,
+            config.memory_capacity,
+            memory_store,
+            goal_store,
+            learning_store,
+        )
+        .with_sandbox(DeterministicSandbox::with_levels(8_000, 0, 1_500, 500));
+        let mut session = Self {
+            runtime,
+            memory_path,
+            goal_path,
+            learning_path,
+        };
+        session
+            .runtime
+            .restore_memory()
+            .map_err(|error| AutonomyError::Io(format!("restore memory: {error:?}")))?;
+        session
+            .runtime
+            .restore_goals()
+            .map_err(|error| AutonomyError::Io(format!("restore goals: {error:?}")))?;
+        session
+            .runtime
+            .restore_learning()
+            .map_err(|error| AutonomyError::Io(format!("restore learning: {error:?}")))?;
+        Ok(session)
+    }
+
+    fn state_bytes(&self) -> u64 {
+        [&self.memory_path, &self.goal_path, &self.learning_path]
+            .into_iter()
+            .filter_map(|path| fs::metadata(path).ok())
+            .map(|metadata| metadata.len())
+            .sum()
+    }
+}
+
+struct AutonomyDriver {
+    config: AutonomyConfig,
+    session: Session,
+    logical_now_ns: u64,
+    ticks: u64,
+    restarts: u64,
+    totals: Totals,
+    trace_hash: u64,
+    last_audit_id: u32,
+    accepted_goal_ids: BTreeSet<u64>,
+    completed_transitions: u64,
+    abandoned_transitions: u64,
+    audit_faults: u64,
+    max_queue_len: usize,
+    max_output_len: usize,
+    max_audit_len: usize,
+    max_goal_len: usize,
+    max_memory_len: usize,
+    max_learning_entries: usize,
+    max_rss_kb: u64,
+    max_state_bytes: u64,
+    max_tick_us: u128,
+    tick_overruns: u64,
+    last_goal_at_ns: Option<u64>,
+    content_id: u64,
+}
+
+impl AutonomyDriver {
+    fn new(config: AutonomyConfig) -> Result<Self, AutonomyError> {
+        if config.tick_interval.is_zero() {
+            return Err(AutonomyError::InvalidConfig("tick interval must be > 0"));
+        }
+        if config.decision_interval.is_zero() {
+            return Err(AutonomyError::InvalidConfig(
+                "decision interval must be > 0",
+            ));
+        }
+        let session = Session::new(&config)?;
+        let mut trace = std::collections::hash_map::DefaultHasher::new();
+        config.seed.hash(&mut trace);
+        Ok(Self {
+            config,
+            session,
+            logical_now_ns: 0,
+            ticks: 0,
+            restarts: 0,
+            totals: Totals::default(),
+            trace_hash: trace.finish(),
+            last_audit_id: 0,
+            accepted_goal_ids: BTreeSet::new(),
+            completed_transitions: 0,
+            abandoned_transitions: 0,
+            audit_faults: 0,
+            max_queue_len: 0,
+            max_output_len: 0,
+            max_audit_len: 0,
+            max_goal_len: 0,
+            max_memory_len: 0,
+            max_learning_entries: 0,
+            max_rss_kb: 0,
+            max_state_bytes: 0,
+            max_tick_us: 0,
+            tick_overruns: 0,
+            last_goal_at_ns: None,
+            content_id: 1,
+        })
+    }
+
+    fn run_ticks(
+        mut self,
+        tick_count: u64,
+        realtime: bool,
+    ) -> Result<AutonomyReport, AutonomyError> {
+        let start = Instant::now();
+        let restart_ticks = self.config.restart_ticks();
+        let progress_ticks = (self.config.progress_interval.as_nanos()
+            / self.config.tick_interval.as_nanos().max(1))
+        .max(1) as u64;
+        for tick in 0..tick_count {
+            if restart_ticks > 0 && tick > 0 && tick % restart_ticks == 0 {
+                self.restart()?;
+            }
+            self.tick()?;
+            if realtime {
+                let target = start + self.config.tick_interval * (tick as u32 + 1);
+                let now = Instant::now();
+                if now < target {
+                    thread::sleep(target - now);
+                }
+            }
+            if progress_ticks > 0 && self.ticks % progress_ticks == 0 {
+                self.print_progress();
+            }
+        }
+        self.finish(start)
+    }
+
+    fn tick(&mut self) -> Result<(), AutonomyError> {
+        let tick_start = Instant::now();
+        let tick_ns = self.config.tick_ns();
+        self.logical_now_ns = self.logical_now_ns.saturating_add(tick_ns);
+        let now_ns = self.logical_now_ns;
+        let runtime_now = self.session.runtime.clock().now_ns();
+        if runtime_now < now_ns {
+            self.session.runtime.advance_ns(now_ns - runtime_now);
+        }
+
+        self.script_environment(now_ns);
+        self.ensure_goal(now_ns)?;
+        self.session.runtime.tick(now_ns);
+        self.session.runtime.pump();
+        if self.config.decision_ns() > 0 && now_ns % self.config.decision_ns() == 0 {
+            self.session.runtime.decide_now();
+            self.session.runtime.pump();
+        }
+        for _ in self.session.runtime.drain_outputs() {}
+        self.collect_audit();
+        self.sample();
+
+        self.ticks += 1;
+        let elapsed = tick_start.elapsed();
+        self.max_tick_us = self.max_tick_us.max(elapsed.as_micros());
+        if elapsed > self.config.tick_interval {
+            self.tick_overruns += 1;
+        }
+        Ok(())
+    }
+
+    fn script_environment(&mut self, now_ns: u64) {
+        let sec = NS_PER_SEC as u64;
+        if now_ns % (5 * sec) == 0 {
+            self.session
+                .runtime
+                .inject_sandbox_event(SandboxEventKind::Resource, 5_000);
+            self.session.runtime.restore_energy(40.0);
+        }
+        if now_ns % (7 * sec) == 0 {
+            self.session
+                .runtime
+                .inject_world_event(0.0, self.content_id);
+            self.content_id += 1;
+        }
+        if now_ns % (19 * sec) == 0 {
+            self.session
+                .runtime
+                .inject_world_event(0.65, self.content_id);
+            self.content_id += 1;
+        }
+        if now_ns % (31 * sec) == 0 {
+            self.session
+                .runtime
+                .inject_sandbox_event(SandboxEventKind::Maintenance, 4_000);
+        }
+    }
+
+    fn ensure_goal(&mut self, now_ns: u64) -> Result<(), AutonomyError> {
+        if self
+            .session
+            .runtime
+            .goals()
+            .goals()
+            .any(|goal| goal.status == GoalStatus::Active)
+        {
+            return Ok(());
+        }
+        if self
+            .last_goal_at_ns
+            .is_some_and(|last| now_ns.saturating_sub(last) < self.config.goal_cooldown_ns())
+        {
+            return Ok(());
+        }
+
+        let sandbox = self
+            .session
+            .runtime
+            .sandbox()
+            .expect("autonomy driver configures a sandbox");
+        let threat = sandbox.zone(SandboxZoneKind::Threat).level_bp;
+        let uncertainty = sandbox.zone(SandboxZoneKind::Uncertainty).level_bp;
+        let maintenance = sandbox.zone(SandboxZoneKind::Maintenance).level_bp;
+        let resource = sandbox.zone(SandboxZoneKind::Resource).level_bp;
+        let (kind, origin, priority) = if threat >= 3_000 {
+            (GoalKind::Safety, GoalOrigin::WorldEvent, 9_000)
+        } else if maintenance >= 3_000 {
+            (GoalKind::Maintenance, GoalOrigin::Maintenance, 8_000)
+        } else if uncertainty >= 3_000 {
+            (GoalKind::Exploration, GoalOrigin::WorldEvent, 7_000)
+        } else if resource < 3_000 {
+            (GoalKind::Resource, GoalOrigin::InternalDrive, 8_500)
+        } else {
+            let kinds = [
+                GoalKind::Exploration,
+                GoalKind::Capability,
+                GoalKind::Resource,
+            ];
+            let index = (self.accepted_goal_ids.len() % kinds.len()) as usize;
+            (kinds[index], GoalOrigin::InternalDrive, 6_000)
+        };
+        let draft = GoalDraft {
+            kind,
+            origin,
+            priority_bp: priority,
+            target_bp: 5_000,
+            review_at_ns: now_ns.saturating_add(5 * NS_PER_SEC as u64),
+            abandon_after_ns: now_ns.saturating_add(120 * NS_PER_SEC as u64),
+            cost_budget_bp: 20_000,
+            parent_goal_id: None,
+            reason_code: match origin {
+                GoalOrigin::InternalDrive => 1,
+                GoalOrigin::WorldEvent => 2,
+                GoalOrigin::ActionOutcome => 3,
+                GoalOrigin::Maintenance => 4,
+            },
+            evidence: u64::from(threat)
+                | (u64::from(uncertainty) << 16)
+                | (u64::from(maintenance) << 32)
+                | (u64::from(resource) << 48),
+        };
+        let proposed = self.session.runtime.propose_goal(draft)?;
+        self.session
+            .runtime
+            .activate_goal(proposed.goal_id, 10, self.content_id)?;
+        self.last_goal_at_ns = Some(now_ns);
+        self.content_id += 1;
+        Ok(())
+    }
+
+    fn restart(&mut self) -> Result<(), AutonomyError> {
+        self.collect_audit();
+        self.totals.absorb(self.session.runtime.stats());
+        let now_ns = self.logical_now_ns;
+        self.session = Session::new(&self.config)?;
+        self.session.runtime.advance_ns(now_ns);
+        self.last_audit_id = 0;
+        self.restarts += 1;
+        Ok(())
+    }
+
+    fn collect_audit(&mut self) {
+        let mut new_events = Vec::new();
+        for event in self.session.runtime.audit().iter() {
+            if event.id > self.last_audit_id {
+                new_events.push(*event);
+            }
+        }
+        for event in new_events {
+            self.last_audit_id = self.last_audit_id.max(event.id);
+            match event.kind {
+                KIND_GOAL_PROPOSED => {
+                    self.accepted_goal_ids.insert(event.payload.word(0));
+                }
+                KIND_GOAL_TRANSITION => match event.payload.word(2) as u16 {
+                    code if code == GoalTransitionKind::Completed as u16 => {
+                        self.completed_transitions += 1;
+                    }
+                    code if code == GoalTransitionKind::Abandoned as u16 => {
+                        self.abandoned_transitions += 1;
+                    }
+                    _ => {}
+                },
+                KIND_AUDIT_FAULT => self.audit_faults += 1,
+                _ => {}
+            }
+            // Chain every observed audit event into the replay digest. Hashing
+            // only the latest event would let an earlier divergence go unseen.
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            self.trace_hash.hash(&mut hasher);
+            self.restarts.hash(&mut hasher);
+            event.id.hash(&mut hasher);
+            event.time_ns.hash(&mut hasher);
+            event.source.hash(&mut hasher);
+            event.target.hash(&mut hasher);
+            event.kind.hash(&mut hasher);
+            for word in event.payload.0 {
+                word.hash(&mut hasher);
+            }
+            for parent in event.parents {
+                parent.hash(&mut hasher);
+            }
+            event.parent_len.hash(&mut hasher);
+            self.trace_hash = hasher.finish();
+        }
+    }
+
+    fn sample(&mut self) {
+        let snapshot = self.session.runtime.snapshot();
+        self.max_queue_len = self.max_queue_len.max(self.session.runtime.queue_len());
+        self.max_output_len = self.max_output_len.max(snapshot.output_len);
+        self.max_audit_len = self.max_audit_len.max(snapshot.audit_len);
+        self.max_goal_len = self.max_goal_len.max(snapshot.goal_len);
+        self.max_memory_len = self.max_memory_len.max(snapshot.memory_len);
+        self.max_learning_entries = self.max_learning_entries.max(snapshot.learning_entries);
+        self.max_rss_kb = self.max_rss_kb.max(read_rss_kb());
+        self.max_state_bytes = self.max_state_bytes.max(self.session.state_bytes());
+    }
+
+    fn print_progress(&self) {
+        eprintln!(
+            "autonomy progress: ticks={} restarts={} logical_s={} actions={} learning={} goals={} completed={} queue={} rss_kb={}",
+            self.ticks,
+            self.restarts,
+            self.logical_now_ns / NS_PER_SEC as u64,
+            self.totals.sandbox_actions + self.session.runtime.stats().sandbox_actions,
+            self.totals.learning_updates + self.session.runtime.stats().learning_updates,
+            self.accepted_goal_ids.len(),
+            self.completed_transitions,
+            self.session.runtime.queue_len(),
+            read_rss_kb(),
+        );
+    }
+
+    fn finish(mut self, start: Instant) -> Result<AutonomyReport, AutonomyError> {
+        self.collect_audit();
+        self.totals.absorb(self.session.runtime.stats());
+        let final_goals: Vec<_> = self.session.runtime.goals().goals().collect();
+        let completed_goals = final_goals
+            .iter()
+            .filter(|goal| goal.status == GoalStatus::Completed)
+            .count();
+        let abandoned_goals = final_goals
+            .iter()
+            .filter(|goal| goal.status == GoalStatus::Abandoned)
+            .count();
+        let lost_goals = self
+            .accepted_goal_ids
+            .iter()
+            .filter(|goal_id| self.session.runtime.goals().goal(**goal_id).is_none())
+            .count();
+        let duplicate_completions = self
+            .completed_transitions
+            .saturating_sub(completed_goals as u64);
+        let mut report = AutonomyReport {
+            ticks: self.ticks,
+            restarts: self.restarts,
+            logical_duration_ms: (self.logical_now_ns / NS_PER_MS as u64) as u128,
+            wall_duration_ms: start.elapsed().as_millis(),
+            tick_overruns: self.tick_overruns,
+            max_tick_us: self.max_tick_us,
+            world_events: self.totals.world_events,
+            decisions: self.totals.decisions,
+            sandbox_actions: self.totals.sandbox_actions,
+            sandbox_action_failures: self.totals.sandbox_action_failures,
+            learning_updates: self.totals.learning_updates,
+            goal_proposals: self.totals.goal_proposals,
+            goal_transitions: self.totals.goal_transitions,
+            goal_store_failures: self.totals.goal_store_failures,
+            learning_store_failures: self.totals.learning_store_failures,
+            memory_write_failures: self.totals.memory_write_failures,
+            attention_sleeps: self.totals.attention_sleeps,
+            decision_safety_denied: self.totals.decision_safety_denied,
+            audit_faults: self.audit_faults,
+            accepted_goals: self.accepted_goal_ids.len(),
+            completed_goals,
+            abandoned_goals,
+            completed_transitions: self.completed_transitions,
+            duplicate_completions,
+            lost_goals,
+            max_queue_len: self.max_queue_len,
+            max_output_len: self.max_output_len,
+            max_audit_len: self.max_audit_len,
+            max_goal_len: self.max_goal_len,
+            max_memory_len: self.max_memory_len,
+            max_learning_entries: self.max_learning_entries,
+            max_rss_kb: self.max_rss_kb,
+            max_state_bytes: self.max_state_bytes,
+            trace_hash: self.trace_hash,
+            final_zones: self
+                .session
+                .runtime
+                .sandbox()
+                .map(|sandbox| sandbox.zones().map(|zone| zone.level_bp)),
+            passed: false,
+        };
+        report.passed = report.lost_goals == 0
+            && report.duplicate_completions == 0
+            && report.sandbox_actions > 0
+            && report.learning_updates > 0
+            && report.audit_faults == 0
+            && report.sandbox_action_failures == 0
+            && report.goal_store_failures == 0
+            && report.learning_store_failures == 0
+            && report.memory_write_failures == 0
+            && report.max_queue_len <= self.config.bus_capacity
+            && report.max_output_len <= self.config.bus_capacity
+            && report.max_audit_len <= self.config.audit_capacity
+            && report.max_goal_len <= DEFAULT_GOAL_CAPACITY
+            && report.max_memory_len <= self.config.memory_capacity
+            && report.max_learning_entries <= DEFAULT_LEARNING_CAPACITY
+            && (!self.config.require_completion || report.completed_goals > 0);
+        Ok(report)
+    }
+}
+
+/// Runs an exact number of deterministic ticks without wall-clock sleeping.
+pub fn run_ticks(config: &AutonomyConfig, ticks: u64) -> Result<AutonomyReport, AutonomyError> {
+    AutonomyDriver::new(config.clone())?.run_ticks(ticks, false)
+}
+
+/// Runs the configured wall-clock soak using an exact deterministic tick count.
+pub fn run(config: &AutonomyConfig) -> Result<AutonomyReport, AutonomyError> {
+    let ticks = (config.duration.as_nanos() / config.tick_interval.as_nanos().max(1)) as u64;
+    AutonomyDriver::new(config.clone())?.run_ticks(ticks, true)
+}
+
+fn read_rss_kb() -> u64 {
+    let Ok(status) = fs::read_to_string("/proc/self/status") else {
+        return 0;
+    };
+    for line in status.lines() {
+        if let Some(value) = line.strip_prefix("VmRSS:") {
+            let value = value
+                .split_whitespace()
+                .next()
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(0);
+            return value;
+        }
+    }
+    0
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BenchStats {
+    pub count: usize,
+    pub p50_ns: u128,
+    pub p95_ns: u128,
+    pub p99_ns: u128,
+    pub p999_ns: u128,
+    pub max_ns: u128,
+    pub ops_per_sec: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BenchmarkReport {
+    pub cognitive_tick: BenchStats,
+    pub regulation_tick: BenchStats,
+}
+
+fn summarize(mut samples: Vec<u128>, elapsed_ns: u128) -> BenchStats {
+    samples.sort_unstable();
+    let count = samples.len();
+    let percentile = |numerator: usize, denominator: usize| -> u128 {
+        if count == 0 {
+            return 0;
+        }
+        let index = ((count.saturating_sub(1)) * numerator / denominator).min(count - 1);
+        samples[index]
+    };
+    BenchStats {
+        count,
+        p50_ns: percentile(50, 100),
+        p95_ns: percentile(95, 100),
+        p99_ns: percentile(99, 100),
+        p999_ns: percentile(999, 1_000),
+        max_ns: samples.last().copied().unwrap_or(0),
+        ops_per_sec: if elapsed_ns == 0 {
+            0.0
+        } else {
+            count as f64 * 1_000_000_000.0 / elapsed_ns as f64
+        },
+    }
+}
+
+/// Runs L2 cognitive and L3 regulation microbenchmarks.
+pub fn run_benchmarks(
+    iterations: usize,
+    state_dir: &Path,
+) -> Result<BenchmarkReport, AutonomyError> {
+    if iterations == 0 {
+        return Err(AutonomyError::InvalidConfig(
+            "benchmark iterations must be > 0",
+        ));
+    }
+    fs::create_dir_all(state_dir).map_err(|error| AutonomyError::Io(error.to_string()))?;
+    let bench_dir = state_dir.join(format!("autonomy-bench-{}", std::process::id()));
+    fs::create_dir_all(&bench_dir).map_err(|error| AutonomyError::Io(error.to_string()))?;
+
+    let mut cognitive = Runtime::new(256, 1_024, 1_024)
+        .with_sandbox(DeterministicSandbox::with_levels(8_000, 0, 1_500, 500));
+    let proposed = cognitive.propose_goal(GoalDraft {
+        kind: GoalKind::Exploration,
+        origin: GoalOrigin::InternalDrive,
+        priority_bp: 7_000,
+        target_bp: 10_000,
+        review_at_ns: 5_000_000_000,
+        abandon_after_ns: 120_000_000_000,
+        cost_budget_bp: 20_000,
+        parent_goal_id: None,
+        reason_code: 1,
+        evidence: 1,
+    })?;
+    cognitive.activate_goal(proposed.goal_id, 2, 1)?;
+    let mut cognitive_samples = Vec::with_capacity(iterations);
+    let cognitive_start = Instant::now();
+    for index in 0..iterations {
+        let now_ns = (index as u64 + 1) * 50_000_000;
+        cognitive.advance_ns(50_000_000);
+        if index % 10 == 0 {
+            cognitive.inject_world_event(0.2, index as u64 + 1);
+        }
+        let tick = Instant::now();
+        cognitive.tick(now_ns);
+        cognitive.pump();
+        for _ in cognitive.drain_outputs() {}
+        cognitive_samples.push(tick.elapsed().as_nanos());
+    }
+    let cognitive_stats = summarize(cognitive_samples, cognitive_start.elapsed().as_nanos());
+
+    let memory_path = bench_dir.join("bench-memory.fasti");
+    let goal_path = bench_dir.join("bench-goals.fasti");
+    let learning_path = bench_dir.join("bench-learning.fasti");
+    let mut regulation = Runtime::with_all_stores(
+        256,
+        1_024,
+        1_024,
+        FileMemoryStore::new(&memory_path)?,
+        FileGoalStore::new(&goal_path)?,
+        FileLearningStore::new(&learning_path)?,
+    )
+    .with_sandbox(DeterministicSandbox::with_levels(8_000, 0, 1_500, 500));
+    regulation.restore_memory()?;
+    regulation.restore_goals()?;
+    regulation.restore_learning()?;
+    let mut regulation_samples = Vec::with_capacity(iterations);
+    let regulation_start = Instant::now();
+    for index in 0..iterations {
+        regulation.advance_ns(100_000_000);
+        let tick = Instant::now();
+        regulation.decay_drives(1)?;
+        regulation.consolidate_memory(index as u64 + 1)?;
+        regulation_samples.push(tick.elapsed().as_nanos());
+    }
+    let regulation_stats = summarize(regulation_samples, regulation_start.elapsed().as_nanos());
+    let _ = fs::remove_dir_all(&bench_dir);
+    Ok(BenchmarkReport {
+        cognitive_tick: cognitive_stats,
+        regulation_tick: regulation_stats,
+    })
+}
+
+/// Measures prediction-error reduction for a repeated fixed context.
+pub fn learning_effectiveness(samples: usize) -> (u128, u128) {
+    if samples == 0 {
+        return (0, 0);
+    }
+    let mut ledger = LearningLedger::new();
+    let mut early = Vec::new();
+    let mut late = Vec::new();
+    for outcome_id in 1..=samples as u64 {
+        let feedback = LearningFeedback {
+            outcome_id,
+            time_ns: outcome_id * 1_000_000,
+            action_kind: ActionKind::AdvanceGoal,
+            goal_kind: Some(GoalKind::Exploration),
+            threat_bp: 0,
+            uncertainty_bp: 0,
+            energy_bp: 8_000,
+            maintenance_bp: 0,
+            reward_bp: 800,
+            success: true,
+        };
+        let applied = ledger.apply(&feedback).expect("valid feedback");
+        let error = applied.update.expect("new outcome").fast_error_bp as u128;
+        if outcome_id <= 10 {
+            early.push(error);
+        } else if outcome_id > samples as u64 - 10 {
+            late.push(error);
+        }
+    }
+    let mean = |values: &[u128]| {
+        if values.is_empty() {
+            0
+        } else {
+            values.iter().sum::<u128>() / values.len() as u128
+        }
+    };
+    (mean(&early), mean(&late))
+}

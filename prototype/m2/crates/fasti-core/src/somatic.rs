@@ -72,6 +72,16 @@ impl SomaticState {
         self.request_change(SomaticField::Energy, self.energy - amount)
     }
 
+    pub fn restore_energy(&mut self, amount: f32) -> Result<(), SomaticError> {
+        if !amount.is_finite() || amount < 0.0 {
+            return Err(SomaticError::OutOfRange {
+                field: SomaticField::Energy,
+                value: amount,
+            });
+        }
+        self.request_change(SomaticField::Energy, (self.energy + amount).min(100.0))
+    }
+
     pub fn add_sleep_pressure(&mut self, amount: f32) -> Result<(), SomaticError> {
         self.request_change(SomaticField::SleepPressure, self.sleep_pressure + amount)
     }
@@ -98,6 +108,18 @@ mod tests {
         let mut state = SomaticState::default();
         assert!(state.request_change(SomaticField::Energy, 101.0).is_err());
         assert!(state.request_change(SomaticField::Integrity, 1.1).is_err());
+        assert_eq!(state.snapshot().energy, 100.0);
+    }
+
+    #[test]
+    fn restores_energy_with_saturation_and_rejects_negative() {
+        let mut state = SomaticState::default();
+        state.consume_energy(30.0).unwrap();
+        state.restore_energy(10.0).unwrap();
+        assert_eq!(state.snapshot().energy, 80.0);
+        state.restore_energy(50.0).unwrap();
+        assert_eq!(state.snapshot().energy, 100.0);
+        assert!(state.restore_energy(-1.0).is_err());
         assert_eq!(state.snapshot().energy, 100.0);
     }
 
