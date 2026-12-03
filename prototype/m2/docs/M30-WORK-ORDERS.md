@@ -181,8 +181,8 @@ cargo build --workspace --all-targets
 ## 6. 收口记录
 
 - 代码提交：`a0a3851b0209814460cfcbacb6e809f7cc9f47be`（`M30: wire somatic consumers and disable thermal state`）。
-- 文档提交：待填。
+- 文档提交：`49dc95358bb5632929602810610ad7758551503b`（`M30: document somatic interoception closure`）。
 - 本地验证：Rust 1.100.1 下 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace -- --nocapture`、`cargo build --workspace --all-targets` 全部通过。
 - 远端 CI：待填。
 - 最终测试数量：292 项通过、0 失败、0 跳过（159 fasti-core unit + 108 fasti-core integration + 6 fasti-autonomy + 19 fasti-maintenance）。
-- 工作区状态：代码与专项测试已收口；架构正本、组件注册表和 README 文档回写待提交，远端 CI 待回写。
+- 工作区状态：代码、专项测试、架构正本、组件注册表和 README 已收口；等待推送并回写远端 CI。
