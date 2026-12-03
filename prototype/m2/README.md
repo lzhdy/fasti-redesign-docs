@@ -107,7 +107,7 @@ cd prototype/m2
 ./scripts/verify.sh
 ```
 
-第一版 CI workflow 本地位于仓库根 `.github/workflows/ci.yml`：仅在 Ubuntu 上执行 `cargo fmt --all -- --check` 和 `cargo test --workspace`；微基准、M24/M25 smoke、soak、真实子进程演练和 Python IPC 自测后置为可选/夜间 job，不阻塞每次提交。该 workflow 本地已写好，待带 `workflow` scope 的凭据补推到远端。
+第一版 CI workflow 已发布到仓库根 `.github/workflows/ci.yml`：仅在 Ubuntu/Rust 1.75 上执行 `cargo fmt --all -- --check` 和 `cargo test --workspace`；微基准、M24/M25 smoke、soak、真实子进程演练和 Python IPC 自测后置为可选/夜间 job，不阻塞每次提交。首次远端编译暴露的 Rust 1.75 `const fn` 浮点限制已由提交 `283fbe5` 修复，GitHub Actions run `47099126832` 通过。
 
 只跑基准：
 
@@ -508,7 +508,7 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 【实读】M27 工单见 [`docs/M27-WORK-ORDERS.md`](docs/M27-WORK-ORDERS.md)。新增 `crates/fasti-core/src/world_boundary.rs`，把 M26 的 WorldPort 占位接成进程内确定性实体：有界外部输入队列、动作输出队列、环境/他者/观察者信封、协议版本、关联 ID、非法载荷拒绝和输出淘汰计数。Runtime 新增 `inject_world_envelope`，旧数值 API 保留为环境事件兼容入口；动作必须经过 ActionGate 首次授权和沙箱前二次门控，二次门控拒绝或无法识别的动作不进入输出队列。
 
-【实读】新增 `tests/world_boundary_tests.rs`，覆盖他者/观察者信封、非法输入不进总线/审计、旧数值 `try_*` API 边界错误不 panic、授权动作经输出边界、畸形动作拒绝和源码静态依赖禁区；M24 门控测试补充断言二次门控拒绝时输出队列为空。全量 `cargo fmt --all -- --check` 与 `cargo test --workspace` 通过：253 项测试、0 失败、0 跳过。
+【实读】新增 `tests/world_boundary_tests.rs`，覆盖他者/观察者信封、非法输入不进总线/审计、旧数值 `try_*` API 边界错误不 panic、授权动作经输出边界、畸形动作拒绝和源码静态依赖禁区；M24 门控测试补充断言二次门控拒绝时输出队列为空。全量 `cargo fmt --all -- --check` 与 `cargo test --workspace` 通过：253 项测试、0 失败、0 跳过；Rust 1.75 兼容修复后，远端 GitHub Actions run `47099126832` 通过。
 
 【工程约束】当前 WorldBoundary 不是网络服务、硬件驱动、自然语言入口、多写者队列或认证边界；Other/Observer 只是外部角色信封，不代表他者心智、关系历史或自我模型已经落地。NeuralPort 与 SelfSocialPort 仍为 🔌 占位。
 

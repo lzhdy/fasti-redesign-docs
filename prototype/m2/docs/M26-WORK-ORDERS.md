@@ -1,6 +1,6 @@
 # M26 工单拆分：端口契约补齐 + 第一版 CI
 
-> M26 收口记录（2026-12-03）：`.github/workflows/ci.yml` 本地已建立 Linux fmt/test 第一版 CI，因凭据缺 `workflow` scope 暂未推到远端；`port_contracts.rs` 已落九类端口元数据、占位假实现和现有状态适配器；`contract_tests.rs` 已补写者隔离、依赖边界、审计只读与占位语义检查。本地 `cargo fmt --all -- --check` 通过，`cargo test --workspace` 为 242 项通过、0 失败。World/Neural/SelfSocial 仍为 🔌 占位，不代表 M27/M29/M35/M36 实体语义已完成。
+> M26 收口记录（2026-12-03）：`.github/workflows/ci.yml` 已建立并推送 Linux fmt/test 第一版 CI；推送 workflow 文件需 GitHub OAuth `workflow` scope，授权完成后已随 main 发布。`port_contracts.rs` 已落九类端口元数据、占位假实现和现有状态适配器；`contract_tests.rs` 已补写者隔离、依赖边界、审计只读与占位语义检查。本地 `cargo fmt --all -- --check` 通过，M26 当轮 `cargo test --workspace` 为 242 项通过、0 失败；M27 后远端 Rust 1.75 CI 经兼容修复 `283fbe5` 后在 run `47099126832` 通过。World/Neural/SelfSocial 中仅 WorldPort 在 M27 按进程内内存边界升级，Neural/SelfSocial 仍为 🔌 占位，不代表 M29/M35/M36 实体语义已完成。
 
 - 前置基线：`e0b3ab9db6156aa2aac80765cec4ff9ffced27a4`
 - 前置注册表：`docs/component-registry.md`
@@ -133,6 +133,13 @@
 2. Unix-only 测试在非 Unix 环境标记跳过，不伪装失败。
 3. CI 失败能定位到 fmt、编译、测试或测试名。
 4. 基准抖动不阻塞每次提交；夜间 job 结果另存基准报告。
+
+### 远端收口结果
+
+- workflow 文件已推送到 `origin/main:.github/workflows/ci.yml`。
+- 首次 run `47098339297` 在 Rust 1.75 编译阶段定位到两个兼容性问题：`ActionGate::authorize` 的 `f32` 比较不能用于 `const fn`，`Payload::f64_at` 调用的 `f64::from_bits` 在 Rust 1.75 还不是稳定 `const fn`。
+- 修复提交 `283fbe5` 仅移除这两个运行时方法的 `const` 标注，不改变门控阈值、payload 编码或测试语义。
+- 本地用 Rust 1.75 与当前稳定工具链分别复验 fmt/test 通过；远端 run `47099126832` 已通过。
 
 ## 5. M26.5 注册表与文档回写
 

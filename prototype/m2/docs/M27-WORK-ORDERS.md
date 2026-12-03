@@ -69,6 +69,13 @@ cargo test --workspace
 - fasti-autonomy：6 项。
 - fasti-maintenance：19 项。
 
+### 远端 CI 收口
+
+- M26 workflow 与 M27 提交已推送到 `origin/main`；推送 `.github/workflows/ci.yml` 需要 GitHub OAuth `workflow` scope。
+- 首次远端 run `47098339297` 失败于 Rust 1.75 兼容限制，而不是 WorldBoundary 行为测试：`ActionGate::authorize` 在 `const fn` 中做 `f32` 比较，`Payload::f64_at` 在 `const fn` 中调用当时尚未稳定为 const 的 `f64::from_bits`。
+- 修复提交 `283fbe5` 将这两个运行时方法改为普通方法；不改变事件线格式、门控阈值、队列容量、FIFO/淘汰或 WorldBoundary 边界语义。
+- 本地 Rust 1.75 与当前稳定工具链均完成 fmt/test，253 项通过、0 失败、0 跳过；远端 run `47099126832` 通过。
+
 ## 4. 明确未实现边界
 
 1. 当前 WorldBoundary 是进程内确定性内存边界，不包含 socket、HTTP、IPC、硬件驱动或认证。
