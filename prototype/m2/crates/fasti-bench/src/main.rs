@@ -256,6 +256,7 @@ fn bench_decision(iterations: usize) {
             memory_evidence: index as u64,
             abandon_recommended: index % 257 == 0,
             learning: LearningHint::default(),
+            other_relationship: None,
         };
         let tick = Instant::now();
         let outcome = engine.decide(context);

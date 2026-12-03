@@ -15,6 +15,7 @@ pub const MODULE_DECISION: u16 = 12;
 pub const MODULE_SANDBOX: u16 = 13;
 pub const MODULE_LEARNING: u16 = 14;
 pub const MODULE_SELF: u16 = 15;
+pub const MODULE_OTHER: u16 = 16;
 
 pub const KIND_WORLD_EVENT: u16 = 1;
 pub const KIND_NEURAL_EVENT: u16 = 2;
@@ -59,6 +60,8 @@ pub const KIND_MEMORY_EVIDENCE_RECALLED: u16 = 40;
 pub const KIND_MEMORY_RELATION_RECALLED: u16 = 41;
 pub const KIND_SELF_MODEL_UPDATED: u16 = 42;
 pub const KIND_SELF_MODEL_QUERIED: u16 = 43;
+pub const KIND_OTHER_MODEL_UPDATED: u16 = 44;
+pub const KIND_OTHER_MODEL_QUERIED: u16 = 45;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Payload(pub [u64; 4]);
 

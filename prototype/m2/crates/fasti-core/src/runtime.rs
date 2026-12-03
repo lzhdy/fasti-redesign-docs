@@ -25,12 +25,13 @@ use crate::event::{
     KIND_MEMORY_EVIDENCE_RECALLED, KIND_MEMORY_RECALLED, KIND_MEMORY_RELATION_RECALLED,
     KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT,
     KIND_MOTIVATION_PRESSURE_RELEASED, KIND_NEURAL_AUTONOMIC_CHANGED, KIND_NEURAL_HANDLER_FAULT,
-    KIND_NEURAL_MODE_BROADCAST, KIND_NEURAL_REFLEX, KIND_NEURAL_SALIENCE, KIND_PLAN_SELECTED,
-    KIND_PLAN_STEP, KIND_PLAN_TRUNCATED, KIND_PROGRESS_WITNESS, KIND_SANDBOX_EVENT,
-    KIND_SELF_MODEL_QUERIED, KIND_SELF_MODEL_UPDATED, KIND_SOMATIC_CHANGED, KIND_VALUE_CONFLICT,
-    KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION, MODULE_ATTENTION, MODULE_AUDIT,
-    MODULE_BRAIN, MODULE_DECISION, MODULE_ENDOCRINE, MODULE_GOAL, MODULE_LEARNING, MODULE_MEMORY,
-    MODULE_MOTIVATION, MODULE_NEURAL, MODULE_SANDBOX, MODULE_SELF, MODULE_SOMATIC, MODULE_WORLD,
+    KIND_NEURAL_MODE_BROADCAST, KIND_NEURAL_REFLEX, KIND_NEURAL_SALIENCE, KIND_OTHER_MODEL_QUERIED,
+    KIND_OTHER_MODEL_UPDATED, KIND_PLAN_SELECTED, KIND_PLAN_STEP, KIND_PLAN_TRUNCATED,
+    KIND_PROGRESS_WITNESS, KIND_SANDBOX_EVENT, KIND_SELF_MODEL_QUERIED, KIND_SELF_MODEL_UPDATED,
+    KIND_SOMATIC_CHANGED, KIND_VALUE_CONFLICT, KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION,
+    MODULE_ATTENTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_DECISION, MODULE_ENDOCRINE, MODULE_GOAL,
+    MODULE_LEARNING, MODULE_MEMORY, MODULE_MOTIVATION, MODULE_NEURAL, MODULE_OTHER, MODULE_SANDBOX,
+    MODULE_SELF, MODULE_SOMATIC, MODULE_WORLD,
 };
 use crate::goal::{
     Goal, GoalDraft, GoalError, GoalKind, GoalLedger, GoalLedgerSnapshot, GoalStatus,
@@ -51,6 +52,7 @@ use crate::neural::{
     NeuralDeliveryReport, NeuralPlane, NeuralPlaneSnapshot, NeuralReflexDecision,
     NeuralReflexRequest,
 };
+use crate::other_model::{OtherModel, OtherModelSnapshot};
 use crate::port_contracts::NeuralSignal;
 use crate::ports::{
     InMemoryStore, MaintenanceOutcome, MaintenanceResumeOutcome, MemoryStorePort, PortError,
@@ -66,7 +68,7 @@ use crate::somatic::{
     SOMATIC_MAINTENANCE_PRESSURE_STEP, SOMATIC_REPAIR_STEP, SOMATIC_SLEEP_PRESSURE_STEP,
 };
 use crate::world_boundary::{
-    decode_world_envelope, WorldBoundary, WorldInputRequest, WorldObserverRole,
+    decode_world_envelope, WorldBoundary, WorldEnvelopeMeta, WorldInputRequest, WorldObserverRole,
 };
 
 #[derive(Debug)]
@@ -188,6 +190,7 @@ pub struct RuntimeStats {
     pub learning_duplicates: u64,
     pub learning_store_failures: u64,
     pub self_model_faults: u64,
+    pub other_model_faults: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,6 +255,7 @@ pub struct Runtime<
     scheduler: MultiRateScheduler,
     last_learning_progress_bp: u16,
     self_model: SelfModel,
+    other_model: OtherModel,
 }
 
 impl Runtime {
@@ -345,6 +349,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             scheduler: MultiRateScheduler::default(),
             last_learning_progress_bp: 0,
             self_model: SelfModel::new(),
+            other_model: OtherModel::new(),
         }
     }
 
@@ -418,6 +423,27 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
                 snapshot.revision_version,
                 snapshot.active_goal_ids.len() as u64,
                 snapshot.experience_refs.len() as u64,
+            ),
+        );
+        self.audit.push(event);
+        snapshot
+    }
+
+    pub fn other_model_snapshot(&self) -> OtherModelSnapshot {
+        self.other_model.snapshot()
+    }
+
+    pub fn query_other_model(&mut self, query_key: u64) -> OtherModelSnapshot {
+        let snapshot = self.other_model.snapshot();
+        let event = self.clock.make_event(
+            MODULE_OTHER,
+            MODULE_AUDIT,
+            KIND_OTHER_MODEL_QUERIED,
+            Payload::new(
+                query_key,
+                snapshot.revision_version,
+                snapshot.identities.len() as u64,
+                snapshot.hypotheses.len() as u64,
             ),
         );
         self.audit.push(event);
@@ -1040,6 +1066,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
                 );
                 self.audit.push(event);
                 self.rebuild_self_model();
+                self.rebuild_other_model();
                 Ok(count)
             }
             Err(_) => {
@@ -1305,6 +1332,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         let endocrine_report = self.endocrine.advance_ticks(ticks);
         self.record_endocrine_advance(endocrine_report);
         self.neural.advance(ticks);
+        self.other_model.advance(self.clock.now_ns());
     }
 
     pub fn consume_energy(&mut self, amount: f32) {
@@ -1778,6 +1806,67 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             .rebuild(&goal_snapshot, &learning_snapshot, &memories);
     }
 
+    fn rebuild_other_model(&mut self) {
+        let relational = self.memory.recall(MemoryKind::Relational, 0, usize::MAX);
+        self.other_model.rebuild(&relational);
+    }
+
+    fn record_other_world_event(&mut self, event: Event, world_meta: Option<&WorldEnvelopeMeta>) {
+        let Some(meta) = world_meta else {
+            return;
+        };
+        if meta.observer_role != WorldObserverRole::Other || meta.observer_id == 0 {
+            return;
+        }
+        let threat = f64::from_bits(event.payload.word(0));
+        let threat_bp = if threat.is_finite() {
+            (threat.clamp(0.0, 1.0) * 10_000.0).round() as u16
+        } else {
+            0
+        };
+        let accepted = self.other_model.record_behavior(
+            meta.observer_id,
+            meta.observer_role.code(),
+            u64::from(event.id),
+            event.id,
+            event.time_ns,
+            event.payload.word(1),
+            threat_bp,
+        );
+        if accepted {
+            let snapshot = self.other_model.snapshot();
+            let mut update = self.clock.make_event(
+                MODULE_OTHER,
+                MODULE_AUDIT,
+                KIND_OTHER_MODEL_UPDATED,
+                Payload::new(
+                    snapshot.revision_version,
+                    meta.observer_id as u64,
+                    snapshot.identities.len() as u64,
+                    snapshot.recent_evidence.len() as u64,
+                ),
+            );
+            update = update.with_parent(event.id);
+            self.audit.push(update);
+            return;
+        }
+        self.record_other_fault(u64::from(event.id), meta.observer_id as u64, event.id);
+    }
+
+    fn record_other_fault(&mut self, evidence_id: u64, observer_id: u64, parent_id: u32) {
+        self.stats.other_model_faults += 1;
+        let mut fault = self.clock.make_event(
+            MODULE_OTHER,
+            MODULE_AUDIT,
+            KIND_AUDIT_FAULT,
+            Payload::new(evidence_id, observer_id, parent_id as u64, 0),
+        );
+        if parent_id != 0 {
+            fault = fault.with_parent(parent_id);
+        }
+        self.audit.push(fault);
+    }
+
     fn record_self_revision(
         &mut self,
         accepted: bool,
@@ -1957,6 +2046,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             state.energy_bp,
             state.maintenance_bp,
         );
+        let other_relationship = self.other_model.latest_relationship();
         DecisionContext {
             now_ns: self.clock.now_ns(),
             state,
@@ -1966,6 +2056,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             memory_evidence: self.memory.len() as u64,
             abandon_recommended,
             learning,
+            other_relationship,
         }
     }
 
@@ -2448,6 +2539,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
                 self.record_endocrine_trigger(report, event.id);
             }
         }
+        self.record_other_world_event(event, world_meta.as_ref());
         if let Some(decision) = self.neural.trigger_reflex(NeuralReflexRequest {
             parent_event_id: event.id,
             threat_bp,

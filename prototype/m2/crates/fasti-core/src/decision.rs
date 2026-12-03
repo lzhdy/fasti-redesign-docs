@@ -490,6 +490,7 @@ pub struct DecisionContext {
     pub memory_evidence: u64,
     pub abandon_recommended: bool,
     pub learning: LearningHint,
+    pub other_relationship: Option<crate::other_model::OtherRelationshipRef>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -767,6 +768,11 @@ impl DecisionEngine {
                     LedgerKind::Capability => ledgers.capability_bp = next,
                     LedgerKind::Maintenance => ledgers.maintenance_bp = next,
                     _ => {}
+                }
+            }
+            if matches!(kind, ActionKind::Observe | ActionKind::RequestConfirmation) {
+                if let Some(relationship) = context.other_relationship {
+                    ledgers.relationship_bp = relationship.relation_weight_bp;
                 }
             }
             let option = ActionOption {
@@ -1496,7 +1502,52 @@ mod tests {
             memory_evidence: 0,
             abandon_recommended: false,
             learning: LearningHint::default(),
+            other_relationship: None,
         }
+    }
+
+    #[test]
+    fn relationship_weight_only_applies_to_clarification_or_information_options() {
+        let engine = DecisionEngine::default();
+        let state = PlanState {
+            threat_bp: 3_000,
+            uncertainty_bp: 8_000,
+            energy_bp: 10_000,
+            integrity_bp: 10_000,
+            ..PlanState::default()
+        };
+        let mut context = context(state);
+        context.active_goal = Some(GoalContext {
+            id: 1,
+            kind: GoalKind::Resource,
+            priority_bp: 8_000,
+            progress_bp: 0,
+            review_at_ns: 100,
+        });
+        context.other_relationship = Some(crate::other_model::OtherRelationshipRef {
+            relation_key: 77,
+            relation_weight_bp: 777,
+            confidence_bp: 1_500,
+            evidence_count: 2,
+            counter_count: 0,
+            last_evidence_id: 9,
+            last_parent_event_id: 8,
+        });
+
+        let options = engine.generate(context, 1);
+        let ledger_for = |kind: ActionKind| {
+            options
+                .iter()
+                .find(|option| option.kind == kind)
+                .expect("expected option")
+                .ledgers
+                .relationship_bp
+        };
+
+        assert_eq!(ledger_for(ActionKind::Observe), 777);
+        assert_eq!(ledger_for(ActionKind::RequestConfirmation), 777);
+        assert_eq!(ledger_for(ActionKind::MitigateThreat), 0);
+        assert_eq!(ledger_for(ActionKind::AdvanceGoal), 0);
     }
 
     fn option(id: u32, kind: ActionKind, ledgers: ValueLedgers) -> ActionOption {
