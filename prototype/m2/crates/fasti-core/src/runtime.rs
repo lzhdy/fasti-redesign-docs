@@ -27,10 +27,10 @@ use crate::event::{
     KIND_MOTIVATION_PRESSURE_RELEASED, KIND_NEURAL_AUTONOMIC_CHANGED, KIND_NEURAL_HANDLER_FAULT,
     KIND_NEURAL_MODE_BROADCAST, KIND_NEURAL_REFLEX, KIND_NEURAL_SALIENCE, KIND_PLAN_SELECTED,
     KIND_PLAN_STEP, KIND_PLAN_TRUNCATED, KIND_PROGRESS_WITNESS, KIND_SANDBOX_EVENT,
-    KIND_SOMATIC_CHANGED, KIND_VALUE_CONFLICT, KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION,
-    MODULE_ATTENTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_DECISION, MODULE_ENDOCRINE, MODULE_GOAL,
-    MODULE_LEARNING, MODULE_MEMORY, MODULE_MOTIVATION, MODULE_NEURAL, MODULE_SANDBOX,
-    MODULE_SOMATIC, MODULE_WORLD,
+    KIND_SELF_MODEL_QUERIED, KIND_SELF_MODEL_UPDATED, KIND_SOMATIC_CHANGED, KIND_VALUE_CONFLICT,
+    KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION, MODULE_ATTENTION, MODULE_AUDIT,
+    MODULE_BRAIN, MODULE_DECISION, MODULE_ENDOCRINE, MODULE_GOAL, MODULE_LEARNING, MODULE_MEMORY,
+    MODULE_MOTIVATION, MODULE_NEURAL, MODULE_SANDBOX, MODULE_SELF, MODULE_SOMATIC, MODULE_WORLD,
 };
 use crate::goal::{
     Goal, GoalDraft, GoalError, GoalKind, GoalLedger, GoalLedgerSnapshot, GoalStatus,
@@ -60,6 +60,7 @@ use crate::sandbox::{
     SANDBOX_SLEEP_RESOURCE_RECOVERY_BP,
 };
 use crate::scheduler::{LaneId, MultiRateScheduler};
+use crate::self_model::{SelfModel, SelfModelSnapshot, SelfRevisionReason};
 use crate::somatic::{
     SomaticError, SomaticField, SomaticSnapshot, SomaticState, SOMATIC_DAMAGE_STEP,
     SOMATIC_MAINTENANCE_PRESSURE_STEP, SOMATIC_REPAIR_STEP, SOMATIC_SLEEP_PRESSURE_STEP,
@@ -186,6 +187,7 @@ pub struct RuntimeStats {
     pub learning_updates: u64,
     pub learning_duplicates: u64,
     pub learning_store_failures: u64,
+    pub self_model_faults: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,6 +251,7 @@ pub struct Runtime<
     next_action_id: u32,
     scheduler: MultiRateScheduler,
     last_learning_progress_bp: u16,
+    self_model: SelfModel,
 }
 
 impl Runtime {
@@ -341,6 +344,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             next_action_id: 1,
             scheduler: MultiRateScheduler::default(),
             last_learning_progress_bp: 0,
+            self_model: SelfModel::new(),
         }
     }
 
@@ -397,6 +401,27 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
 
     pub fn learning(&self) -> &LearningLedger {
         &self.learning
+    }
+
+    pub fn self_model_snapshot(&self) -> SelfModelSnapshot {
+        self.self_model.snapshot()
+    }
+
+    pub fn query_self_model(&mut self, query_key: u64) -> SelfModelSnapshot {
+        let snapshot = self.self_model.snapshot();
+        let event = self.clock.make_event(
+            MODULE_SELF,
+            MODULE_AUDIT,
+            KIND_SELF_MODEL_QUERIED,
+            Payload::new(
+                query_key,
+                snapshot.revision_version,
+                snapshot.active_goal_ids.len() as u64,
+                snapshot.experience_refs.len() as u64,
+            ),
+        );
+        self.audit.push(event);
+        snapshot
     }
 
     /// Restores the learning ledger from the durable store. Returns the
@@ -655,6 +680,19 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             ),
         );
         self.audit.push(event);
+        let goal_snapshot = self.goals.snapshot();
+        let accepted = self.self_model.record_progress_witness(
+            event.id as u64,
+            event.id,
+            now_ns,
+            &goal_snapshot,
+        );
+        self.record_self_revision(
+            accepted,
+            SelfRevisionReason::ProgressWitness.code(),
+            event.id as u64,
+            event.id,
+        );
         if disposition == AttentionDisposition::Sleep && !forced_sleep {
             self.stats.attention_sleeps += 1;
             let sleep = self.clock.make_event(
@@ -1001,6 +1039,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
                     Payload::new(count as u64, 0, 0, 0),
                 );
                 self.audit.push(event);
+                self.rebuild_self_model();
                 Ok(count)
             }
             Err(_) => {
@@ -1715,6 +1754,68 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             ),
         );
         self.audit.push(event);
+        let goal_snapshot = self.goals.snapshot();
+        let accepted = self.self_model.record_goal_transition(
+            &goal_snapshot,
+            transition.evidence,
+            event.id,
+            transition.time_ns,
+        );
+        self.record_self_revision(
+            accepted,
+            SelfRevisionReason::GoalTransition.code(),
+            transition.evidence,
+            event.id,
+        );
+    }
+
+    fn rebuild_self_model(&mut self) {
+        let goal_snapshot = self.goals.snapshot();
+        let learning_snapshot = self.learning.snapshot();
+        let mut memories = self.memory.recall(MemoryKind::Episodic, 0, usize::MAX);
+        memories.extend(self.memory.recall(MemoryKind::Procedural, 0, usize::MAX));
+        self.self_model
+            .rebuild(&goal_snapshot, &learning_snapshot, &memories);
+    }
+
+    fn record_self_revision(
+        &mut self,
+        accepted: bool,
+        reason_code: u16,
+        evidence_id: u64,
+        parent_event_id: u32,
+    ) {
+        if accepted {
+            let snapshot = self.self_model.snapshot();
+            let mut event = self.clock.make_event(
+                MODULE_SELF,
+                MODULE_AUDIT,
+                KIND_SELF_MODEL_UPDATED,
+                Payload::new(
+                    snapshot.revision_version,
+                    reason_code as u64,
+                    evidence_id,
+                    parent_event_id as u64,
+                ),
+            );
+            if parent_event_id != 0 {
+                event = event.with_parent(parent_event_id);
+            }
+            self.audit.push(event);
+            return;
+        }
+
+        self.stats.self_model_faults += 1;
+        let mut fault = self.clock.make_event(
+            MODULE_SELF,
+            MODULE_AUDIT,
+            KIND_AUDIT_FAULT,
+            Payload::new(evidence_id, reason_code as u64, parent_event_id as u64, 0),
+        );
+        if parent_event_id != 0 {
+            fault = fault.with_parent(parent_event_id);
+        }
+        self.audit.push(fault);
     }
 
     fn record_goal_fault(&mut self, error: PortError, goal_id: u64, content: u64) {
@@ -2056,6 +2157,19 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
                             Err(_) => self.stats.actions_dropped += 1,
                         }
                         self.audit.push(action);
+                        let accepted = self.self_model.record_decision_action(
+                            option.kind,
+                            option.goal_id,
+                            action.id,
+                            decision_event.id,
+                            self.clock.now_ns(),
+                        );
+                        self.record_self_revision(
+                            accepted,
+                            SelfRevisionReason::DecisionAction.code(),
+                            action.id as u64,
+                            decision_event.id,
+                        );
                     }
                     if let Some(selected_goal_id) = option.goal_id {
                         if self.committed_goal_id != Some(selected_goal_id) {
@@ -2785,8 +2899,8 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             self.apply_somatic_change(SomaticField::Integrity, SOMATIC_DAMAGE_STEP, damage);
         }
 
-        if write_procedural {
-            self.commit_memory_write(MemoryWriteRequest {
+        let procedural_record = if write_procedural {
+            Some(self.commit_memory_write(MemoryWriteRequest {
                 time_ns: now_ns,
                 kind: MemoryKind::Procedural,
                 content: u64::from(learning_key),
@@ -2794,8 +2908,10 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
                 evidence_id: u64::from(outcome.outcome_id),
                 parent_event_id,
                 relation_key: 0,
-            });
-        }
+            }))
+        } else {
+            None
+        };
 
         let outcome_event = self.clock.make_event(
             MODULE_SANDBOX,
@@ -2809,6 +2925,23 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             ),
         );
         self.audit.push(outcome_event);
+        let learning_entry = self.learning.entry(learning_key);
+        let accepted = self.self_model.record_action_outcome(
+            outcome.outcome_id,
+            outcome.action_kind,
+            outcome.goal_id,
+            outcome.evidence,
+            parent_event_id,
+            now_ns,
+            learning_entry,
+            procedural_record.as_ref(),
+        );
+        self.record_self_revision(
+            accepted,
+            SelfRevisionReason::ActionOutcome.code(),
+            outcome.evidence.max(outcome.outcome_id),
+            parent_event_id,
+        );
         if down_regulate_hpt {
             if let Ok(report) = self
                 .endocrine
