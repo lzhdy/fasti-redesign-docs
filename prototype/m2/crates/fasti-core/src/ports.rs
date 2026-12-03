@@ -54,8 +54,26 @@ pub struct MaintenanceOutcome {
     pub records: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaintenanceResumeOutcome {
+    pub outcomes: Vec<MaintenanceOutcome>,
+    /// The memory effects were committed, but the completion journal could not be confirmed.
+    /// Retrying is safe because task IDs are idempotent.
+    pub journal_error: Option<PortError>,
+}
+
+impl Default for MaintenanceResumeOutcome {
+    fn default() -> Self {
+        Self {
+            outcomes: Vec::new(),
+            journal_error: None,
+        }
+    }
+}
+
 const MAX_STRENGTH_BP: u16 = 10_000;
 const CONSOLIDATION_STEP_BP: u16 = 1_000;
+const MAINTENANCE_JOURNAL_HEADER: &str = "FASTI-MAINTENANCE-V1";
 
 fn consolidate_strength(strength_bp: u16, steps: usize) -> u16 {
     let increment = (steps.min(10) as u16) * CONSOLIDATION_STEP_BP;
@@ -83,6 +101,28 @@ pub trait MemoryStorePort {
             .iter()
             .map(|task_id| self.consolidate(*task_id))
             .collect()
+    }
+    /// Persistently accepts maintenance task IDs when the store supports crash recovery.
+    /// Non-persistent stores validate the IDs and otherwise treat acceptance as a no-op.
+    fn accept_maintenance_batch(&mut self, task_ids: &[u64]) -> Result<(), PortError> {
+        if task_ids.iter().any(|task_id| *task_id == 0) {
+            return Err(PortError::InvalidTask);
+        }
+        Ok(())
+    }
+    fn pending_maintenance_tasks(&self) -> Vec<u64> {
+        Vec::new()
+    }
+    fn resume_maintenance_batch(&mut self) -> Result<MaintenanceResumeOutcome, PortError> {
+        let pending = self.pending_maintenance_tasks();
+        if pending.is_empty() {
+            return Ok(MaintenanceResumeOutcome::default());
+        }
+        let outcomes = self.consolidate_batch(&pending)?;
+        Ok(MaintenanceResumeOutcome {
+            outcomes,
+            journal_error: None,
+        })
     }
     fn len(&self) -> usize;
 
@@ -204,13 +244,204 @@ impl MemoryStorePort for InMemoryStore {
 }
 
 #[derive(Debug, Clone)]
+struct MaintenanceJournalEntry {
+    task_id: u64,
+    completed: bool,
+}
+
+#[derive(Debug, Clone)]
+struct MaintenanceJournal {
+    path: PathBuf,
+    entries: Vec<MaintenanceJournalEntry>,
+}
+
+impl MaintenanceJournal {
+    fn open(path: PathBuf) -> Result<Self, PortError> {
+        if !path.exists() {
+            return Ok(Self {
+                path,
+                entries: Vec::new(),
+            });
+        }
+        let bytes = std::fs::read(&path).map_err(|_| PortError::Io)?;
+        let (bytes, has_torn_tail) = complete_prefix(&bytes);
+        if bytes.is_empty() {
+            if has_torn_tail {
+                truncate_and_sync_path(&path, 0)?;
+            }
+            return Ok(Self {
+                path,
+                entries: Vec::new(),
+            });
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|_| PortError::Corrupted)?;
+        let mut lines = text.lines();
+        if lines.next() != Some(MAINTENANCE_JOURNAL_HEADER) {
+            return Err(PortError::Corrupted);
+        }
+        let mut entries: Vec<MaintenanceJournalEntry> = Vec::new();
+        for line in lines {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Some(task_id) = line.strip_prefix("A,") {
+                let task_id = parse_journal_task_id(task_id)?;
+                if !entries.iter().any(|entry| entry.task_id == task_id) {
+                    entries.push(MaintenanceJournalEntry {
+                        task_id,
+                        completed: false,
+                    });
+                }
+            } else if let Some(task_id) = line.strip_prefix("C,") {
+                let task_id = parse_journal_task_id(task_id)?;
+                let entry = entries
+                    .iter_mut()
+                    .find(|entry| entry.task_id == task_id)
+                    .ok_or(PortError::Corrupted)?;
+                entry.completed = true;
+            } else {
+                return Err(PortError::Corrupted);
+            }
+        }
+        if has_torn_tail {
+            truncate_and_sync_path(&path, bytes.len() as u64)?;
+        }
+        Ok(Self { path, entries })
+    }
+
+    fn accept(&mut self, task_ids: &[u64]) -> Result<(), PortError> {
+        if task_ids.iter().any(|task_id| *task_id == 0) {
+            return Err(PortError::InvalidTask);
+        }
+        let mut text = String::new();
+        for task_id in task_ids {
+            if !self.entries.iter().any(|entry| entry.task_id == *task_id) {
+                text.push_str(&format!("A,{task_id}\n"));
+            }
+        }
+        if text.is_empty() {
+            return Ok(());
+        }
+        let needs_header = match std::fs::metadata(&self.path) {
+            Ok(metadata) => metadata.len() == 0,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(_) => return Err(PortError::Io),
+        };
+        if needs_header {
+            text.insert_str(0, &format!("{MAINTENANCE_JOURNAL_HEADER}\n"));
+        }
+        append_and_sync_path(&self.path, text.as_bytes())?;
+        for task_id in task_ids {
+            if !self.entries.iter().any(|entry| entry.task_id == *task_id) {
+                self.entries.push(MaintenanceJournalEntry {
+                    task_id: *task_id,
+                    completed: false,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn pending(&self) -> Vec<u64> {
+        self.entries
+            .iter()
+            .filter(|entry| !entry.completed)
+            .map(|entry| entry.task_id)
+            .collect()
+    }
+
+    fn complete(&mut self, task_ids: &[u64]) -> Result<(), PortError> {
+        let mut text = String::new();
+        for task_id in task_ids {
+            if self
+                .entries
+                .iter()
+                .any(|entry| entry.task_id == *task_id && !entry.completed)
+            {
+                text.push_str(&format!("C,{task_id}\n"));
+            }
+        }
+        if text.is_empty() {
+            return Ok(());
+        }
+        append_and_sync_path(&self.path, text.as_bytes())?;
+        for task_id in task_ids {
+            if let Some(entry) = self
+                .entries
+                .iter_mut()
+                .find(|entry| entry.task_id == *task_id)
+            {
+                entry.completed = true;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn parse_journal_task_id(value: &str) -> Result<u64, PortError> {
+    let task_id = value.parse::<u64>().map_err(|_| PortError::Corrupted)?;
+    if task_id == 0 {
+        return Err(PortError::Corrupted);
+    }
+    Ok(task_id)
+}
+
+fn maintenance_journal_path(path: &Path) -> Result<PathBuf, PortError> {
+    let mut journal_name = path.as_os_str().to_os_string();
+    journal_name.push(".tasks");
+    Ok(PathBuf::from(journal_name))
+}
+
+fn complete_prefix(bytes: &[u8]) -> (Vec<u8>, bool) {
+    let complete_len = if bytes.last() == Some(&b'\n') {
+        bytes.len()
+    } else {
+        bytes
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map(|index| index + 1)
+            .unwrap_or(0)
+    };
+    (bytes[..complete_len].to_vec(), complete_len != bytes.len())
+}
+
+fn append_and_sync_path(path: &Path, bytes: &[u8]) -> Result<(), PortError> {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|_| PortError::Io)?;
+    let original_len = file.metadata().map_err(|_| PortError::Io)?.len();
+    if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        let _ = truncate_and_sync_path(path, original_len);
+        return Err(match error.kind() {
+            std::io::ErrorKind::WriteZero => PortError::PartialWrite,
+            _ => PortError::Io,
+        });
+    }
+    Ok(())
+}
+
+fn truncate_and_sync_path(path: &Path, len: u64) -> Result<(), PortError> {
+    let file = OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|_| PortError::Io)?;
+    file.set_len(len).map_err(|_| PortError::Io)?;
+    file.sync_all().map_err(|_| PortError::Io)
+}
+
+#[derive(Debug, Clone)]
 pub struct FileMemoryStore {
     path: PathBuf,
+    journal: MaintenanceJournal,
     records: Vec<MemoryRecord>,
     fault_mode: FaultMode,
     last_task_id: u64,
     #[cfg(test)]
     fail_atomic_replace: bool,
+    #[cfg(test)]
+    fail_journal_complete: bool,
 }
 
 impl FileMemoryStore {
@@ -220,13 +451,17 @@ impl FileMemoryStore {
 
     pub fn with_faults(path: impl AsRef<Path>, fault_mode: FaultMode) -> Result<Self, PortError> {
         let path = path.as_ref().to_path_buf();
+        let journal = MaintenanceJournal::open(maintenance_journal_path(&path)?)?;
         let mut store = Self {
             path,
+            journal,
             records: Vec::new(),
             fault_mode,
             last_task_id: 0,
             #[cfg(test)]
             fail_atomic_replace: false,
+            #[cfg(test)]
+            fail_journal_complete: false,
         };
         store.load()?;
         Ok(store)
@@ -242,6 +477,40 @@ impl FileMemoryStore {
 
     pub fn last_task_id(&self) -> u64 {
         self.last_task_id
+    }
+
+    /// Synchronously journals accepted task IDs before any consolidation is attempted.
+    pub fn accept_maintenance_batch(&mut self, task_ids: &[u64]) -> Result<(), PortError> {
+        self.ensure_available()?;
+        self.journal.accept(task_ids)
+    }
+
+    /// Returns accepted task IDs that do not yet have a durable completion marker.
+    pub fn pending_maintenance_tasks(&self) -> Vec<u64> {
+        self.journal.pending()
+    }
+
+    /// Applies pending tasks and then journals their completion.
+    /// A `journal_error` means memory effects were committed but completion is unconfirmed.
+    pub fn resume_maintenance_batch(&mut self) -> Result<MaintenanceResumeOutcome, PortError> {
+        self.ensure_available()?;
+        let pending = self.journal.pending();
+        if pending.is_empty() {
+            return Ok(MaintenanceResumeOutcome::default());
+        }
+        let outcomes = self.consolidate_batch(&pending)?;
+        #[cfg(test)]
+        if self.fail_journal_complete {
+            return Ok(MaintenanceResumeOutcome {
+                outcomes,
+                journal_error: Some(PortError::Io),
+            });
+        }
+        let journal_error = self.journal.complete(&pending).err();
+        Ok(MaintenanceResumeOutcome {
+            outcomes,
+            journal_error,
+        })
     }
 
     fn ensure_available(&self) -> Result<(), PortError> {
@@ -260,20 +529,8 @@ impl FileMemoryStore {
         if !self.path.exists() {
             return Ok(());
         }
-        let mut bytes = std::fs::read(&self.path).map_err(|_| PortError::Io)?;
-        let complete_len = if bytes.last() == Some(&b'\n') {
-            bytes.len()
-        } else {
-            bytes
-                .iter()
-                .rposition(|byte| *byte == b'\n')
-                .map(|index| index + 1)
-                .unwrap_or(0)
-        };
-        let has_torn_tail = complete_len != bytes.len();
-        if has_torn_tail {
-            bytes.truncate(complete_len);
-        }
+        let bytes = std::fs::read(&self.path).map_err(|_| PortError::Io)?;
+        let (bytes, has_torn_tail) = complete_prefix(&bytes);
         let text = std::str::from_utf8(&bytes).map_err(|_| PortError::Corrupted)?;
         let mut lines = text.lines();
         if let Some(first) = lines.next() {
@@ -290,28 +547,17 @@ impl FileMemoryStore {
             self.records.push(parse_record_line(line)?);
         }
         if has_torn_tail {
-            self.truncate_and_sync(complete_len as u64)?;
+            self.truncate_and_sync(bytes.len() as u64)?;
         }
         Ok(())
     }
 
     fn append_and_sync(&self, bytes: &[u8]) -> Result<(), PortError> {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .map_err(|_| PortError::Io)?;
-        file.write_all(bytes).map_err(|_| PortError::Io)?;
-        file.sync_all().map_err(|_| PortError::Io)
+        append_and_sync_path(&self.path, bytes)
     }
 
     fn truncate_and_sync(&self, len: u64) -> Result<(), PortError> {
-        let file = OpenOptions::new()
-            .write(true)
-            .open(&self.path)
-            .map_err(|_| PortError::Io)?;
-        file.set_len(len).map_err(|_| PortError::Io)?;
-        file.sync_all().map_err(|_| PortError::Io)
+        truncate_and_sync_path(&self.path, len)
     }
 
     fn rewrite_all_atomic(
@@ -355,6 +601,18 @@ impl FileMemoryStore {
 }
 
 impl MemoryStorePort for FileMemoryStore {
+    fn accept_maintenance_batch(&mut self, task_ids: &[u64]) -> Result<(), PortError> {
+        FileMemoryStore::accept_maintenance_batch(self, task_ids)
+    }
+
+    fn pending_maintenance_tasks(&self) -> Vec<u64> {
+        FileMemoryStore::pending_maintenance_tasks(self)
+    }
+
+    fn resume_maintenance_batch(&mut self) -> Result<MaintenanceResumeOutcome, PortError> {
+        FileMemoryStore::resume_maintenance_batch(self)
+    }
+
     fn write(&mut self, record: MemoryRecord) -> Result<(), PortError> {
         match self.fault_mode {
             FaultMode::None | FaultMode::PartialWrite => {}
@@ -803,6 +1061,141 @@ mod tests {
         let reopened = FileMemoryStore::new(&path).unwrap();
         assert_eq!(reopened.last_task_id(), 3);
         assert_eq!(reopened.replay(0).unwrap()[0].strength_bp, 8_000);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_store_accepts_and_resumes_pending_maintenance_tasks() {
+        let path = temp_path();
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        store.write(record(1, 0, 10)).unwrap();
+        store.accept_maintenance_batch(&[1, 2]).unwrap();
+        assert_eq!(store.pending_maintenance_tasks(), vec![1, 2]);
+        assert_eq!(store.last_task_id(), 0);
+        assert_eq!(store.replay(0).unwrap()[0].strength_bp, 5_000);
+
+        let resumed = store.resume_maintenance_batch().unwrap();
+        assert_eq!(resumed.journal_error, None);
+        assert!(resumed.outcomes.iter().all(|outcome| !outcome.duplicate));
+        assert_eq!(store.last_task_id(), 2);
+        assert_eq!(store.replay(0).unwrap()[0].strength_bp, 7_000);
+        assert!(store.pending_maintenance_tasks().is_empty());
+        drop(store);
+
+        let reopened = FileMemoryStore::new(&path).unwrap();
+        assert_eq!(reopened.last_task_id(), 2);
+        assert!(reopened.pending_maintenance_tasks().is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_store_resume_after_commit_before_completion_is_idempotent() {
+        let path = temp_path();
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        store.write(record(1, 0, 10)).unwrap();
+        store.accept_maintenance_batch(&[1, 2]).unwrap();
+        store.consolidate_batch(&[1, 2]).unwrap();
+        drop(store);
+
+        let mut reopened = FileMemoryStore::new(&path).unwrap();
+        assert_eq!(reopened.pending_maintenance_tasks(), vec![1, 2]);
+        assert_eq!(reopened.last_task_id(), 2);
+        assert_eq!(reopened.replay(0).unwrap()[0].strength_bp, 7_000);
+
+        let resumed = reopened.resume_maintenance_batch().unwrap();
+        assert_eq!(resumed.journal_error, None);
+        assert!(resumed.outcomes.iter().all(|outcome| outcome.duplicate));
+        assert_eq!(reopened.replay(0).unwrap()[0].strength_bp, 7_000);
+        assert!(reopened.pending_maintenance_tasks().is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_store_accept_is_idempotent_and_rejects_zero_atomically() {
+        let path = temp_path();
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        store.accept_maintenance_batch(&[1, 2]).unwrap();
+        store.accept_maintenance_batch(&[2, 3]).unwrap();
+        assert_eq!(store.pending_maintenance_tasks(), vec![1, 2, 3]);
+        let journal_path = path.with_file_name(format!(
+            "{}.tasks",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+        let before = std::fs::read(&journal_path).unwrap();
+
+        assert_eq!(
+            store.accept_maintenance_batch(&[4, 0, 5]),
+            Err(PortError::InvalidTask)
+        );
+        assert_eq!(std::fs::read(&journal_path).unwrap(), before);
+        assert_eq!(store.pending_maintenance_tasks(), vec![1, 2, 3]);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&journal_path);
+    }
+
+    #[test]
+    fn file_store_journal_recovers_torn_tail_and_rejects_complete_corruption() {
+        let path = temp_path();
+        let journal_path = path.with_file_name(format!(
+            "{}.tasks",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+        std::fs::write(&journal_path, "FASTI-MAINTENANCE-V1\nA,1\nA,").unwrap();
+        let store = FileMemoryStore::new(&path).unwrap();
+        assert_eq!(store.pending_maintenance_tasks(), vec![1]);
+        assert_eq!(
+            std::fs::read_to_string(&journal_path).unwrap(),
+            "FASTI-MAINTENANCE-V1\nA,1\n"
+        );
+        drop(store);
+
+        std::fs::write(&journal_path, "FASTI-MAINTENANCE-V1\nA,1\nX,2\n").unwrap();
+        assert_eq!(
+            FileMemoryStore::new(&path).err(),
+            Some(PortError::Corrupted)
+        );
+        let _ = std::fs::remove_file(&journal_path);
+    }
+
+    #[test]
+    fn file_store_empty_journal_is_reinitialized_with_header() {
+        let path = temp_path();
+        let journal_path = path.with_file_name(format!(
+            "{}.tasks",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+        std::fs::write(&journal_path, "").unwrap();
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        store.accept_maintenance_batch(&[1]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&journal_path).unwrap(),
+            "FASTI-MAINTENANCE-V1\nA,1\n"
+        );
+        assert_eq!(store.pending_maintenance_tasks(), vec![1]);
+        let _ = std::fs::remove_file(&journal_path);
+    }
+
+    #[test]
+    fn file_store_resume_reports_journal_failure_without_losing_outcome() {
+        let path = temp_path();
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        store.write(record(1, 0, 10)).unwrap();
+        store.accept_maintenance_batch(&[1]).unwrap();
+        store.fail_journal_complete = true;
+
+        let resumed = store.resume_maintenance_batch().unwrap();
+        assert_eq!(resumed.journal_error, Some(PortError::Io));
+        assert!(!resumed.outcomes[0].duplicate);
+        assert_eq!(store.last_task_id(), 1);
+        assert_eq!(store.replay(0).unwrap()[0].strength_bp, 6_000);
+        assert_eq!(store.pending_maintenance_tasks(), vec![1]);
+
+        store.fail_journal_complete = false;
+        let retried = store.resume_maintenance_batch().unwrap();
+        assert_eq!(retried.journal_error, None);
+        assert!(retried.outcomes[0].duplicate);
+        assert_eq!(store.replay(0).unwrap()[0].strength_bp, 6_000);
+        assert!(store.pending_maintenance_tasks().is_empty());
         let _ = std::fs::remove_file(&path);
     }
 

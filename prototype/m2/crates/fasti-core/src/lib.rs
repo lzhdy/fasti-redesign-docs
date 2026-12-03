@@ -26,8 +26,8 @@ pub use event::{
 pub use memory::{MemoryHistory, MemoryRecord, MemoryRestoreError};
 pub use motivation::MotivationState;
 pub use ports::{
-    FaultMode, FaultingStore, FileMemoryStore, InMemoryStore, MaintenanceOutcome, MemoryStorePort,
-    PortError,
+    FaultMode, FaultingStore, FileMemoryStore, InMemoryStore, MaintenanceOutcome,
+    MaintenanceResumeOutcome, MemoryStorePort, PortError,
 };
 pub use runtime::{
     Runtime, RuntimeSnapshot, RuntimeStats, TickReport, DEFAULT_PUMP_BATCH,

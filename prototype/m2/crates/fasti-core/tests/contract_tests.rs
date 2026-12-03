@@ -450,3 +450,35 @@ fn runtime_isolates_timeout_and_partial_write_faults() {
         let _ = std::fs::remove_file(&path);
     }
 }
+
+#[test]
+fn runtime_resumes_pending_maintenance_after_restart() {
+    let path = std::env::temp_dir().join(format!("fasti-m12-runtime-{}.mem", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    {
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        store
+            .write(fasti_core::MemoryRecord {
+                id: 1,
+                time_ns: 0,
+                kind: 1,
+                strength_bp: 5_000,
+                content: 0,
+            })
+            .unwrap();
+        store.accept_maintenance_batch(&[1, 2]).unwrap();
+    }
+
+    let mut runtime = Runtime::with_store(16, 32, 16, FileMemoryStore::new(&path).unwrap());
+    assert_eq!(runtime.restore_memory().unwrap(), 1);
+    assert_eq!(runtime.pending_maintenance_tasks(), vec![1, 2]);
+    let resumed = runtime.resume_maintenance_batch().unwrap();
+    assert_eq!(resumed.journal_error, None);
+    assert_eq!(resumed.outcomes.len(), 2);
+    assert!(runtime.pending_maintenance_tasks().is_empty());
+    let recalled = runtime.recall_memory(1, 0, 10);
+    assert_eq!(recalled[0].strength_bp, 7_000);
+    assert_eq!(runtime.stats().memory_consolidation_batches, 1);
+    assert_eq!(runtime.stats().memory_consolidations, 2);
+    let _ = std::fs::remove_file(&path);
+}

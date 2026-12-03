@@ -14,7 +14,9 @@ use crate::event::{
 };
 use crate::memory::{MemoryHistory, MemoryRecord};
 use crate::motivation::MotivationState;
-use crate::ports::{InMemoryStore, MaintenanceOutcome, MemoryStorePort, PortError};
+use crate::ports::{
+    InMemoryStore, MaintenanceOutcome, MaintenanceResumeOutcome, MemoryStorePort, PortError,
+};
 use crate::scheduler::{LaneId, MultiRateScheduler};
 use crate::somatic::{SomaticField, SomaticSnapshot, SomaticState};
 
@@ -66,6 +68,7 @@ pub struct RuntimeStats {
     pub memory_consolidation_duplicates: u64,
     pub memory_consolidation_batches: u64,
     pub memory_consolidation_batch_failures: u64,
+    pub memory_maintenance_journal_failures: u64,
 }
 
 #[derive(Debug)]
@@ -298,6 +301,70 @@ impl<S: MemoryStorePort> Runtime<S> {
                 Err(error)
             }
         }
+    }
+
+    /// Accepts maintenance task IDs in the injected store's durable journal.
+    pub fn accept_maintenance_batch(&mut self, task_ids: &[u64]) -> Result<(), PortError> {
+        self.memory_store.accept_maintenance_batch(task_ids)
+    }
+
+    /// Returns accepted maintenance task IDs still awaiting durable completion.
+    pub fn pending_maintenance_tasks(&self) -> Vec<u64> {
+        self.memory_store.pending_maintenance_tasks()
+    }
+
+    /// Resumes pending maintenance and updates hot memory only for newly applied tasks.
+    pub fn resume_maintenance_batch(&mut self) -> Result<MaintenanceResumeOutcome, PortError> {
+        let pending = self.memory_store.pending_maintenance_tasks();
+        let resumed = match self.memory_store.resume_maintenance_batch() {
+            Ok(resumed) => resumed,
+            Err(error) => {
+                self.stats.memory_consolidation_batch_failures += 1;
+                self.stats.memory_consolidation_failures += pending.len() as u64;
+                let task_id = pending.iter().copied().max().unwrap_or(0);
+                self.record_memory_fault(error, 0, task_id, 0);
+                return Err(error);
+            }
+        };
+        if !resumed.outcomes.is_empty() {
+            self.stats.memory_consolidation_batches += 1;
+            self.stats.memory_consolidations += resumed.outcomes.len() as u64;
+            let applied = resumed
+                .outcomes
+                .iter()
+                .filter(|outcome| !outcome.duplicate)
+                .count();
+            let duplicates = resumed.outcomes.len() - applied;
+            if applied > 0 {
+                self.memory.consolidate_by(applied);
+            }
+            self.stats.memory_consolidation_duplicates += duplicates as u64;
+            for outcome in &resumed.outcomes {
+                let event = self.clock.make_event(
+                    MODULE_MEMORY,
+                    MODULE_AUDIT,
+                    KIND_MEMORY_CONSOLIDATED,
+                    Payload::new(
+                        outcome.task_id,
+                        outcome.records as u64,
+                        self.memory.len() as u64,
+                        outcome.duplicate as u64,
+                    ),
+                );
+                self.audit.push(event);
+            }
+        }
+        if let Some(error) = resumed.journal_error {
+            self.stats.memory_maintenance_journal_failures += 1;
+            let task_id = resumed
+                .outcomes
+                .iter()
+                .map(|outcome| outcome.task_id)
+                .max()
+                .unwrap_or(0);
+            self.record_memory_fault(error, 0, task_id, 0);
+        }
+        Ok(resumed)
     }
 
     pub fn queue_len(&self) -> usize {
