@@ -201,4 +201,10 @@ cargo build --workspace --all-targets
 
 - 已回写 M32 工单、M26 路线图、架构总纲、组件注册表、根 README 和 M2 README。
 - 文档明确：不新增 ActionKind/LearningKey/DTO；Exploration 不是主观好奇心；Capability 不是技能树、迁移学习或人格成长；Safety 内分泌豁免仅限绑定 Active Safety 目标的 MitigateThreat。
-- 文档提交、最终 HEAD 和文档 CI 由 M32.4 Git 收口记录补齐。
+- 文档提交：`a7f2f397ceccbbcbcc7580fbebf9dc3a2e3e036d`（`M32: document semantic alignment closure`）。
+- 文档提交远端 CI：run `47161750616`，结论 success，URL：`https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47161750616`。
+
+### 6.3 最终收口纪律
+
+- Git 收口分为代码提交、文档提交和最终 CI 记录提交；最终记录提交只补证据，不再改工程代码。
+- 最终记录提交的 commit hash、远端 CI run 和交接件路径写入 M32 handoff，作为下一个里程碑 M33 的开工基线。
