@@ -14,7 +14,7 @@ use crate::event::{
 };
 use crate::memory::{MemoryHistory, MemoryRecord};
 use crate::motivation::MotivationState;
-use crate::ports::{InMemoryStore, MemoryStorePort, PortError};
+use crate::ports::{InMemoryStore, MaintenanceOutcome, MemoryStorePort, PortError};
 use crate::scheduler::{LaneId, MultiRateScheduler};
 use crate::somatic::{SomaticField, SomaticSnapshot, SomaticState};
 
@@ -63,6 +63,7 @@ pub struct RuntimeStats {
     pub memory_restore_failures: u64,
     pub memory_consolidations: u64,
     pub memory_consolidation_failures: u64,
+    pub memory_consolidation_duplicates: u64,
 }
 
 #[derive(Debug)]
@@ -163,22 +164,31 @@ impl<S: MemoryStorePort> Runtime<S> {
         records
     }
 
-    pub fn replay_memory(&mut self, since_ns: u64) -> Result<Vec<MemoryRecord>, PortError> {
+    pub fn replay_memory(
+        &mut self,
+        task_id: u64,
+        since_ns: u64,
+    ) -> Result<Vec<MemoryRecord>, PortError> {
         self.stats.memory_replays += 1;
+        if task_id == 0 {
+            self.stats.memory_replay_failures += 1;
+            self.record_memory_fault(PortError::InvalidTask, 0, 0, 0);
+            return Err(PortError::InvalidTask);
+        }
         match self.memory_store.replay(since_ns) {
             Ok(records) => {
                 let event = self.clock.make_event(
                     MODULE_MEMORY,
                     MODULE_AUDIT,
                     KIND_MEMORY_REPLAYED,
-                    Payload::new(since_ns, records.len() as u64, 0, 0),
+                    Payload::new(task_id, since_ns, records.len() as u64, 0),
                 );
                 self.audit.push(event);
                 Ok(records)
             }
             Err(error) => {
                 self.stats.memory_replay_failures += 1;
-                self.record_memory_fault(error, 0, 0, 0);
+                self.record_memory_fault(error, 0, task_id, 0);
                 Err(error)
             }
         }
@@ -214,24 +224,35 @@ impl<S: MemoryStorePort> Runtime<S> {
         }
     }
 
-    pub fn consolidate_memory(&mut self) -> Result<usize, PortError> {
+    pub fn consolidate_memory(&mut self, task_id: u64) -> Result<MaintenanceOutcome, PortError> {
         self.stats.memory_consolidations += 1;
-        if let Err(error) = self.memory_store.consolidate() {
-            self.stats.memory_consolidation_failures += 1;
-            self.record_memory_fault(error, 0, 0, 0);
-            return Err(error);
+        match self.memory_store.consolidate(task_id) {
+            Ok(outcome) => {
+                if outcome.duplicate {
+                    self.stats.memory_consolidation_duplicates += 1;
+                } else {
+                    self.memory.consolidate();
+                }
+                let event = self.clock.make_event(
+                    MODULE_MEMORY,
+                    MODULE_AUDIT,
+                    KIND_MEMORY_CONSOLIDATED,
+                    Payload::new(
+                        task_id,
+                        outcome.records as u64,
+                        self.memory.len() as u64,
+                        outcome.duplicate as u64,
+                    ),
+                );
+                self.audit.push(event);
+                Ok(outcome)
+            }
+            Err(error) => {
+                self.stats.memory_consolidation_failures += 1;
+                self.record_memory_fault(error, 0, task_id, 0);
+                Err(error)
+            }
         }
-
-        let count = self.memory.len();
-        self.memory.consolidate();
-        let event = self.clock.make_event(
-            MODULE_MEMORY,
-            MODULE_AUDIT,
-            KIND_MEMORY_CONSOLIDATED,
-            Payload::new(count as u64, 0, 0, 0),
-        );
-        self.audit.push(event);
-        Ok(count)
     }
 
     pub fn queue_len(&self) -> usize {

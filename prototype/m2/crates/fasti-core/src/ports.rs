@@ -2,8 +2,11 @@ use std::collections::VecDeque;
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::memory::MemoryRecord;
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PortError {
@@ -15,6 +18,8 @@ pub enum PortError {
     Timeout,
     /// The store accepted only part of a record and cannot complete the write.
     PartialWrite,
+    /// Maintenance task IDs must be non-zero.
+    InvalidTask,
 }
 
 impl PortError {
@@ -26,6 +31,7 @@ impl PortError {
             Self::Io => 4,
             Self::Timeout => 5,
             Self::PartialWrite => 6,
+            Self::InvalidTask => 7,
         }
     }
 }
@@ -41,6 +47,13 @@ pub enum FaultMode {
     PartialWrite,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaintenanceOutcome {
+    pub task_id: u64,
+    pub duplicate: bool,
+    pub records: usize,
+}
+
 pub trait MemoryStorePort {
     fn write(&mut self, record: MemoryRecord) -> Result<(), PortError>;
     fn recall(
@@ -50,7 +63,7 @@ pub trait MemoryStorePort {
         limit: usize,
     ) -> Result<Vec<MemoryRecord>, PortError>;
     fn replay(&self, since_ns: u64) -> Result<Vec<MemoryRecord>, PortError>;
-    fn consolidate(&mut self) -> Result<(), PortError>;
+    fn consolidate(&mut self, task_id: u64) -> Result<MaintenanceOutcome, PortError>;
     fn len(&self) -> usize;
 
     fn is_empty(&self) -> bool {
@@ -62,6 +75,7 @@ pub trait MemoryStorePort {
 pub struct InMemoryStore {
     capacity: usize,
     records: VecDeque<MemoryRecord>,
+    last_task_id: u64,
 }
 
 impl InMemoryStore {
@@ -69,6 +83,7 @@ impl InMemoryStore {
         Self {
             capacity,
             records: VecDeque::with_capacity(capacity),
+            last_task_id: 0,
         }
     }
 }
@@ -110,11 +125,26 @@ impl MemoryStorePort for InMemoryStore {
             .collect())
     }
 
-    fn consolidate(&mut self) -> Result<(), PortError> {
+    fn consolidate(&mut self, task_id: u64) -> Result<MaintenanceOutcome, PortError> {
+        if task_id == 0 {
+            return Err(PortError::InvalidTask);
+        }
+        if task_id <= self.last_task_id {
+            return Ok(MaintenanceOutcome {
+                task_id,
+                duplicate: true,
+                records: self.records.len(),
+            });
+        }
         for record in &mut self.records {
             record.strength_bp = (record.strength_bp + 1_000).min(10_000);
         }
-        Ok(())
+        self.last_task_id = task_id;
+        Ok(MaintenanceOutcome {
+            task_id,
+            duplicate: false,
+            records: self.records.len(),
+        })
     }
 
     fn len(&self) -> usize {
@@ -127,6 +157,7 @@ pub struct FileMemoryStore {
     path: PathBuf,
     records: Vec<MemoryRecord>,
     fault_mode: FaultMode,
+    last_task_id: u64,
 }
 
 impl FileMemoryStore {
@@ -140,6 +171,7 @@ impl FileMemoryStore {
             path,
             records: Vec::new(),
             fault_mode,
+            last_task_id: 0,
         };
         store.load()?;
         Ok(store)
@@ -151,6 +183,10 @@ impl FileMemoryStore {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn last_task_id(&self) -> u64 {
+        self.last_task_id
     }
 
     fn ensure_available(&self) -> Result<(), PortError> {
@@ -165,11 +201,21 @@ impl FileMemoryStore {
 
     fn load(&mut self) -> Result<(), PortError> {
         self.records.clear();
+        self.last_task_id = 0;
         if !self.path.exists() {
             return Ok(());
         }
         let reader = BufReader::new(std::fs::File::open(&self.path).map_err(|_| PortError::Io)?);
-        for line in reader.lines() {
+        let mut lines = reader.lines();
+        if let Some(first) = lines.next() {
+            let first = first.map_err(|_| PortError::Io)?;
+            if let Some(task_id) = first.strip_prefix("FASTI-MEMORY-V2,") {
+                self.last_task_id = task_id.parse::<u64>().map_err(|_| PortError::Corrupted)?;
+            } else if !first.trim().is_empty() {
+                self.records.push(parse_record_line(&first)?);
+            }
+        }
+        for line in lines {
             let line = line.map_err(|_| PortError::Io)?;
             if line.trim().is_empty() {
                 continue;
@@ -179,15 +225,39 @@ impl FileMemoryStore {
         Ok(())
     }
 
-    fn rewrite_all(&self, records: &[MemoryRecord]) -> Result<(), PortError> {
+    fn rewrite_all_atomic(
+        &self,
+        records: &[MemoryRecord],
+        last_task_id: u64,
+    ) -> Result<(), PortError> {
+        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let mut temp_name = self.path.file_name().ok_or(PortError::Io)?.to_os_string();
+        temp_name.push(format!(".tmp.{}.{}", std::process::id(), counter));
+        let temp_path = self.path.with_file_name(temp_name);
         let mut file = OpenOptions::new()
             .create(true)
-            .write(true)
             .truncate(true)
-            .open(&self.path)
+            .write(true)
+            .open(&temp_path)
             .map_err(|_| PortError::Io)?;
-        for record in records {
-            writeln!(file, "{}", format_record_line(record)).map_err(|_| PortError::Io)?;
+        let result = (|| {
+            writeln!(file, "FASTI-MEMORY-V2,{last_task_id}").map_err(|_| PortError::Io)?;
+            for record in records {
+                writeln!(file, "{}", format_record_line(record)).map_err(|_| PortError::Io)?;
+            }
+            file.sync_all().map_err(|_| PortError::Io)
+        })();
+        drop(file);
+        if let Err(error) = result {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(error);
+        }
+        if let Err(error) = std::fs::rename(&temp_path, &self.path) {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(match error.kind() {
+                std::io::ErrorKind::AlreadyExists => PortError::Io,
+                _ => PortError::Io,
+            });
         }
         Ok(())
     }
@@ -253,15 +323,30 @@ impl MemoryStorePort for FileMemoryStore {
             .collect())
     }
 
-    fn consolidate(&mut self) -> Result<(), PortError> {
+    fn consolidate(&mut self, task_id: u64) -> Result<MaintenanceOutcome, PortError> {
         self.ensure_available()?;
+        if task_id == 0 {
+            return Err(PortError::InvalidTask);
+        }
+        if task_id <= self.last_task_id {
+            return Ok(MaintenanceOutcome {
+                task_id,
+                duplicate: true,
+                records: self.records.len(),
+            });
+        }
         let mut updated = self.records.clone();
         for record in &mut updated {
             record.strength_bp = (record.strength_bp + 1_000).min(10_000);
         }
-        self.rewrite_all(&updated)?;
+        self.rewrite_all_atomic(&updated, task_id)?;
         self.records = updated;
-        Ok(())
+        self.last_task_id = task_id;
+        Ok(MaintenanceOutcome {
+            task_id,
+            duplicate: false,
+            records: self.records.len(),
+        })
     }
 
     fn len(&self) -> usize {
@@ -272,11 +357,15 @@ impl MemoryStorePort for FileMemoryStore {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FaultingStore {
     mode: FaultMode,
+    last_task_id: u64,
 }
 
 impl FaultingStore {
     pub fn new(mode: FaultMode) -> Self {
-        Self { mode }
+        Self {
+            mode,
+            last_task_id: 0,
+        }
     }
 }
 
@@ -316,9 +405,22 @@ impl MemoryStorePort for FaultingStore {
         }
     }
 
-    fn consolidate(&mut self) -> Result<(), PortError> {
+    fn consolidate(&mut self, task_id: u64) -> Result<MaintenanceOutcome, PortError> {
         match self.mode {
-            FaultMode::None => Ok(()),
+            FaultMode::None => {
+                if task_id == 0 {
+                    return Err(PortError::InvalidTask);
+                }
+                let duplicate = task_id <= self.last_task_id;
+                if !duplicate {
+                    self.last_task_id = task_id;
+                }
+                Ok(MaintenanceOutcome {
+                    task_id,
+                    duplicate,
+                    records: 0,
+                })
+            }
             FaultMode::Unavailable => Err(PortError::Unavailable),
             FaultMode::Corrupted => Err(PortError::Corrupted),
             FaultMode::Timeout => Err(PortError::Timeout),
@@ -393,7 +495,9 @@ mod tests {
         assert_eq!(store.recall(1, 1, 1).unwrap()[0].content, 30);
         assert!(store.recall(2, 0, 10).unwrap().is_empty());
 
-        store.consolidate().unwrap();
+        let outcome = store.consolidate(7).unwrap();
+        assert!(!outcome.duplicate);
+        assert_eq!(outcome.records, 2);
         let after = store.replay(0).unwrap();
         assert!(after[0].strength_bp > 5_000);
     }
@@ -405,7 +509,7 @@ mod tests {
             let mut store = FileMemoryStore::new(&path).unwrap();
             store.write(record(1, 0, 10)).unwrap();
             store.write(record(2, 1, 20)).unwrap();
-            store.consolidate().unwrap();
+            store.consolidate(7).unwrap();
         }
 
         let reopened = FileMemoryStore::new(&path).unwrap();
@@ -431,6 +535,69 @@ mod tests {
     }
 
     #[test]
+    fn maintenance_tasks_require_nonzero_ids_and_are_idempotent() {
+        let mut store = InMemoryStore::new(4);
+        store.write(record(1, 0, 10)).unwrap();
+        assert_eq!(store.consolidate(0), Err(PortError::InvalidTask));
+        assert_eq!(store.replay(0).unwrap()[0].strength_bp, 5_000);
+
+        assert!(!store.consolidate(7).unwrap().duplicate);
+        assert!(store.consolidate(7).unwrap().duplicate);
+        assert!(store.consolidate(6).unwrap().duplicate);
+        assert_eq!(store.replay(0).unwrap()[0].strength_bp, 6_000);
+        assert!(!store.consolidate(8).unwrap().duplicate);
+        assert_eq!(store.replay(0).unwrap()[0].strength_bp, 7_000);
+
+        let mut faulting = FaultingStore::new(FaultMode::None);
+        assert!(!faulting.consolidate(1).unwrap().duplicate);
+        assert!(faulting.consolidate(1).unwrap().duplicate);
+    }
+
+    #[test]
+    fn file_maintenance_tasks_survive_reopen_and_upgrade_v1() {
+        let path = temp_path();
+        std::fs::write(&path, "1,0,1,10,5000\n").unwrap();
+        {
+            let mut store = FileMemoryStore::new(&path).unwrap();
+            assert_eq!(store.last_task_id(), 0);
+            assert!(!store.consolidate(5).unwrap().duplicate);
+        }
+
+        let mut reopened = FileMemoryStore::new(&path).unwrap();
+        assert_eq!(reopened.last_task_id(), 5);
+        assert!(reopened.consolidate(5).unwrap().duplicate);
+        assert!(reopened.consolidate(4).unwrap().duplicate);
+        assert_eq!(reopened.replay(0).unwrap()[0].strength_bp, 6_000);
+        assert!(!reopened.consolidate(6).unwrap().duplicate);
+        assert_eq!(reopened.replay(0).unwrap()[0].strength_bp, 7_000);
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.starts_with("FASTI-MEMORY-V2,6\n"));
+        let prefix = path.file_name().unwrap().to_string_lossy().to_string();
+        let leftovers = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!("{prefix}.tmp."))
+            })
+            .count();
+        assert_eq!(leftovers, 0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_store_reports_corrupted_v2_checkpoint() {
+        let path = temp_path();
+        std::fs::write(&path, "FASTI-MEMORY-V2,not-a-number\n").unwrap();
+        let result = FileMemoryStore::new(&path);
+        assert_eq!(result.err(), Some(PortError::Corrupted));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn faulting_store_injects_all_failure_modes() {
         let cases = [
             (FaultMode::Unavailable, PortError::Unavailable),
@@ -443,7 +610,7 @@ mod tests {
             assert_eq!(store.write(record(1, 0, 10)), Err(expected));
             assert_eq!(store.recall(1, 0, 10), Err(expected));
             assert_eq!(store.replay(0), Err(expected));
-            assert_eq!(store.consolidate(), Err(expected));
+            assert_eq!(store.consolidate(7), Err(expected));
         }
     }
 
@@ -460,7 +627,7 @@ mod tests {
             let mut store = FileMemoryStore::with_faults(&path, mode).unwrap();
             assert_eq!(store.recall(1, 0, 10), Err(expected));
             assert_eq!(store.replay(0), Err(expected));
-            assert_eq!(store.consolidate(), Err(expected));
+            assert_eq!(store.consolidate(7), Err(expected));
             let _ = std::fs::remove_file(&path);
         }
     }

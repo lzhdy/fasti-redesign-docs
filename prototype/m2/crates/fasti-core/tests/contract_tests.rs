@@ -169,6 +169,17 @@ fn runtime_restores_file_memory_and_continues_ids() {
 }
 
 #[test]
+fn runtime_rejects_zero_maintenance_task_ids() {
+    let mut runtime =
+        Runtime::<FaultingStore>::with_store(16, 128, 32, FaultingStore::new(FaultMode::None));
+    assert_eq!(runtime.replay_memory(0, 0), Err(PortError::InvalidTask));
+    assert_eq!(runtime.consolidate_memory(0), Err(PortError::InvalidTask));
+    assert_eq!(runtime.stats().memory_replay_failures, 1);
+    assert_eq!(runtime.stats().memory_consolidation_failures, 1);
+    assert_eq!(runtime.snapshot().memory_len, 0);
+}
+
+#[test]
 fn runtime_replay_reads_port_and_audits_result() {
     let path =
         std::env::temp_dir().join(format!("fasti-runtime-replay-{}.txt", std::process::id()));
@@ -178,7 +189,7 @@ fn runtime_replay_reads_port_and_audits_result() {
     runtime.inject_world_event(0.0, 7);
     runtime.pump();
 
-    assert_eq!(runtime.replay_memory(0).unwrap().len(), 1);
+    assert_eq!(runtime.replay_memory(9, 0).unwrap().len(), 1);
     assert_eq!(runtime.stats().memory_replays, 1);
     assert_eq!(runtime.stats().memory_replay_failures, 0);
     let replay = runtime
@@ -186,8 +197,9 @@ fn runtime_replay_reads_port_and_audits_result() {
         .iter()
         .find(|event| event.kind == KIND_MEMORY_REPLAYED)
         .unwrap();
-    assert_eq!(replay.payload.word(0), 0);
-    assert_eq!(replay.payload.word(1), 1);
+    assert_eq!(replay.payload.word(0), 9);
+    assert_eq!(replay.payload.word(1), 0);
+    assert_eq!(replay.payload.word(2), 1);
     let _ = std::fs::remove_file(&path);
 }
 
@@ -201,7 +213,7 @@ fn runtime_isolates_restore_and_replay_faults() {
     );
 
     assert_eq!(runtime.restore_memory(), Err(PortError::Unavailable));
-    assert_eq!(runtime.replay_memory(0), Err(PortError::Unavailable));
+    assert_eq!(runtime.replay_memory(1, 0), Err(PortError::Unavailable));
     assert_eq!(runtime.snapshot().memory_len, 0);
     assert_eq!(runtime.stats().memory_restore_failures, 1);
     assert_eq!(runtime.stats().memory_replay_failures, 1);
@@ -235,9 +247,14 @@ fn runtime_consolidates_port_before_hot_memory() {
         );
         runtime.inject_world_event(0.0, 55);
         runtime.pump();
-        assert_eq!(runtime.consolidate_memory().unwrap(), 1);
+        let outcome = runtime.consolidate_memory(9).unwrap();
+        assert_eq!(outcome.records, 1);
+        assert!(!outcome.duplicate);
         assert_eq!(runtime.stats().memory_consolidations, 1);
         assert_eq!(runtime.stats().memory_consolidation_failures, 0);
+        let duplicate = runtime.consolidate_memory(9).unwrap();
+        assert!(duplicate.duplicate);
+        assert_eq!(runtime.stats().memory_consolidation_duplicates, 1);
         assert_eq!(
             runtime.recall_memory(KIND_MEMORY_WRITTEN, 0, 1)[0].strength_bp,
             6_000
@@ -271,7 +288,7 @@ fn runtime_does_not_consolidate_hot_memory_when_port_fails() {
     assert_eq!(runtime.snapshot().memory_len, 1);
     assert_eq!(runtime.stats().memory_write_failures, 1);
 
-    assert_eq!(runtime.consolidate_memory(), Err(PortError::Unavailable));
+    assert_eq!(runtime.consolidate_memory(9), Err(PortError::Unavailable));
     assert_eq!(runtime.stats().memory_consolidation_failures, 1);
     assert_eq!(
         runtime.recall_memory(KIND_MEMORY_WRITTEN, 0, 1)[0].strength_bp,
