@@ -144,8 +144,8 @@ SomaticState 增加唯一写入方法 `record_reflex_snapshot(current_action, re
 ## 6. 收口记录
 
 - 代码提交：`0398a9f9851c6f5ce13b7d9b666eee1c3acd81d0`。
-- 文档提交：待填。
+- 文档提交：`3943c4183ad2d6470735b90cf3d2d941ba925378`。
 - 本地验证：Rust 1.100.1 下 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace -- --nocapture`、`cargo build --workspace --all-targets` 均通过；完整测试日志保存到主项目目录 `m29-full-test-output.txt`。
 - 远端 CI：待填。
 - 最终测试数量：280 项通过，0 失败、0 跳过/忽略（152 fasti-core unit + 103 fasti-core integration + 6 fasti-autonomy + 19 fasti-maintenance）。
-- 工作区状态：代码验证通过，等待 Git 收口和远端 CI。
+- 工作区状态：代码/文档提交已完成，等待推送和远端 CI 回写。
