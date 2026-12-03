@@ -1,0 +1,15 @@
+=== M15 maintenance IPC round 1 ===
+FasTI M15 Python -> Rust maintenance worker benchmark
+iterations=200 warmup=20 batch_size=8 final_last_task_id=1600 final_pending=0
+maintenance_worker_status: count=200 p50=16.512us p95=19.036us p99=27.269us p99.9=29.326us max=40.503us throughput=57278/s
+maintenance_worker_accept_resume: count=200 p50=700.879us p95=807.278us p99=1368.925us p99.9=1456.431us max=13266.005us throughput=1279/s
+=== M15 maintenance IPC round 2 ===
+FasTI M15 Python -> Rust maintenance worker benchmark
+iterations=200 warmup=20 batch_size=8 final_last_task_id=1600 final_pending=0
+maintenance_worker_status: count=200 p50=16.256us p95=18.289us p99=26.168us p99.9=27.661us max=32.188us throughput=58990/s
+maintenance_worker_accept_resume: count=200 p50=738.983us p95=849.308us p99=1096.805us p99.9=1310.181us max=1620.375us throughput=1317/s
+=== M15 maintenance IPC round 3 ===
+FasTI M15 Python -> Rust maintenance worker benchmark
+iterations=200 warmup=20 batch_size=8 final_last_task_id=1600 final_pending=0
+maintenance_worker_status: count=200 p50=16.438us p95=18.328us p99=26.655us p99.9=27.934us max=29.727us throughput=58495/s
+maintenance_worker_accept_resume: count=200 p50=753.152us p95=891.623us p99=1918.667us p99.9=5232.126us max=31313.904us throughput=1046/s

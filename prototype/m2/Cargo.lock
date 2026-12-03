@@ -12,3 +12,10 @@ dependencies = [
 [[package]]
 name = "fasti-core"
 version = "0.1.0"
+
+[[package]]
+name = "fasti-maintenance"
+version = "0.1.0"
+dependencies = [
+ "fasti-core",
+]

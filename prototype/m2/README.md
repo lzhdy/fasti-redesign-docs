@@ -61,8 +61,11 @@ prototype/m2/
 │   │   └── tests/             跨模块契约测试（含过载/断连/有界输出/真实进程崩溃）
 │   └── fasti-bench/
 │       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal/maintenance-journal-compact 十三种基准模式
+│   └── fasti-maintenance/
+│       ├── src/main.rs        L5 独立维护进程入口
+│       └── src/lib.rs         accept/resume/compact/status/quit 行协议
 ├── benchmarks/                实机基准报告与原始输出
-└── scripts/                   Windows/Linux 验证、soak 与 Python IPC 基准脚本
+└── scripts/                   Windows/Linux 验证、soak、Python IPC 与维护进程基准脚本
 ```
 
 ## 运行验证
@@ -144,6 +147,14 @@ cargo run --release -p fasti-bench -- --mode maintenance-journal --iterations 12
 
 ```powershell
 cargo run --release -p fasti-bench -- --mode maintenance-journal-compact --iterations 20 --journal-tasks 50000
+```
+
+L5 独立维护进程与 Python 编排：
+
+```powershell
+cargo build --release -p fasti-maintenance
+python .\scripts\maintenance_client.py --self-test
+python .\scripts\bench-python-maintenance.py --iterations 200 --warmup 20 --batch-size 8
 ```
 
 带内存高水位采样的 soak（Windows）：
@@ -291,6 +302,16 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】50,000 个已完成任务的日志从 777,809 字节降到 27 字节，重开 p99 从 5.713–6.552 ms 降到 0.043–0.049 ms。压缩前、压缩后真实子进程 `SIGKILL` 演练连续 3 轮通过；全量 verify 通过：56 项单元测试 + 15 项契约测试 + 6 项真实进程崩溃测试 + 5 项过载测试。
 
 【工程约束】文件端口仍不进入 L0/L1，只作为 L5 或独立维护进程的持久化边界。M14 不引入多写者协议，不宣称父目录 fsync、机器断电或文件系统掉数据后的持久性。报告见 `benchmarks/2026-12-03-m14-journal-compaction.md`，原始输出见 `benchmarks/m14-crash-drill-runs.txt`、`benchmarks/m14-journal-compact-runs.txt` 与 `benchmarks/m14-lifecycle-verify.txt`。
+
+## M15 L5 独立维护进程与 IPC 编排（2026-12-03）
+
+【实读】新增 `fasti-maintenance` 二进制，通过本机 stdin/stdout 提供 `accept / resume / compact / status / quit` 行协议。进程启动时自动续跑 pending；续跑失败以非零码退出并交给监督器重试。关键实现见 `crates/fasti-maintenance/src/lib.rs:32-121`、`src/main.rs:5-42`。
+
+【实读】Python 新增 `MaintenanceClient`，覆盖完整命令链与 `SIGKILL` 后重启自动续跑。真实子进程测试验证 worker 接受任务后被强制终止，重启后检查点前进、pending 清空且记忆只增强一次。
+
+【实读】连续 3 轮 IPC 基准：Python→worker `status` p99 为 26.168–27.269 μs，`accept + resume`（batch=8）p99 为 1.097–1.919 ms。全量 verify 通过：56 项核心单元 + 15 项契约 + 6 项真实崩溃 + 5 项过载 + 3 项维护进程单元 + 2 项维护进程集成测试。
+
+【工程约束】文件端口仍不进入 L0/L1，只作为 L5/独立维护进程的持久化边界。当前为单写者部署模型，不引入多写者锁协议；stdin/stdout 仅用于本机可信进程，不提供网络服务、认证或多租户隔离，也不宣称父目录 fsync 或断电级持久化。报告见 `benchmarks/2026-12-03-m15-maintenance-worker.md`，原始输出见 `benchmarks/m15-maintenance-ipc-runs.txt` 与 `benchmarks/m15-lifecycle-verify.txt`。
 
 ## 与 M1 的关系
 
