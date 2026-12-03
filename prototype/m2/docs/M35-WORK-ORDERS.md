@@ -283,7 +283,9 @@ GoalTransition 提交后：
   - `cargo test --workspace --no-fail-fast -- --test-threads=1`
   - `cargo build --workspace --all-targets`
 - 测试基线：335 passed / 0 failed / 0 ignored；本阶段未新增测试。
-- 证据日志位于交付目录：`m35-design-fmt.log`、`m35-design-check.log`、`m35-design-full-test.log`、`m35-design-build.log`。
+- 冻结提交：`e60baa0016a7676445653978e50b2fdd0fb2a01e`（`M35: freeze minimal self model work order`）。
+- 冻结提交 CI：GitHub Actions run `47179632393` success，URL：<https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47179632393>。
+- 证据日志位于交付目录：`m35-design-fmt.log`、`m35-design-check.log`、`m35-design-full-test.log`、`m35-design-build.log`、`m35-design-ci-run.json`、`m35-design-ci-success.log`、`m35-design-head.txt`。
 
 ## 7. 收口记录
 
