@@ -253,4 +253,24 @@ Runtime 新增只读查询组合方法：
 
 ## 6. 收口记录
 
-待 M34.2–M34.4 完成后回写代码提交、文档提交、测试数量、远端 CI 和最终 HEAD。
+### 6.1 已完成实现与本地验证
+
+- 工单冻结提交：`d68035cae14a0e25faa9a67ac4ffedfe020e3f1e`（`M34: freeze layered memory work order`）。
+- 代码提交：`ae7e7749993bdf23e224a3ac69d1fcdf3594c8c5`（`M34: implement layered memory evidence indexes`）。
+- 代码 CI：GitHub Actions run `47175947649` success，URL `https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47175947649`。
+- 本地验证：`cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace --no-fail-fast -- --test-threads=1`、`cargo build --workspace --all-targets` 全部通过。
+- 测试结果：335 passed / 0 failed / 0 ignored，拆分为 178 fasti-core unit、132 fasti-core integration、6 fasti-autonomy、19 fasti-maintenance、0 doc-tests。
+- 相较 M33 净增 8 项测试：2 项 fasti-core 单元测试、6 项 M34 集成测试；既有 M29/M30/M31/M32/M33 测试继续保留通过。
+
+### 6.2 验收断言结论
+
+1. 召回按 `MemoryKind`/时间、`evidence_id`、`relation_key` 走 BTree 索引并保留 limit；MemoryHistory、InMemoryStore 与 FileMemoryStore 均不做全表过滤。
+2. Relational 只保存 WorldBoundary 校验后的 Other relation_key 和互动证据；不写全局人格标签、信任/亲近评价、他者信念，也不直接改 Decision 价值账本。
+3. 重启后 kind、strength、evidence_id、parent_event_id、relation_key 和 `(time_ns, id)` 顺序可恢复；旧 V2/V1 五字段行以零证据 legacy Episodic 迁移，非法 V3 记录映射为 `PortError::Corrupted`。
+4. Runtime 仍是唯一记忆写入口；既有静态契约测试继续禁止 Attention/Decision/Action 等叶子模块直写记忆存储实现。
+
+### 6.3 文档与最终 CI
+
+- 文档回写提交：待本轮文档提交后补齐。
+- 文档 CI：待文档提交推送后跟进 GitHub Actions。
+- 最终 HEAD 与最终 CI 复核记录由随后的 CI 记录提交补齐。

@@ -230,6 +230,14 @@ M23 将世界事件路径从固定 observe 改为决策引擎选行动。建议�
 
 【工程约束】学习文件仍属于 L5/独立维护进程持久化边界，不进入 L0/L1；同一学习文件必须维持单写者。沙箱是纯内存确定性假实现，不接大模型、自然语言、网络、真实机器人、多智能体或多写者；不宣称父目录 fsync、机器断电或文件系统掉数据后的持久性。
 
+### 13.5 M34 分层记忆与 V3 文件端口
+
+`FileMemoryStore` 当前检查点头为 `FASTI-MEMORY-V3,<last_task_id>`。V3 行固定八字段：`id,time_ns,kind,content,strength_bp,evidence_id,parent_event_id,relation_key`。类型编码为 Episodic=0、Semantic=1、Procedural=2、Relational=3；重启后按 `(time_ns, id)` 恢复顺序，并重建 kind/time、content、evidence、parent、relation 索引。旧 V2/V1 五字段行允许以零证据 legacy Episodic 迁移；新生产记录必须带非零 evidence_id 和非零 parent_event_id，Relational 必须带非零 relation_key，其他类型 relation_key 必须为零。非法证据、父事件或关系键按 `PortError::Corrupted` 处理。
+
+运维查询可走 Runtime 只读记忆组合方法：按类型和时间召回、按 evidence_id 召回、按 relation_key 召回；新增审计事件 `KIND_MEMORY_EVIDENCE_RECALLED=40`、`KIND_MEMORY_RELATION_RECALLED=41`。Runtime 是唯一记忆写入口，目标/决策/注意/行动叶子模块不得直写文件或内存记忆存储实现；记忆存储失败沿用 fault 隔离，只记录统计和审计故障，不阻断闭环。
+
+【工程约束】M34 content 仍是 `u64` 工程 token/packed key，不保存自然语言正文、大对象或向量。Semantic 不是词义理解，Procedural 不复制 LearningLedger 的奖励/EMA/置信度，Relational 不是信任、亲近、他者信念或关系评价。当前没有遗忘策略、读后写版本链、语义冲突仲裁或完整离线巩固；记忆文件继续遵守单写者、确定性逻辑时钟和审计重放边界。
+
 ## 14. M25 自主闭环 soak 运维
 
 ### 14.1 运行入口

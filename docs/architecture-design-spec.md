@@ -1,8 +1,8 @@
 # FasTI 类人心智架构总纲
 
-- 版本：v0.38
+- 版本：v0.39
 - 日期：2026-12-04
-- 状态：M33 已在不新增动作编号和磁盘格式的前提下，把 Sleep 接成有界内部恢复窗口：睡眠可恢复躯体能量和 Sandbox Resource，但不产生世界动作 outcome 或学习样本；默认长稳 soak 不再依赖定时外部燃料回补，外部资源 API 保留为环境/运维慢路径，沙箱与躯体热状态仍为纯内存、重启重建
+- 状态：M34 已把单层事件留痕扩展为 Episodic/Semantic/Procedural/Relational 四类工程记忆；每条新记录带证据 ID、因果父事件，关系记忆按 WorldBoundary 校验后的关系键索引，文件 DTO 升级为 V3 八字段。当前仍是确定性 u64 token、证据引用和索引边界，不接 LLM、向量库、embedding、他者心智、信任/亲近评价或自我叙事
 - 正本规则：本文件是机制设计总纲；`docs/architecture/` 下各卷是分卷细化，和本文件冲突时以本文件为准。
 
 ## 1. 目标与判定标准
@@ -175,6 +175,8 @@ M32 在此基础上消除目标、动作和学习桶的悬空关系，但不新�
 
 M33 继续严格区分控制动作与世界动作：Sleep 可以触发 Runtime 内部的躯体和沙箱资源账本恢复，但不会通过 `WorldBoundary` 发出动作，也不会进入 LearningLedger。内部 Resource 恢复复用 GoalLedger 镜像与原子快照提交纪律，存储失败时候选沙箱不落地、fault 可审计、躯体恢复可独立完成且下一次 Sleep 可重试。该机制只关闭“默认验收脚本定期补燃料”的假设，不取消外部环境适配器通过受控 API 输入真实资源的能力。
 
+M34 在不接 LLM、向量库、embedding、全文检索或自然语言事实库的前提下，把记忆从单层事件留痕扩展为 Episodic、Semantic、Procedural、Relational 四类工程记录。每条新记录保存 `evidence_id`、`parent_event_id`；Relational 额外保存经 WorldBoundary 校验的 `relation_key`。热索引和持久端口都按 kind/time、evidence、relation_key 走 BTree range，召回保留 limit，不做全表扫描。Semantic 只表示重复观测支持同一个 u64 content token，不表示理解词义、掌握真相或形成抽象概念；Procedural 只引用 LearningLedger outcome，奖励、EMA、置信度和回退层级仍以学习账本为权威；Relational 只保存边界校验后的互动历史键与证据，不形成信任、亲近、他者信念、意图猜测或全局人格标签。文件记忆 DTO 由 V2 五字段升级为 V3 八字段，旧 V2/V1 行以零证据 legacy Episodic 迁移；Runtime 仍是唯一记忆写入口，其他模块不能直写记忆存储实现。
+
 ### 5.5 端口契约
 
 所有端口至少声明：名称、版本、所有者、输入、输出、时间尺度、副作用、失败语义和审计事件。
@@ -185,7 +187,7 @@ M33 继续严格区分控制动作与世界动作：Sleep 可以触发 Runtime �
 | `SomaticPort` | `snapshot`、`request_change` | 读取内感受；状态变更必须走请求与验证 |
 | `NeuralPort` | `publish`、`subscribe` | 快事件与模式广播 |
 | `EndocrinePort` | `snapshot`、`trigger`、`advance` | 慢轴只读快照、合法触发与逻辑时间推进；当前 L3 契约已 Implemented，持久订阅和更多内分泌轴留后续 |
-| `MemoryPort` | `write`、`recall`、`replay(task_id, since_ns)`、`consolidate(task_id)`、`consolidate_batch(task_ids)`、`accept_maintenance_batch(task_ids)`、`pending_maintenance_tasks()`、`resume_maintenance_batch()` | 记忆生命周期入口；维护任务 ID 非零、单调递增，重复任务不得重复改变状态；持久化端口先记录接受、再幂等执行、最后记录完成 |
+| `MemoryPort` | `write`、`recall(kind, since_ns, limit)`、`recall_by_evidence(evidence_id, limit)`、`recall_relation(relation_key, since_ns, limit)`、`replay(task_id, since_ns)`、`consolidate(task_id)`、`consolidate_batch(task_ids)`、`accept_maintenance_batch(task_ids)`、`pending_maintenance_tasks()`、`resume_maintenance_batch()` | 记忆生命周期入口；维护任务 ID 非零、单调递增，重复任务不得重复改变状态；持久化端口先记录接受、再幂等执行、最后记录完成；M34 起按类型、证据和关系键索引召回 |
 | `MotivationPort` | `pressure`、`propose_interrupt`、`release_pressure`、`plan_goal`、`revise_goal_from_outcome` | 内部压力、依据快照、目标提议与行动反馈修订；`update_goal` 的当前确定性语义由后两个目标方法承接 |
 | `ActionPort` | `propose`、`authorize`、`execute` | 行动候选、门控与执行 |
 | `SelfSocialPort` | `update`、`query` | 自我模型与他者模型 |
@@ -364,6 +366,7 @@ M27 的 WorldBoundary 只给门槛 1 提供工程信封证据：外部角色被�
 
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
+| 2026-12-04 | v0.39 | 完成 M34 记忆分层与证据引用：新增 Episodic/Semantic/Procedural/Relational 四类工程记忆，记录携带证据 ID、因果父事件和关系键；kind/time、evidence、relation_key 查询均走 BTree 索引，文件 DTO 升级为 V3 八字段并兼容 V2/V1 legacy 迁移。335 项 workspace 测试通过，0 失败、0 跳过，代码提交 `ae7e7749993bdf23e224a3ac69d1fcdf3594c8c5`，远端 CI run `47175947649` success；Semantic 只是重复 token 索引，Procedural 只引用学习账本，Relational 不形成信任/亲近/他者模型，不接 LLM、向量检索或自我叙事 |
 | 2026-12-04 | v0.38 | 完成 M33 资源恢复与自持边界：Sleep 统一恢复躯体能量和 Sandbox Resource，低能量高层世界动作让位于睡眠控制窗口，默认长稳 soak 移除周期性外部燃料注入；内部恢复不产生世界 outcome、action id 或学习样本，存储失败可回滚重试，外部资源 API 和热状态重启重建边界保留。327 项 workspace 测试通过，0 失败、0 跳过，代码提交 `45426971c7e71fdd90b6d370479e1e23b1728338`，远端 CI run `47167043385` success；不宣称食物、代谢、电源管理、主观困意或真实睡眠体验已经实现 |
 | 2026-12-04 | v0.37 | 完成 M32 目标—动作—学习语义对齐：五类 GoalKind 全部接入匹配世界动作、沙箱目标进度和学习情境键，Decision/Sandbox 双层拒绝非法配对，M29 反射可绑定 Active Safety 目标；Capability Advance 切换到 Capability 主账本，Exploration 低不确定度时允许有界 Advance 练习。319 项 workspace 测试通过，0 失败、0 跳过，代码提交 `59111cfb7c259574342269f10557eb7091f0361c`，远端 CI run `47160902267` success；不宣称主观好奇心、技能树、能力迁移或人格成长已经实现 |
 | 2026-12-03 | v0.36 | 完成 M31 内分泌慢变量反馈闭环：EndocrineState 增加活动值、有界慢性基线、触发/推进报告和 bp 映射；HPA 接入威胁注意偏置、高层风险阈值和威胁记忆强度，HPT 接入唤醒、学习 EMA、动作疲劳和睡眠恢复，Social 只接受 WorldBoundary 校验的 Other 信封并只收紧风险门；M29 反射绕过高层风险门但保留动作安全门，Maintain 豁免内分泌高层阻断。308 项 workspace 测试通过，0 失败、0 跳过；不宣称真实激素、心理标签、关系历史、他者模型或完整内分泌系统已经实现 |

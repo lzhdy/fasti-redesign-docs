@@ -17,7 +17,7 @@
 
 > 计数纪律：行状态以本表入库证据为准；不允许把“有字段/有枚举”直接升为 ✅，也不允许把代理实现说成完整语义承载。
 
-## 2. 基线计数（M33 收口后）
+## 2. 基线计数（M34 收口后）
 
 | 状态 | 数量 | 角色 |
 | --- | ---: | --- |
@@ -26,7 +26,7 @@
 | ❌ 空白 | 0 | 无；最小角色均已有工程载体或契约位，但多数仍是代理/部分承载 |
 | 🔌 行级占位 | 1 | SelfSocialPort；不代表自我/他者语义已落地 |
 
-M33 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace --no-fail-fast -- --test-threads=1` 和 `cargo build --workspace --all-targets`，共 327 项测试（176 fasti-core unit + 126 fasti-core integration + 6 autonomy + 19 maintenance），0 失败、0 跳过。M33 自持恢复证据集中在 `prototype/m2/crates/fasti-core/src/somatic.rs`、`sandbox.rs`、`decision.rs`、`runtime.rs`、`prototype/m2/crates/fasti-core/tests/m33_resource_recovery_tests.rs` 和 `prototype/m2/crates/fasti-autonomy/tests/autonomy_tests.rs`；M32 语义对齐证据、M31 内分泌证据和既有集成测试继续保留。M33 不新增 ActionKind、LearningKey 位宽、journal DTO 或磁盘格式，只把既有 Sleep 控制动作接成有界内部恢复窗口；BrainRoles 与 Motivation 仍为 🟡，因为自我模型、他者模型、技能树、长期承诺和真实能力迁移尚未实现。
+M34 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace --no-fail-fast -- --test-threads=1` 和 `cargo build --workspace --all-targets`，共 335 项测试（178 fasti-core unit + 132 fasti-core integration + 6 autonomy + 19 maintenance），0 失败、0 跳过。M34 分层记忆证据集中在 `prototype/m2/crates/fasti-core/src/memory.rs`、`ports.rs`、`runtime.rs`、`prototype/m2/crates/fasti-core/tests/m34_memory_tests.rs`；M33 自持恢复、M32 语义对齐、M31 内分泌证据和既有集成测试继续保留。M34 不接 LLM、向量库、embedding、自然语言事实生成器或新磁盘家族，只把既有文件记忆 DTO 从 V2 五字段升级为 V3 八字段并补齐四类工程索引；MemoryHistory 仍为 🟡，因为自我模型、他者模型、完整长期语义、遗忘策略、版本链和关系反馈行为尚未实现。
 
 ## 3. 顶层角色注册表
 
@@ -89,7 +89,7 @@ M33 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo che
 | --- | --- | --- | --- |
 | 知觉 | 🟡 | 世界事件进入 Runtime，Appraisal 抽取威胁/新颖性/相关性等线索 | 无多感觉表征、无感知通道边界 |
 | 注意 | ✅ 代理 | `AttentionManager` 有焦点槽、队列、抢占、排队、降级、搁置、无进展见证、M30 疲劳/睡眠压力输入，以及 M31 HPA 威胁偏置和 HPT 唤醒偏置：`prototype/m2/crates/fasti-core/src/attention.rs` | 尚无关系证据；所有折减/偏置都是 bp 工程参数，不是主观困意或心理标签 |
-| 记忆接口 | 🟡 | Runtime 暴露 recall/replay/restore/consolidate：`runtime.rs:720-865` | 语义、程序、关系记忆接口缺失 |
+| 记忆接口 | 🟡 | Runtime 暴露 recall(kind)、recall_by_evidence、recall_relation、replay/restore/consolidate；M34 已有 Episodic/Semantic/Procedural/Relational 四类 u64 token 记录和证据/父事件/关系键索引：`memory.rs:6-69`、`:198-249` | 缺完整语义理解、程序技能迁移、关系反馈行为、自我连续性记忆和遗忘策略；Relational 不形成他者模型 |
 | 评价 | 🟡 | `Appraisal` 六维评价与有界显著性：`prototype/m2/crates/fasti-core/src/attention.rs` | 缺自我状态、他者信念、关系证据输入 |
 | 决策 | ✅ 代理 | `DecisionEngine` 八账本、受限规划、Pareto/词典序仲裁，读取能量/疲劳/睡眠/完整性 bp 做躯体保护，并在 M31 读取 HPA/Social bp 收紧高层风险阈值；M32 集中维护 GoalKind—ActionKind 兼容表、`UnsupportedGoalAction` 拒绝原因和 Capability 主账本；M33 在能量低于 30% 时让 Sleep 获得维护价值并以 `SomaticProtection` 拒绝高层世界动作：`prototype/m2/crates/fasti-core/src/decision.rs` | 候选生成仍不包含自我/关系证据；Social 只做保守阈值，不形成关系放宽；Capability 只是 AdvanceGoal 工程练习分桶，不是技能树或人格成长；Decision 不直接写 SomaticState，低能量门控不阻断 M29 反射 |
 | 行动门控 | ✅ 代理 | `ActionGate` 风险/可逆性放行：`prototype/m2/crates/fasti-core/src/action.rs:20-27`；Runtime 在沙箱前拒绝非世界动作、校验所有 goal-linked 动作必须指向 Active 目标，沙箱再校验动作—目标配对：`prototype/m2/crates/fasti-core/src/runtime.rs`、`sandbox.rs`；M26 `ActionPort::propose/authorize/execute` 只把执行位保留为 `Unavailable`：`port_contracts.rs:132-146`、`:310-330` | 权限、可逆性、风险等级仍偏简化；真实执行仍归沙箱/运行时二次门控 |
@@ -121,14 +121,18 @@ M33 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo che
 ### 3.6 MemoryHistory｜🟡 代理/部分
 
 - 正本契约：`docs/architecture-design-spec.md:118`、`:148`、`:166`。
-- 当前承载：`MemoryRecord` 有 id、time_ns、kind、content、strength_bp：`prototype/m2/crates/fasti-core/src/memory.rs:5-11`；热记忆有写入、召回、重放、恢复、巩固：`memory.rs:41-66`、`:103-149`；Runtime 维护记忆端口和批量巩固：`runtime.rs:720-865`。M26 在契约表保留 `MemoryPort` 元数据，不推倒重建现有 `MemoryStorePort`：`port_contracts.rs:106-117`。
+- 当前承载：`MemoryKind` 冻结 Episodic=0、Semantic=1、Procedural=2、Relational=3；`MemoryRecord` 有 id、time_ns、kind、content、strength_bp、evidence_id、parent_event_id、relation_key：`prototype/m2/crates/fasti-core/src/memory.rs:6-69`。热记忆主表为 `BTreeMap<(time_ns, id), MemoryRecord>`，并维护 kind/content/evidence/parent/relation 索引：`memory.rs:83-93`；查询包括按类型时间召回、证据召回、关系键召回和重放：`:198-249`。Runtime 是唯一写入口，统一写热记忆、审计事件和持久端口；M26 在契约表保留 `MemoryPort` 元数据，不推倒重建现有 `MemoryStorePort`：`port_contracts.rs:106-117`。
+- M34 已落地语义：
+  1. Episodic 记录单次世界事件经历；Semantic 在同一 content token 重复出现时追加确定性索引；Procedural 只引用 LearningLedger outcome，不复制奖励/EMA/置信度；Relational 只保存经 WorldBoundary 校验的 Other relation_key 与互动证据。
+  2. 新生产记录必须有非零证据 ID 和非零父事件；Relational 必须有非零关系键，其他 kind 关系键为零；旧 V2/V1 记录允许以零证据 legacy Episodic 迁移。
+  3. 文件记忆 DTO 升级为 `FASTI-MEMORY-V3` 八字段；旧五字段行走 legacy 解析，非法 V3 证据/父事件/关系键映射为 `PortError::Corrupted`。
 - 未实现边界：
-  1. content 为 `u64`，不承载场景、语义、程序、关系等类别化内容；
-  2. 缺关系历史、他者互动记录和身份连续性记忆；
-  3. 巩固队列与适应性遗忘仍偏基础；
-  4. 存储不能被其他模块直接访问的隔离测试已由 M26 静态引用检查固化，但语义分层和关系记忆仍缺。
-- 测试口径：跨会话恢复、重复任务幂等、写入失败不污染热记忆；关系记忆不得泄漏为全局人格标签。M26 边界测试禁止注意/决策/行动叶子模块引用记忆存储实现：`contract_tests.rs:545-561`。
-- 下一里程碑：M34 记忆分层。
+  1. content 仍为 `u64` 工程 token/packed key，不承载自然语言正文、场景文本、大对象或向量；
+  2. Semantic 只是重复 token 索引，不表示词义理解、真相判断或抽象概念；Procedural 不另造第二本冲突技能账；Relational 不形成信任、亲近、他者信念、意图猜测或全局人格标签；
+  3. 缺完整身份连续性、自我模型、他者模型、适应性遗忘、读后写版本链、语义冲突仲裁和离线巩固；
+  4. 单一写者隔离测试已由既有静态引用检查固化，但四类记忆对下游决策/动机的行为反馈尚未闭环。
+- 测试口径：6 项 M34 集成测试覆盖重复内容双写、Other 关系守卫、成功学习 Procedural 引用与 duplicate 不重复、文件重启恢复类型/证据/父事件/关系键/顺序、V2 legacy 迁移与 V3 非法证据拒绝、同脚本重放确定性：`tests/m34_memory_tests.rs`。既有跨会话恢复、重复任务幂等、写入失败不污染热记忆测试继续保留；M26 边界测试禁止注意/决策/行动叶子模块引用记忆存储实现：`contract_tests.rs:545-561`。
+- 下一里程碑：M35 起按路线图补齐后续资源/状态边界；记忆对动机、决策和关系行为的消费者接线留后续里程碑，M36 才处理他者模型与关系历史语义。
 
 ### 3.7 Motivation｜🟡 代理/部分
 
@@ -171,7 +175,7 @@ M33 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo che
 | 3 | 神经具备感觉、行动、反射、自主调节、内感受和行动图式闭环 | 🟡 | M29 已有有界神经订阅、四类调质、交感/副交感/唤醒、显著性、8000 bp 保护反射和当前动作反射快照；M30 已把疲劳、睡眠压力、完整性接入注意/决策/行动闭环；反射动作经过 ActionGate/沙箱/WorldBoundary | 肠神经代理、调质对注意/决策/学习/记忆巩固的行为权重、真实传感器和完整行动图式尚未落地 |
 | 4 | HPA、HPT、社会通道具备慢变量、反馈、清除和审计 | ✅（限当前三通道 L3 工程契约） | M31 三通道均有活动值、有界慢性基线、触发/推进报告、确定性衰减、审计和双 Runtime 重放；EndocrinePort 已标 Implemented | 发布/订阅视图、HPG、完整昼夜轴、真实传感和关系语义仍缺失，因此 EndocrinePlane 整体仍为 🟡 |
 | 5 | 躯体/调制状态能改变注意、决策、学习、行动和记忆巩固 | ✅（限当前工程参数） | M30 躯体状态影响注意、决策和行动；M31 HPA 影响威胁注意、风险门和记忆初始强度，HPT 影响学习 EMA、疲劳和睡眠恢复，Social 影响风险门；M33 低能量状态可让世界动作让位于 Sleep，并通过有界睡眠恢复维持长稳闭环 | M29 四类神经调质本身仍未接消费者；真实热传感器、主观体验、食物/代谢和生物物理仿真未落地 |
-| 6 | 跨会话连续记忆、持久目标、可修订自我模型 | 🟡 | 记忆/目标/学习可跨会话恢复；M28 目标提议带依据快照，ActionOutcome 可在同事务修订/续接目标，`IdleExploration=4` 已通过文件存储恢复；M32 五类 Active 目标均有动作和学习 bucket，双 Runtime 重放一致 | 自我模型与可修订身份结构缺失；持久价值账本、长期承诺、记忆/关系证据不足；Capability 尚不是技能树或真实能力模型 |
+| 6 | 跨会话连续记忆、持久目标、可修订自我模型 | 🟡 | 记忆/目标/学习可跨会话恢复；M28 目标提议带依据快照，ActionOutcome 可在同事务修订/续接目标，`IdleExploration=4` 已通过文件存储恢复；M32 五类 Active 目标均有动作和学习 bucket；M34 四类记忆带证据 ID、父事件和关系键，可按类型/时间/证据/关系键索引并重启恢复，双 Runtime 重放一致 | 自我模型与可修订身份结构缺失；持久价值账本、长期承诺、完整语义/程序/关系行为证据不足；Capability 尚不是技能树或真实能力模型；Relational 仍是证据键索引，不是他者模型 |
 | 7 | 能与其他个体形成关系历史，关系历史反过来改变行为 | ❌ | 决策账本有关系字段代理 | 他者模型、关系历史和关系反馈行为链路空白 |
 | 8 | 长期共处中人类逐渐把它当作“一个谁” | 观察项 | 暂无工程可宣称证据 | M44 起长期共处观察；代码里程碑不得提前宣称完成 |
 
@@ -190,9 +194,9 @@ M33 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo che
 2. M29 四类神经调质已有工程载体，但尚未像 M31 内分泌通道一样接入注意、决策、学习或记忆权重，肠神经代理仍缺失。
 3. Thermal 仍缺真实传感器或可验证代理，只保留 Unavailable 接口位；M31 的 HPT 已缩放疲劳、睡眠恢复和学习 EMA，但疲劳/睡眠压力本身仍不直接改写持久化记忆 DTO。
 4. Social 当前只认 WorldBoundary 校验的 Other 信封并收紧风险阈值；关系历史、他者模型和长期社会证据仍未落地。
-5. 记忆内容为 `u64`，缺多层语义、程序和关系历史。
-6. 探索/能力目标缺专属动作和学习桶。
-7. 自我模型、他者模型、关系历史和语言控制面尚未落地。
+5. M34 已有四类工程记忆索引和证据引用，但内容仍是 `u64` token；完整语义理解、程序技能迁移、关系反馈行为和自我连续性仍缺失。
+6. 探索/能力目标已有 M32 动作和学习桶，但 Capability 仍不是技能树或真实能力迁移模型。
+7. 自我模型、他者模型、关系历史行为和语言控制面尚未落地。
 
 ### 5.3 对“完整的人”的当前口径
 

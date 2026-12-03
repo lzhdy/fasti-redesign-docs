@@ -62,7 +62,7 @@ prototype/m2/
 │   │   │   ├── drive.rs       有界内生驱动状态
 │   │   │   ├── goal.rs        持久目标账本与生命周期
 │   │   │   ├── goal_store.rs  目标存储端口、文件 journal 与快照
-│   │   │   ├── memory.rs      有界内存记忆与类型索引
+│   │   │   ├── memory.rs      有界内存四类记忆、证据/父事件/关系键索引
 │   │   │   ├── ports.rs       内存/文件/故障注入端口适配
 │   │   │   ├── port_contracts.rs  九类端口元数据、trait、测试适配器与现有状态适配器
 │   │   │   ├── action.rs      行动候选与门控
@@ -92,7 +92,7 @@ prototype/m2/
 │       └── tests/autonomy_tests.rs 确定性重放、恢复、故障注入、学习有效性与预算测试
 ├── benchmarks/                实机基准报告与原始输出
 ├── deploy/systemd/            内置监督器与 systemd 外部监督部署样例
-├── docs/                      运维手册、M26 起路线图、M26–M30 工单与阶段收口记录
+├── docs/                      运维手册、M26 起路线图、M26–M34 工单与阶段收口记录
 └── scripts/                   Windows/Linux 验证、soak、Python IPC、维护进程基准与 M19 故障演练脚本
 ```
 
@@ -580,6 +580,16 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】`fasti-autonomy` 默认 600 tick soak 已删除每 5 秒一次的 Resource 注入和 `restore_energy(40.0)`，保留威胁、证据、维护债等环境输入；测试断言内部 `attention_sleeps > 0`，长稳闭环不再依赖周期燃料兜底。新增 `tests/m33_resource_recovery_tests.rs` 5 项集成测试，并新增 3 个单元测试覆盖能量饱和、沙箱无 outcome 恢复和低能量 Sleep 仲裁。全量 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace --no-fail-fast -- --test-threads=1` 和 `cargo build --workspace --all-targets` 通过：327 项测试、0 失败、0 跳过。代码提交 `45426971c7e71fdd90b6d370479e1e23b1728338`，远端 CI run `47167043385` success。
 
 【工程约束】外部 `restore_energy` 和 Resource 注入 API 仍保留给真实环境适配器/运维慢路径；移除的只是默认验收脚本中的周期性燃料兜底。Sandbox/Somatic 仍是纯内存热状态，重启固定重建，M33 不承诺断电级资源/能量恢复。Sleep 恢复是工程账本调节，不代表主观困意、真实睡眠体验、食物消化、生物代谢或电池电源管理。
+
+## M34 记忆分层与证据引用（2026-12-04）
+
+【实读】M34 工单见 [`docs/M34-WORK-ORDERS.md`](docs/M34-WORK-ORDERS.md)。`MemoryKind` 冻结 Episodic=0、Semantic=1、Procedural=2、Relational=3；`MemoryRecord` 在 id、time_ns、kind、content、strength_bp 之外增加 evidence_id、parent_event_id、relation_key。热记忆主表和持久端口维护 kind/time、content、evidence、parent、relation 索引，召回保留 limit，不做全表扫描。
+
+【实读】Runtime 仍是唯一记忆写入口：有效世界输入写 Episodic；同一 content 重复出现时追加 Semantic；WorldBoundary 校验为 Other 且关系键非零时追加 Relational；学习成功且非 duplicate 时追加 Procedural 引用，content 使用 packed learning key，evidence_id 使用 outcome_id，parent_event_id 使用世界动作事件 ID。旧“所有 action outcome 都写一条动作结果记忆”的路径已替换为条件 Procedural 写入。
+
+【实读】文件记忆 DTO 升级为 `FASTI-MEMORY-V3` 八字段：`id,time_ns,kind,content,strength_bp,evidence_id,parent_event_id,relation_key`；旧 V2/V1 五字段行允许以零证据 legacy Episodic 迁移。新生产记录必须有非零证据和父事件，Relational 必须有非零关系键；非法 V3 记录在解析层映射为 `PortError::Corrupted`。新增 6 项 `tests/m34_memory_tests.rs` 集成测试，覆盖重复内容双写、Other 关系守卫、学习 Procedural 引用与 duplicate 不重复、文件重启恢复、legacy 迁移/非法证据拒绝和确定性重放。全量验证通过：335 项测试、0 失败、0 跳过；代码提交 `ae7e7749993bdf23e224a3ac69d1fcdf3594c8c5`，远端 CI run `47175947649` success。
+
+【工程约束】content 仍是 `u64` 工程 token/packed key，不引入字符串正文、自然语言事实或大对象。Semantic 只是重复 token 索引，不表示词义理解、真相判断或抽象概念；Procedural 只引用 LearningLedger outcome，EMA、奖励、置信度和回退层级仍以学习账本为权威；Relational 只保存边界校验后的互动键与证据，不形成信任、亲近、他者信念、意图猜测或全局人格标签。M34 不接 LLM、向量数据库、embedding、全文检索、自我模型或他者模型；遗忘策略、读后写版本链、语义冲突仲裁和完整离线巩固留后续阶段。
 
 ## Rust 工具链策略（2026-12-03）
 
