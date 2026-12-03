@@ -102,6 +102,13 @@ fn crash_drill_child() {
         "complete" => {
             store.resume_maintenance_batch().unwrap();
         }
+        "compact-before" => {
+            store.resume_maintenance_batch().unwrap();
+        }
+        "compact-after" => {
+            store.resume_maintenance_batch().unwrap();
+            assert!(store.compact_maintenance_journal().unwrap());
+        }
         other => panic!("unknown crash-drill stage: {other}"),
     }
     std::fs::write(&ready, stage).unwrap();
@@ -170,5 +177,48 @@ fn crash_after_completion_has_no_pending_work() {
     assert_eq!(resumed.journal_error, None);
     assert!(resumed.outcomes.is_empty());
     println!("crash_stage=complete killed=true pending_before=0 checkpoint_before=2 applied=0 duplicates=0 strength_after=7000");
+    cleanup(&path, &ready);
+}
+
+#[test]
+fn crash_before_journal_compaction_recovers_and_compacts() {
+    let (path, ready) = paths("compact-before");
+    kill_child("compact-before", &path, &ready);
+    assert_eq!(
+        std::fs::read_to_string(sidecar(&path)).unwrap(),
+        "FASTI-MAINTENANCE-V1\nA,1\nA,2\nC,1\nC,2\n"
+    );
+
+    let mut store = FileMemoryStore::new(&path).unwrap();
+    assert!(store.pending_maintenance_tasks().is_empty());
+    assert_eq!(store.last_task_id(), 2);
+    assert_eq!(store.replay(0).unwrap()[0].strength_bp, 7_000);
+    assert!(store.compact_maintenance_journal().unwrap());
+    assert_eq!(
+        std::fs::read_to_string(sidecar(&path)).unwrap(),
+        "FASTI-MAINTENANCE-V2,2\n"
+    );
+    println!("crash_stage=compact-before killed=true pending_before=0 checkpoint_before=2 compacted=true strength_after=7000");
+    cleanup(&path, &ready);
+}
+
+#[test]
+fn crash_after_journal_compaction_keeps_compact_state() {
+    let (path, ready) = paths("compact-after");
+    kill_child("compact-after", &path, &ready);
+    assert_eq!(
+        std::fs::read_to_string(sidecar(&path)).unwrap(),
+        "FASTI-MAINTENANCE-V2,2\n"
+    );
+
+    let mut store = FileMemoryStore::new(&path).unwrap();
+    assert!(store.pending_maintenance_tasks().is_empty());
+    assert_eq!(store.last_task_id(), 2);
+    assert_eq!(store.replay(0).unwrap()[0].strength_bp, 7_000);
+    assert!(!store.compact_maintenance_journal().unwrap());
+    let resumed = store.resume_maintenance_batch().unwrap();
+    assert_eq!(resumed.journal_error, None);
+    assert!(resumed.outcomes.is_empty());
+    println!("crash_stage=compact-after killed=true pending_before=0 checkpoint_before=2 compacted=false strength_after=7000");
     cleanup(&path, &ready);
 }

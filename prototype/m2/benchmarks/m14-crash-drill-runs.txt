@@ -1,0 +1,57 @@
+=== M14 crash round 1 ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.09s
+     Running tests/crash_recovery_tests.rs (target/debug/build/fasti-core/bf8cae68ed310bf4/out/crash_recovery_tests-bf8cae68ed310bf4)
+
+running 6 tests
+crash_stage=accept killed=true pending_before=2 checkpoint_before=0 applied=2 duplicates=0 strength_after=7000
+test crash_after_accept_resumes_once ... ok
+crash_stage=complete killed=true pending_before=0 checkpoint_before=2 applied=0 duplicates=0 strength_after=7000
+crash_stage=commit killed=true pending_before=2 checkpoint_before=2 applied=0 duplicates=2 strength_after=7000
+test crash_after_completion_has_no_pending_work ... ok
+test crash_after_commit_before_completion_is_idempotent ... ok
+test crash_drill_child ... ok
+crash_stage=compact-after killed=true pending_before=0 checkpoint_before=2 compacted=false strength_after=7000
+test crash_after_journal_compaction_keeps_compact_state ... ok
+crash_stage=compact-before killed=true pending_before=0 checkpoint_before=2 compacted=true strength_after=7000
+test crash_before_journal_compaction_recovers_and_compacts ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+=== M14 crash round 2 ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s
+     Running tests/crash_recovery_tests.rs (target/debug/build/fasti-core/bf8cae68ed310bf4/out/crash_recovery_tests-bf8cae68ed310bf4)
+
+running 6 tests
+crash_stage=accept killed=true pending_before=2 checkpoint_before=0 applied=2 duplicates=0 strength_after=7000
+test crash_after_accept_resumes_once ... ok
+crash_stage=complete killed=true pending_before=0 checkpoint_before=2 applied=0 duplicates=0 strength_after=7000
+test crash_after_completion_has_no_pending_work ... ok
+test crash_drill_child ... ok
+crash_stage=commit killed=true pending_before=2 checkpoint_before=2 applied=0 duplicates=2 strength_after=7000
+test crash_after_commit_before_completion_is_idempotent ... ok
+crash_stage=compact-after killed=true pending_before=0 checkpoint_before=2 compacted=false strength_after=7000
+test crash_after_journal_compaction_keeps_compact_state ... ok
+crash_stage=compact-before killed=true pending_before=0 checkpoint_before=2 compacted=true strength_after=7000
+test crash_before_journal_compaction_recovers_and_compacts ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+
+=== M14 crash round 3 ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.09s
+     Running tests/crash_recovery_tests.rs (target/debug/build/fasti-core/bf8cae68ed310bf4/out/crash_recovery_tests-bf8cae68ed310bf4)
+
+running 6 tests
+crash_stage=accept killed=true pending_before=2 checkpoint_before=0 applied=2 duplicates=0 strength_after=7000
+test crash_after_accept_resumes_once ... ok
+crash_stage=compact-after killed=true pending_before=0 checkpoint_before=2 compacted=false strength_after=7000
+test crash_after_journal_compaction_keeps_compact_state ... ok
+test crash_drill_child ... ok
+crash_stage=complete killed=true pending_before=0 checkpoint_before=2 applied=0 duplicates=0 strength_after=7000
+test crash_after_completion_has_no_pending_work ... ok
+crash_stage=commit killed=true pending_before=2 checkpoint_before=2 applied=0 duplicates=2 strength_after=7000
+test crash_after_commit_before_completion_is_idempotent ... ok
+crash_stage=compact-before killed=true pending_before=0 checkpoint_before=2 compacted=true strength_after=7000
+test crash_before_journal_compaction_recovers_and_compacts ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.58s
+
