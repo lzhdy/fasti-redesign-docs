@@ -296,7 +296,18 @@ M37 只落确定性审计位，不输出心理诊断或人格结论：
   - `cargo test --workspace --no-fail-fast -- --test-threads=1`
   - `cargo build --workspace --all-targets`
 - 测试基线：362 passed / 0 failed / 0 ignored；本阶段未新增测试。
-- 冻结提交、CI run 和证据日志路径在 M37.1 提交并跟完 GitHub Actions 后补记于本节。
+- 冻结提交：`8004707c966cf5a5485cd12d293009db135ed0fa`（`M37: freeze social mirror work order`）。
+- 冻结提交 CI：GitHub Actions run `47230888152` success，URL：<https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47230888152>。
+- 证据日志位于交付目录：
+  - `m37.1-fmt.log`
+  - `m37.1-check.log`
+  - `m37.1-full-test.log`
+  - `m37.1-build.log`
+  - `m37.1-head-pre.txt`
+  - `m37.1-head.txt`
+  - `m37.1-ci-list.json`
+  - `m37.1-ci-run.json`
+  - `m37.1-ci-success.log`
 
 ## 7. 已冻结决策与利弊
 
