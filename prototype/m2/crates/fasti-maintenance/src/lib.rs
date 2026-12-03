@@ -144,7 +144,7 @@ fn maintenance_journal_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fasti_core::{MemoryRecord, MemoryStorePort};
+    use fasti_core::{MemoryKind, MemoryRecord, MemoryStorePort};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -161,9 +161,12 @@ mod tests {
         MemoryRecord {
             id: 1,
             time_ns: 0,
-            kind: 1,
+            kind: MemoryKind::Semantic,
             content: 10,
             strength_bp: 5_000,
+            evidence_id: 101,
+            parent_event_id: 11,
+            relation_key: 0,
         }
     }
 

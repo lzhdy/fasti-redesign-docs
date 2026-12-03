@@ -74,7 +74,7 @@ pub use learning::{
 pub use learning_store::{
     FileLearningStore, InMemoryLearningStore, LearningStorePort, COMPACT_JOURNAL_LINES,
 };
-pub use memory::{MemoryHistory, MemoryRecord, MemoryRestoreError};
+pub use memory::{MemoryHistory, MemoryKind, MemoryRecord, MemoryRestoreError, MemoryWriteRequest};
 pub use motivation::{
     MotivationEvidenceSnapshot, MotivationGoalRequest, MotivationGoalRevision,
     MotivationOutcomeRequest, MotivationPlanner, MotivationProposal, MotivationState,

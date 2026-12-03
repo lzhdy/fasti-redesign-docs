@@ -21,7 +21,8 @@ use crate::event::{
     KIND_ATTENTION_SLEEP, KIND_AUDIT_FAULT, KIND_CLARIFICATION_REQUESTED, KIND_COMMITMENT_SWITCH,
     KIND_DECISION_DENIED, KIND_DECISION_MADE, KIND_DRIVE_CHANGED, KIND_ENDOCRINE_ADVANCED,
     KIND_ENDOCRINE_TRIGGERED, KIND_EXPLORATION, KIND_GOAL_PROPOSED, KIND_GOAL_RESTORED,
-    KIND_GOAL_TRANSITION, KIND_LEARNING_UPDATED, KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED,
+    KIND_GOAL_TRANSITION, KIND_LEARNING_UPDATED, KIND_MEMORY_CONSOLIDATED,
+    KIND_MEMORY_EVIDENCE_RECALLED, KIND_MEMORY_RECALLED, KIND_MEMORY_RELATION_RECALLED,
     KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT,
     KIND_MOTIVATION_PRESSURE_RELEASED, KIND_NEURAL_AUTONOMIC_CHANGED, KIND_NEURAL_HANDLER_FAULT,
     KIND_NEURAL_MODE_BROADCAST, KIND_NEURAL_REFLEX, KIND_NEURAL_SALIENCE, KIND_PLAN_SELECTED,
@@ -41,7 +42,7 @@ use crate::learning::{
     SLOW_ALPHA_BP,
 };
 use crate::learning_store::{InMemoryLearningStore, LearningStorePort};
-use crate::memory::{MemoryHistory, MemoryRecord};
+use crate::memory::{MemoryHistory, MemoryKind, MemoryRecord, MemoryWriteRequest};
 use crate::motivation::{
     MotivationGoalRequest, MotivationGoalRevision, MotivationOutcomeRequest, MotivationPlanner,
     MotivationState, MotivationTrigger,
@@ -895,14 +896,57 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         self.goals.snapshot()
     }
 
-    pub fn recall_memory(&mut self, kind: u16, since_ns: u64, limit: usize) -> Vec<MemoryRecord> {
+    pub fn recall_memory(
+        &mut self,
+        kind: MemoryKind,
+        since_ns: u64,
+        limit: usize,
+    ) -> Vec<MemoryRecord> {
         self.stats.memory_recalls += 1;
         let records = self.memory.recall(kind, since_ns, limit);
         let event = self.clock.make_event(
             MODULE_MEMORY,
             MODULE_AUDIT,
             KIND_MEMORY_RECALLED,
-            Payload::new(kind as u64, since_ns, limit as u64, records.len() as u64),
+            Payload::new(
+                kind.code() as u64,
+                since_ns,
+                limit as u64,
+                records.len() as u64,
+            ),
+        );
+        self.audit.push(event);
+        records
+    }
+
+    pub fn recall_memory_by_evidence(
+        &mut self,
+        evidence_id: u64,
+        limit: usize,
+    ) -> Vec<MemoryRecord> {
+        let records = self.memory.recall_by_evidence(evidence_id, limit);
+        let event = self.clock.make_event(
+            MODULE_MEMORY,
+            MODULE_AUDIT,
+            KIND_MEMORY_EVIDENCE_RECALLED,
+            Payload::new(evidence_id, limit as u64, records.len() as u64, 0),
+        );
+        self.audit.push(event);
+        records
+    }
+
+    pub fn recall_relation_memory(
+        &mut self,
+        relation_key: u64,
+        since_ns: u64,
+        limit: usize,
+    ) -> Vec<MemoryRecord> {
+        let records = self.memory.recall_relation(relation_key, since_ns, limit);
+        let event = self.clock.make_event(
+            MODULE_MEMORY,
+            MODULE_AUDIT,
+            KIND_MEMORY_RELATION_RECALLED,
+            Payload::new(relation_key, since_ns, limit as u64, records.len() as u64),
         );
         self.audit.push(event);
         records
@@ -2231,6 +2275,30 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         self.audit.push(action);
     }
 
+    fn commit_memory_write(&mut self, request: MemoryWriteRequest) -> MemoryRecord {
+        let record = self.memory.write(request);
+        self.stats.memory_writes += 1;
+        let memory_event = self
+            .clock
+            .make_event(
+                MODULE_BRAIN,
+                MODULE_MEMORY,
+                KIND_MEMORY_WRITTEN,
+                Payload::new(
+                    record.kind.code() as u64,
+                    record.content,
+                    record.evidence_id,
+                    record.relation_key,
+                ),
+            )
+            .with_parent(record.parent_event_id);
+        self.audit.push(memory_event);
+        if let Err(error) = self.memory_store.write(record) {
+            self.record_port_fault(error, memory_event.id, record);
+        }
+        record
+    }
+
     fn handle_world_event(&mut self, event: Event) {
         let threat = f64::from_bits(event.payload.word(0));
         let content = event.payload.word(1);
@@ -2256,6 +2324,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             }
         }
         if world_meta
+            .as_ref()
             .is_some_and(|meta| meta.observer_role == WorldObserverRole::Other && content != 0)
         {
             if let Ok(report) = self
@@ -2280,11 +2349,8 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
 
         self.attention.apply_endocrine_load(self.endocrine_load());
 
-        let novelty_bp = if self.memory.contains_content(content) {
-            0
-        } else {
-            10_000
-        };
+        let repeated_content = self.memory.contains_content(content);
+        let novelty_bp = if repeated_content { 0 } else { 10_000 };
         let appraisal = Appraisal::new(threat_bp, novelty_bp, 0, 0, 10_000, 1_000);
         let candidate = AttentionCandidate {
             id: event.id as u64,
@@ -2306,25 +2372,34 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         ) {
             witness = witness.union(ProgressWitness::EFFECTIVE_DECISION);
         }
-        let memory_event = self
-            .clock
-            .make_event(
-                MODULE_BRAIN,
-                MODULE_MEMORY,
-                KIND_MEMORY_WRITTEN,
-                Payload::new(content, 0, 0, 0),
-            )
-            .with_parent(event.id);
-        let record = self.memory.write_with_strength(
-            self.clock.now_ns(),
-            memory_event.kind as u16,
+        let strength_bp = self.threat_memory_strength_bp();
+        let episodic_request = MemoryWriteRequest {
+            time_ns: self.clock.now_ns(),
+            kind: MemoryKind::Episodic,
             content,
-            self.threat_memory_strength_bp(),
-        );
-        self.stats.memory_writes += 1;
-        self.audit.push(memory_event);
-        if let Err(error) = self.memory_store.write(record) {
-            self.record_port_fault(error, memory_event.id, record);
+            strength_bp,
+            evidence_id: u64::from(event.id),
+            parent_event_id: event.id,
+            relation_key: 0,
+        };
+        self.commit_memory_write(episodic_request);
+        if repeated_content {
+            self.commit_memory_write(MemoryWriteRequest {
+                kind: MemoryKind::Semantic,
+                evidence_id: u64::from(event.id),
+                ..episodic_request
+            });
+        }
+        if world_meta.is_some_and(|meta| meta.observer_role == WorldObserverRole::Other) {
+            let relation_key = event.payload.word(2);
+            if relation_key != 0 {
+                self.commit_memory_write(MemoryWriteRequest {
+                    kind: MemoryKind::Relational,
+                    evidence_id: u64::from(event.id),
+                    relation_key,
+                    ..episodic_request
+                });
+            }
         }
 
         if threat > 0.0 {
@@ -2532,7 +2607,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         }
         self.last_learning_progress_bp = applied.hint.progress_bp;
 
-        self.commit_sandbox_outcome(&outcome);
+        self.commit_sandbox_outcome(&outcome, event.id, !applied.duplicate, update.key);
 
         let learning_event = self
             .clock
@@ -2676,7 +2751,13 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         Ok(())
     }
 
-    fn commit_sandbox_outcome(&mut self, outcome: &SandboxOutcome) {
+    fn commit_sandbox_outcome(
+        &mut self,
+        outcome: &SandboxOutcome,
+        parent_event_id: u32,
+        write_procedural: bool,
+        learning_key: u32,
+    ) {
         let now_ns = self.clock.now_ns();
 
         let energy_percent = outcome.energy_cost_bp as f32 / 100.0;
@@ -2704,12 +2785,16 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             self.apply_somatic_change(SomaticField::Integrity, SOMATIC_DAMAGE_STEP, damage);
         }
 
-        let record = self
-            .memory
-            .write(now_ns, KIND_ACTION_OUTCOME, outcome.evidence);
-        self.stats.memory_writes += 1;
-        if let Err(error) = self.memory_store.write(record) {
-            self.record_port_fault(error, 0, record);
+        if write_procedural {
+            self.commit_memory_write(MemoryWriteRequest {
+                time_ns: now_ns,
+                kind: MemoryKind::Procedural,
+                content: u64::from(learning_key),
+                strength_bp: 5_000,
+                evidence_id: u64::from(outcome.outcome_id),
+                parent_event_id,
+                relation_key: 0,
+            });
         }
 
         let outcome_event = self.clock.make_event(

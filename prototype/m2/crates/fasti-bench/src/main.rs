@@ -11,9 +11,9 @@ use fasti_core::{
     AttentionDecisionKind, AttentionManager, AttentionSource, DecisionContext, DecisionEngine,
     DecisionPolicy, DeterministicSandbox, Event, FileMemoryStore, GoalDraft, GoalKind, GoalLedger,
     GoalOrigin, InMemoryStore, LearningFeedback, LearningHint, LearningLedger, MemoryHistory,
-    MemoryRecord, MemoryStorePort, MultiRateScheduler, Payload, PlanState, ProgressWitness,
-    Runtime, RuntimeStats, SandboxEventKind, SandboxZoneKind, KIND_WORLD_ACTION, KIND_WORLD_EVENT,
-    MODULE_NEURAL, MODULE_WORLD,
+    MemoryKind, MemoryRecord, MemoryStorePort, MemoryWriteRequest, MultiRateScheduler, Payload,
+    PlanState, ProgressWitness, Runtime, RuntimeStats, SandboxEventKind, SandboxZoneKind,
+    KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_NEURAL, MODULE_WORLD,
 };
 
 #[derive(Debug)]
@@ -446,11 +446,14 @@ fn bench_scheduler(iterations: usize) -> Stats {
 
 fn port_record(id: u32) -> MemoryRecord {
     MemoryRecord {
-        id,
+        id: id + 1,
         time_ns: id as u64 * 1_000_000,
-        kind: 1,
+        kind: MemoryKind::Semantic,
         content: id as u64,
         strength_bp: 5_000,
+        evidence_id: u64::from(id) + 100,
+        parent_event_id: id.max(1),
+        relation_key: 0,
     }
 }
 
@@ -864,7 +867,11 @@ fn bench_maintenance_journal_compact(iterations: usize, tasks: u64) {
         let record = port_record(id);
         memory_text.push_str(&format!(
             "{},{},{},{},{}\n",
-            record.id, record.time_ns, record.kind, record.content, record.strength_bp
+            record.id,
+            record.time_ns,
+            record.kind.code(),
+            record.content,
+            record.strength_bp
         ));
     }
     std::fs::write(&path, memory_text).unwrap();
@@ -952,17 +959,31 @@ fn bench_memory(iterations: usize) {
     const CAPACITY: usize = 4_096;
     let mut memory = MemoryHistory::new(CAPACITY);
     for id in 0..CAPACITY as u32 {
-        memory.write(id as u64, (id % 4) as u16, id as u64);
+        let kind = MemoryKind::try_from_code((id % 4) as u16).unwrap();
+        memory.write(MemoryWriteRequest {
+            time_ns: id as u64,
+            kind,
+            content: u64::from(id),
+            strength_bp: 5_000,
+            evidence_id: u64::from(id) + 100,
+            parent_event_id: id + 1,
+            relation_key: if kind == MemoryKind::Relational {
+                77
+            } else {
+                0
+            },
+        });
     }
     for index in 0..256_usize {
-        black_box(memory.recall((index % 4) as u16, 0, 8));
+        let kind = MemoryKind::try_from_code((index % 4) as u16).unwrap();
+        black_box(memory.recall(kind, 0, 8));
     }
 
     let mut samples = Vec::with_capacity(iterations);
     let start = Instant::now();
     for index in 0..iterations {
         let tick = Instant::now();
-        let kind = (index % 4) as u16;
+        let kind = MemoryKind::try_from_code((index % 4) as u16).unwrap();
         let since_ns = (index as u64 % CAPACITY as u64) / 2;
         let records = memory.recall(kind, since_ns, 8);
         black_box(records);

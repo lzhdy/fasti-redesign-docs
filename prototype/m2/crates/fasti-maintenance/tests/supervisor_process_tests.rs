@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use fasti_core::{FileMemoryStore, MemoryRecord, MemoryStorePort};
+use fasti_core::{FileMemoryStore, MemoryKind, MemoryRecord, MemoryStorePort};
 use fasti_maintenance::supervisor::{read_status_file, status_path};
 
 static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -184,9 +184,12 @@ fn record() -> MemoryRecord {
     MemoryRecord {
         id: 1,
         time_ns: 0,
-        kind: 1,
+        kind: MemoryKind::Semantic,
         content: 10,
         strength_bp: 5_000,
+        evidence_id: 101,
+        parent_event_id: 11,
+        relation_key: 0,
     }
 }
 

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use fasti_core::{FileMemoryStore, MemoryRecord, MemoryStorePort};
+use fasti_core::{FileMemoryStore, MemoryKind, MemoryRecord, MemoryStorePort};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -85,9 +85,12 @@ fn record() -> MemoryRecord {
     MemoryRecord {
         id: 1,
         time_ns: 0,
-        kind: 1,
+        kind: MemoryKind::Semantic,
         content: 10,
         strength_bp: 5_000,
+        evidence_id: 101,
+        parent_event_id: 11,
+        relation_key: 0,
     }
 }
 

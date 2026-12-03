@@ -1,6 +1,6 @@
 use fasti_core::{
     all_port_contracts, bounded_channel, AuditPort, AuditRing, EndocrineChannel, EndocrinePort,
-    EndocrineState, Event, FaultMode, FaultingStore, FileMemoryStore, MemoryStorePort,
+    EndocrineState, Event, FaultMode, FaultingStore, FileMemoryStore, MemoryKind, MemoryStorePort,
     MotivationPort, MotivationState, Payload, PortError, PortStatus, Runtime, SomaticField,
     SomaticPort, SomaticState, KIND_AUDIT_FAULT, KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED,
     KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_WORLD_EVENT,
@@ -142,7 +142,7 @@ fn runtime_restores_file_memory_and_continues_ids() {
             .iter()
             .any(|event| event.kind == KIND_MEMORY_RESTORED));
 
-        let recalled = runtime.recall_memory(KIND_MEMORY_WRITTEN, 0, 10);
+        let recalled = runtime.recall_memory(MemoryKind::Episodic, 0, 10);
         assert_eq!(
             recalled
                 .iter()
@@ -292,7 +292,7 @@ fn runtime_consolidates_port_before_hot_memory() {
         assert!(duplicate.duplicate);
         assert_eq!(runtime.stats().memory_consolidation_duplicates, 1);
         assert_eq!(
-            runtime.recall_memory(KIND_MEMORY_WRITTEN, 0, 1)[0].strength_bp,
+            runtime.recall_memory(MemoryKind::Episodic, 0, 1)[0].strength_bp,
             6_000
         );
         assert!(runtime
@@ -307,7 +307,7 @@ fn runtime_consolidates_port_before_hot_memory() {
     assert!(restored.consolidate_memory(9).unwrap().duplicate);
     assert_eq!(restored.stats().memory_consolidation_duplicates, 1);
     assert_eq!(
-        restored.recall_memory(KIND_MEMORY_WRITTEN, 0, 1)[0].strength_bp,
+        restored.recall_memory(MemoryKind::Episodic, 0, 1)[0].strength_bp,
         6_000
     );
     drop(restored);
@@ -345,7 +345,7 @@ fn runtime_batch_consolidation_updates_hot_memory_by_applied_tasks() {
         assert_eq!(runtime.stats().memory_consolidations, 4);
         assert_eq!(runtime.stats().memory_consolidation_duplicates, 2);
         assert_eq!(
-            runtime.recall_memory(KIND_MEMORY_WRITTEN, 0, 1)[0].strength_bp,
+            runtime.recall_memory(MemoryKind::Episodic, 0, 1)[0].strength_bp,
             7_000
         );
     }
@@ -371,7 +371,7 @@ fn runtime_batch_failure_does_not_change_hot_memory() {
     assert_eq!(runtime.stats().memory_consolidation_batch_failures, 1);
     assert_eq!(runtime.stats().memory_consolidation_failures, 2);
     assert_eq!(
-        runtime.recall_memory(KIND_MEMORY_WRITTEN, 0, 1)[0].strength_bp,
+        runtime.recall_memory(MemoryKind::Episodic, 0, 1)[0].strength_bp,
         5_000
     );
     assert_eq!(runtime.snapshot().output_len, 1);
@@ -398,7 +398,7 @@ fn runtime_does_not_consolidate_hot_memory_when_port_fails() {
     assert_eq!(runtime.consolidate_memory(9), Err(PortError::Unavailable));
     assert_eq!(runtime.stats().memory_consolidation_failures, 1);
     assert_eq!(
-        runtime.recall_memory(KIND_MEMORY_WRITTEN, 0, 1)[0].strength_bp,
+        runtime.recall_memory(MemoryKind::Episodic, 0, 1)[0].strength_bp,
         5_000
     );
     assert_eq!(runtime.snapshot().output_len, 1);
@@ -463,9 +463,12 @@ fn runtime_resumes_pending_maintenance_after_restart() {
             .write(fasti_core::MemoryRecord {
                 id: 1,
                 time_ns: 0,
-                kind: 1,
+                kind: MemoryKind::Semantic,
                 strength_bp: 5_000,
                 content: 0,
+                evidence_id: 101,
+                parent_event_id: 11,
+                relation_key: 0,
             })
             .unwrap();
         store.accept_maintenance_batch(&[1, 2]).unwrap();
@@ -478,7 +481,7 @@ fn runtime_resumes_pending_maintenance_after_restart() {
     assert_eq!(resumed.journal_error, None);
     assert_eq!(resumed.outcomes.len(), 2);
     assert!(runtime.pending_maintenance_tasks().is_empty());
-    let recalled = runtime.recall_memory(1, 0, 10);
+    let recalled = runtime.recall_memory(MemoryKind::Semantic, 0, 10);
     assert_eq!(recalled[0].strength_bp, 7_000);
     assert_eq!(runtime.stats().memory_consolidation_batches, 1);
     assert_eq!(runtime.stats().memory_consolidations, 2);

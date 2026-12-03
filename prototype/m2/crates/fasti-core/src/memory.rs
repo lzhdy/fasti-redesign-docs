@@ -1,13 +1,71 @@
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
+#[repr(u16)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryKind {
+    Episodic = 0,
+    Semantic = 1,
+    Procedural = 2,
+    Relational = 3,
+}
+
+impl MemoryKind {
+    pub const fn code(self) -> u16 {
+        self as u16
+    }
+
+    pub fn try_from_code(code: u16) -> Result<Self, MemoryRestoreError> {
+        match code {
+            0 => Ok(Self::Episodic),
+            1 => Ok(Self::Semantic),
+            2 => Ok(Self::Procedural),
+            3 => Ok(Self::Relational),
+            _ => Err(MemoryRestoreError::InvalidKind),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryWriteRequest {
+    pub time_ns: u64,
+    pub kind: MemoryKind,
+    pub content: u64,
+    pub strength_bp: u16,
+    pub evidence_id: u64,
+    pub parent_event_id: u32,
+    pub relation_key: u64,
+}
+
+impl MemoryWriteRequest {
+    pub const fn episodic(
+        time_ns: u64,
+        content: u64,
+        evidence_id: u64,
+        parent_event_id: u32,
+    ) -> Self {
+        Self {
+            time_ns,
+            kind: MemoryKind::Episodic,
+            content,
+            strength_bp: 5_000,
+            evidence_id,
+            parent_event_id,
+            relation_key: 0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemoryRecord {
     pub id: u32,
     pub time_ns: u64,
-    pub kind: u16,
+    pub kind: MemoryKind,
     pub content: u64,
     pub strength_bp: u16,
+    pub evidence_id: u64,
+    pub parent_event_id: u32,
+    pub relation_key: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +73,10 @@ pub enum MemoryRestoreError {
     InvalidId,
     DuplicateId,
     InvalidStrength,
+    InvalidKind,
+    InvalidEvidence,
+    InvalidParent,
+    InvalidRelation,
     IdOverflow,
 }
 
@@ -24,6 +86,9 @@ pub struct MemoryHistory {
     records: BTreeMap<(u64, u32), MemoryRecord>,
     kind_index: BTreeMap<(u16, u64, u32), ()>,
     content_index: BTreeMap<u64, u32>,
+    evidence_index: BTreeMap<(u64, u32), u64>,
+    parent_index: BTreeMap<(u32, u32), ()>,
+    relation_index: BTreeMap<(u64, u64, u32), ()>,
     next_id: u32,
 }
 
@@ -34,27 +99,23 @@ impl MemoryHistory {
             records: BTreeMap::new(),
             kind_index: BTreeMap::new(),
             content_index: BTreeMap::new(),
+            evidence_index: BTreeMap::new(),
+            parent_index: BTreeMap::new(),
+            relation_index: BTreeMap::new(),
             next_id: 1,
         }
     }
 
-    pub fn write(&mut self, time_ns: u64, kind: u16, content: u64) -> MemoryRecord {
-        self.write_with_strength(time_ns, kind, content, 5_000)
-    }
-
-    pub fn write_with_strength(
-        &mut self,
-        time_ns: u64,
-        kind: u16,
-        content: u64,
-        strength_bp: u16,
-    ) -> MemoryRecord {
+    pub fn write(&mut self, request: MemoryWriteRequest) -> MemoryRecord {
         let record = MemoryRecord {
             id: self.next_id,
-            time_ns,
-            kind,
-            content,
-            strength_bp: strength_bp.min(10_000),
+            time_ns: request.time_ns,
+            kind: request.kind,
+            content: request.content,
+            strength_bp: request.strength_bp.min(10_000),
+            evidence_id: request.evidence_id,
+            parent_event_id: request.parent_event_id,
+            relation_key: request.relation_key,
         };
         self.next_id = self.next_id.wrapping_add(1);
         if self.capacity == 0 {
@@ -62,13 +123,10 @@ impl MemoryHistory {
         }
         if self.records.len() == self.capacity {
             if let Some(((time_ns, id), evicted)) = self.records.pop_first() {
-                self.kind_index.remove(&(evicted.kind, time_ns, id));
-                self.remove_content_index(evicted.content);
+                self.remove_record_indexes(&evicted, time_ns, id);
             }
         }
-        self.kind_index
-            .insert((record.kind, record.time_ns, record.id), ());
-        *self.content_index.entry(record.content).or_insert(0) += 1;
+        self.insert_record_indexes(&record);
         self.records.insert((record.time_ns, record.id), record);
         record
     }
@@ -81,8 +139,8 @@ impl MemoryHistory {
         if records.windows(2).any(|pair| pair[0].id == pair[1].id) {
             return Err(MemoryRestoreError::DuplicateId);
         }
-        if records.iter().any(|record| record.strength_bp > 10_000) {
-            return Err(MemoryRestoreError::InvalidStrength);
+        for record in &records {
+            Self::validate_restored_record(record)?;
         }
         let next_id = records
             .last()
@@ -96,34 +154,85 @@ impl MemoryHistory {
         self.records.clear();
         self.kind_index.clear();
         self.content_index.clear();
+        self.evidence_index.clear();
+        self.parent_index.clear();
+        self.relation_index.clear();
         for record in records.into_iter().skip(keep_from).take(self.capacity) {
-            self.kind_index
-                .insert((record.kind, record.time_ns, record.id), ());
-            *self.content_index.entry(record.content).or_insert(0) += 1;
+            self.insert_record_indexes(&record);
             self.records.insert((record.time_ns, record.id), record);
         }
         self.next_id = next_id;
         Ok(self.records.len())
     }
 
+    fn validate_restored_record(record: &MemoryRecord) -> Result<(), MemoryRestoreError> {
+        if record.strength_bp > 10_000 {
+            return Err(MemoryRestoreError::InvalidStrength);
+        }
+        let legacy_episodic = record.kind == MemoryKind::Episodic
+            && record.evidence_id == 0
+            && record.parent_event_id == 0
+            && record.relation_key == 0;
+        if !legacy_episodic {
+            if record.evidence_id == 0 {
+                return Err(MemoryRestoreError::InvalidEvidence);
+            }
+            if record.parent_event_id == 0 {
+                return Err(MemoryRestoreError::InvalidParent);
+            }
+        }
+        let relation_valid = match record.kind {
+            MemoryKind::Relational => record.relation_key != 0,
+            _ => record.relation_key == 0,
+        };
+        if !relation_valid {
+            return Err(MemoryRestoreError::InvalidRelation);
+        }
+        Ok(())
+    }
+
     pub fn contains_content(&self, content: u64) -> bool {
         self.content_index.contains_key(&content)
     }
 
-    pub fn recall(&self, kind: u16, since_ns: u64, limit: usize) -> Vec<MemoryRecord> {
+    pub fn recall(&self, kind: MemoryKind, since_ns: u64, limit: usize) -> Vec<MemoryRecord> {
         if limit == 0 {
             return Vec::new();
         }
-        let start = Bound::Included((kind, since_ns, 0));
-        let end = if kind == u16::MAX {
-            Bound::Unbounded
-        } else {
-            Bound::Excluded((kind + 1, 0, 0))
-        };
+        let kind_code = kind.code();
+        let start = Bound::Included((kind_code, since_ns, 0));
+        let end = Bound::Excluded((kind_code + 1, 0, 0));
         self.kind_index
             .range((start, end))
             .rev()
-            .take_while(|(key, _)| key.0 == kind)
+            .filter_map(|((_, time_ns, id), _)| self.records.get(&(*time_ns, *id)).copied())
+            .take(limit)
+            .collect()
+    }
+
+    pub fn recall_by_evidence(&self, evidence_id: u64, limit: usize) -> Vec<MemoryRecord> {
+        if limit == 0 || evidence_id == 0 {
+            return Vec::new();
+        }
+        self.evidence_index
+            .range((evidence_id, 0)..=(evidence_id, u32::MAX))
+            .filter_map(|((_, id), time_ns)| self.records.get(&(*time_ns, *id)).copied())
+            .take(limit)
+            .collect()
+    }
+
+    pub fn recall_relation(
+        &self,
+        relation_key: u64,
+        since_ns: u64,
+        limit: usize,
+    ) -> Vec<MemoryRecord> {
+        if limit == 0 || relation_key == 0 {
+            return Vec::new();
+        }
+        self.relation_index
+            .range((relation_key, since_ns, 0)..=(relation_key, u64::MAX, u32::MAX))
+            .rev()
             .filter_map(|((_, time_ns, id), _)| self.records.get(&(*time_ns, *id)).copied())
             .take(limit)
             .collect()
@@ -141,6 +250,39 @@ impl MemoryHistory {
         self.records
             .range((since_ns, 0)..)
             .map(|(_, record)| record)
+    }
+
+    fn insert_record_indexes(&mut self, record: &MemoryRecord) {
+        self.kind_index
+            .insert((record.kind.code(), record.time_ns, record.id), ());
+        *self.content_index.entry(record.content).or_insert(0) += 1;
+        if record.evidence_id != 0 {
+            self.evidence_index
+                .insert((record.evidence_id, record.id), record.time_ns);
+        }
+        if record.parent_event_id != 0 {
+            self.parent_index
+                .insert((record.parent_event_id, record.id), ());
+        }
+        if record.relation_key != 0 {
+            self.relation_index
+                .insert((record.relation_key, record.time_ns, record.id), ());
+        }
+    }
+
+    fn remove_record_indexes(&mut self, record: &MemoryRecord, time_ns: u64, id: u32) {
+        self.kind_index.remove(&(record.kind.code(), time_ns, id));
+        self.remove_content_index(record.content);
+        if record.evidence_id != 0 {
+            self.evidence_index.remove(&(record.evidence_id, id));
+        }
+        if record.parent_event_id != 0 {
+            self.parent_index.remove(&(record.parent_event_id, id));
+        }
+        if record.relation_key != 0 {
+            self.relation_index
+                .remove(&(record.relation_key, time_ns, id));
+        }
     }
 
     fn remove_content_index(&mut self, content: u64) {
@@ -168,15 +310,31 @@ impl MemoryHistory {
 mod tests {
     use super::*;
 
+    fn request(time_ns: u64, kind: MemoryKind, content: u64) -> MemoryWriteRequest {
+        MemoryWriteRequest {
+            time_ns,
+            kind,
+            content,
+            strength_bp: 5_000,
+            evidence_id: time_ns as u64 + 100,
+            parent_event_id: time_ns as u32 + 10,
+            relation_key: if kind == MemoryKind::Relational {
+                77
+            } else {
+                0
+            },
+        }
+    }
+
     #[test]
     fn content_index_tracks_duplicates_eviction_and_restore() {
         let mut memory = MemoryHistory::new(2);
-        memory.write(0, 1, 10);
-        memory.write(1, 1, 10);
+        memory.write(request(0, MemoryKind::Episodic, 10));
+        memory.write(request(1, MemoryKind::Episodic, 10));
         assert!(memory.contains_content(10));
-        memory.write(2, 1, 20);
+        memory.write(request(2, MemoryKind::Episodic, 20));
         assert!(memory.contains_content(10));
-        memory.write(3, 1, 30);
+        memory.write(request(3, MemoryKind::Episodic, 30));
         assert!(!memory.contains_content(10));
         assert!(memory.contains_content(20));
         assert!(memory.contains_content(30));
@@ -193,27 +351,27 @@ mod tests {
     #[test]
     fn capacity_is_bounded() {
         let mut memory = MemoryHistory::new(2);
-        memory.write(0, 1, 10);
-        memory.write(1, 1, 20);
-        memory.write(2, 1, 30);
+        memory.write(request(0, MemoryKind::Episodic, 10));
+        memory.write(request(1, MemoryKind::Semantic, 20));
+        memory.write(request(2, MemoryKind::Episodic, 30));
 
         assert_eq!(memory.len(), 2);
         assert_eq!(
             memory.replay(0).map(|r| r.content).collect::<Vec<_>>(),
             vec![20, 30]
         );
-        assert_eq!(memory.recall(1, 0, 10).len(), 2);
+        assert_eq!(memory.recall(MemoryKind::Episodic, 0, 10).len(), 1);
     }
 
     #[test]
     fn recall_index_is_updated_on_eviction_and_restore() {
         let mut memory = MemoryHistory::new(2);
-        memory.write(0, 1, 10);
-        memory.write(1, 2, 20);
-        memory.write(2, 1, 30);
+        memory.write(request(0, MemoryKind::Episodic, 10));
+        memory.write(request(1, MemoryKind::Semantic, 20));
+        memory.write(request(2, MemoryKind::Episodic, 30));
         assert_eq!(
             memory
-                .recall(1, 0, 10)
+                .recall(MemoryKind::Episodic, 0, 10)
                 .iter()
                 .map(|r| r.id)
                 .collect::<Vec<_>>(),
@@ -221,13 +379,13 @@ mod tests {
         );
 
         let mut target = MemoryHistory::new(2);
-        target.write(0, 9, 90);
+        target.write(request(9, MemoryKind::Procedural, 90));
         target
             .restore(memory.replay(0).copied().collect::<Vec<_>>())
             .unwrap();
         assert_eq!(
             target
-                .recall(2, 0, 10)
+                .recall(MemoryKind::Semantic, 0, 10)
                 .iter()
                 .map(|r| r.id)
                 .collect::<Vec<_>>(),
@@ -235,7 +393,7 @@ mod tests {
         );
         assert_eq!(
             target
-                .recall(1, 0, 10)
+                .recall(MemoryKind::Episodic, 0, 10)
                 .iter()
                 .map(|r| r.id)
                 .collect::<Vec<_>>(),
@@ -244,20 +402,21 @@ mod tests {
     }
 
     #[test]
-    fn explicit_strength_is_bounded_and_default_write_remains_neutral() {
+    fn explicit_strength_is_bounded_and_saturated() {
         let mut memory = MemoryHistory::new(4);
-        let default_record = memory.write(0, 1, 10);
-        assert_eq!(default_record.strength_bp, 5_000);
-        let boosted = memory.write_with_strength(1, 1, 11, 7_500);
-        assert_eq!(boosted.strength_bp, 7_500);
-        let capped = memory.write_with_strength(2, 1, 12, 12_000);
-        assert_eq!(capped.strength_bp, 10_000);
+        let mut req = request(0, MemoryKind::Episodic, 10);
+        req.strength_bp = 7_500;
+        assert_eq!(memory.write(req).strength_bp, 7_500);
+        req.time_ns = 1;
+        req.content = 11;
+        req.strength_bp = 12_000;
+        assert_eq!(memory.write(req).strength_bp, 10_000);
     }
 
     #[test]
     fn consolidation_increases_strength() {
         let mut memory = MemoryHistory::new(2);
-        let before = memory.write(0, 1, 10);
+        let before = memory.write(request(0, MemoryKind::Episodic, 10));
         memory.consolidate();
         let after = memory.replay(0).next().unwrap();
         assert!(after.strength_bp > before.strength_bp);
@@ -266,7 +425,7 @@ mod tests {
     #[test]
     fn batch_consolidation_is_capped() {
         let mut memory = MemoryHistory::new(1);
-        memory.write(0, 1, 10);
+        memory.write(request(0, MemoryKind::Episodic, 10));
         memory.consolidate_by(3);
         assert_eq!(memory.replay(0).next().unwrap().strength_bp, 8_000);
         memory.consolidate_by(100);
@@ -276,19 +435,19 @@ mod tests {
     #[test]
     fn zero_capacity_does_not_retain_records() {
         let mut memory = MemoryHistory::new(0);
-        memory.write(0, 1, 10);
+        memory.write(request(0, MemoryKind::Episodic, 10));
         assert_eq!(memory.len(), 0);
     }
 
     #[test]
     fn recall_filters_kind_and_time_and_returns_newest_first() {
         let mut memory = MemoryHistory::new(8);
-        memory.write(10, 1, 100);
-        memory.write(20, 1, 200);
-        memory.write(30, 2, 300);
-        memory.write(40, 1, 400);
+        memory.write(request(10, MemoryKind::Episodic, 100));
+        memory.write(request(20, MemoryKind::Episodic, 200));
+        memory.write(request(30, MemoryKind::Semantic, 300));
+        memory.write(request(40, MemoryKind::Episodic, 400));
 
-        let recalled = memory.recall(1, 20, 2);
+        let recalled = memory.recall(MemoryKind::Episodic, 20, 2);
         assert_eq!(
             recalled
                 .iter()
@@ -296,7 +455,37 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![400, 200]
         );
-        assert!(memory.recall(1, 0, 0).is_empty());
+        assert!(memory.recall(MemoryKind::Episodic, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn evidence_and_relation_indexes_return_only_matching_records() {
+        let mut memory = MemoryHistory::new(8);
+        let first = memory.write(request(10, MemoryKind::Relational, 100));
+        let second = memory.write(request(20, MemoryKind::Relational, 200));
+        memory.write(request(30, MemoryKind::Episodic, 300));
+
+        assert_eq!(
+            memory
+                .recall_by_evidence(first.evidence_id, 10)
+                .iter()
+                .map(|record| record.id)
+                .collect::<Vec<_>>(),
+            vec![first.id]
+        );
+        assert_eq!(
+            memory
+                .recall_relation(77, 0, 10)
+                .iter()
+                .map(|record| record.id)
+                .collect::<Vec<_>>(),
+            vec![second.id, first.id]
+        );
+        assert!(memory
+            .recall_relation(77, 20, 10)
+            .iter()
+            .all(|r| r.time_ns >= 20));
+        assert!(memory.recall_relation(0, 0, 10).is_empty());
     }
 
     #[test]
@@ -306,23 +495,32 @@ mod tests {
             MemoryRecord {
                 id: 3,
                 time_ns: 30,
-                kind: 1,
+                kind: MemoryKind::Episodic,
                 content: 300,
                 strength_bp: 5_000,
+                evidence_id: 130,
+                parent_event_id: 30,
+                relation_key: 0,
             },
             MemoryRecord {
                 id: 1,
                 time_ns: 10,
-                kind: 1,
+                kind: MemoryKind::Episodic,
                 content: 100,
                 strength_bp: 5_000,
+                evidence_id: 110,
+                parent_event_id: 10,
+                relation_key: 0,
             },
             MemoryRecord {
                 id: 2,
                 time_ns: 20,
-                kind: 1,
+                kind: MemoryKind::Episodic,
                 content: 200,
                 strength_bp: 5_000,
+                evidence_id: 120,
+                parent_event_id: 20,
+                relation_key: 0,
             },
         ];
 
@@ -331,33 +529,72 @@ mod tests {
             memory.replay(0).map(|record| record.id).collect::<Vec<_>>(),
             vec![2, 3]
         );
-        assert_eq!(memory.write(40, 1, 400).id, 4);
+        assert_eq!(memory.write(request(40, MemoryKind::Episodic, 400)).id, 4);
     }
 
     #[test]
     fn restore_rejects_invalid_records_without_mutating_history() {
         let mut memory = MemoryHistory::new(4);
-        memory.write(1, 1, 10);
+        memory.write(request(1, MemoryKind::Episodic, 10));
         let before = memory.replay(0).copied().collect::<Vec<_>>();
         let valid = MemoryRecord {
             id: 2,
             time_ns: 2,
-            kind: 1,
+            kind: MemoryKind::Episodic,
             content: 20,
             strength_bp: 5_000,
+            evidence_id: 102,
+            parent_event_id: 12,
+            relation_key: 0,
         };
-        let cases = vec![
+        let cases: Vec<(Vec<MemoryRecord>, MemoryRestoreError)> = vec![
             (
                 vec![MemoryRecord { id: 0, ..valid }],
                 MemoryRestoreError::InvalidId,
             ),
-            (vec![valid, valid], MemoryRestoreError::DuplicateId),
+            (
+                vec![valid.clone(), MemoryRecord { id: 2, ..valid }],
+                MemoryRestoreError::DuplicateId,
+            ),
             (
                 vec![MemoryRecord {
                     strength_bp: 10_001,
                     ..valid
                 }],
                 MemoryRestoreError::InvalidStrength,
+            ),
+            (
+                vec![MemoryRecord {
+                    id: 3,
+                    evidence_id: 0,
+                    ..valid
+                }],
+                MemoryRestoreError::InvalidEvidence,
+            ),
+            (
+                vec![MemoryRecord {
+                    id: 3,
+                    parent_event_id: 0,
+                    ..valid
+                }],
+                MemoryRestoreError::InvalidParent,
+            ),
+            (
+                vec![MemoryRecord {
+                    id: 3,
+                    relation_key: 9,
+                    ..valid
+                }],
+                MemoryRestoreError::InvalidRelation,
+            ),
+            (
+                vec![MemoryRecord {
+                    id: 3,
+                    kind: MemoryKind::Relational,
+                    relation_key: 0,
+                    ..valid
+                }],
+                MemoryRestoreError::InvalidRelation,
             ),
             (
                 vec![MemoryRecord {
@@ -372,5 +609,22 @@ mod tests {
             assert_eq!(memory.restore(records), Err(expected));
             assert_eq!(memory.replay(0).copied().collect::<Vec<_>>(), before);
         }
+    }
+
+    #[test]
+    fn legacy_zero_evidence_episodic_records_can_restore() {
+        let legacy = MemoryRecord {
+            id: 1,
+            time_ns: 1,
+            kind: MemoryKind::Episodic,
+            content: 10,
+            strength_bp: 5_000,
+            evidence_id: 0,
+            parent_event_id: 0,
+            relation_key: 0,
+        };
+        let mut memory = MemoryHistory::new(4);
+        assert_eq!(memory.restore(vec![legacy]).unwrap(), 1);
+        assert_eq!(memory.replay(0).next().unwrap(), &legacy);
     }
 }

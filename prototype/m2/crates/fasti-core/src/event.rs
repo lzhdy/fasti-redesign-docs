@@ -54,6 +54,8 @@ pub const KIND_NEURAL_REFLEX: u16 = 36;
 pub const KIND_NEURAL_SALIENCE: u16 = 37;
 pub const KIND_NEURAL_AUTONOMIC_CHANGED: u16 = 38;
 pub const KIND_ENDOCRINE_ADVANCED: u16 = 39;
+pub const KIND_MEMORY_EVIDENCE_RECALLED: u16 = 40;
+pub const KIND_MEMORY_RELATION_RECALLED: u16 = 41;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Payload(pub [u64; 4]);
 

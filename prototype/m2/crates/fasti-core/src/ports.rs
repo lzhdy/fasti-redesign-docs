@@ -1,10 +1,10 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::memory::MemoryRecord;
+use crate::memory::{MemoryKind, MemoryRecord};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -85,14 +85,75 @@ fn consolidate_strength(strength_bp: u16, steps: usize) -> u16 {
     strength_bp.saturating_add(increment).min(MAX_STRENGTH_BP)
 }
 
+fn validate_new_record(record: &MemoryRecord) -> Result<(), PortError> {
+    if record.id == 0
+        || record.strength_bp > MAX_STRENGTH_BP
+        || record.evidence_id == 0
+        || record.parent_event_id == 0
+    {
+        return Err(PortError::InvalidInput);
+    }
+    let relation_valid = match record.kind {
+        MemoryKind::Relational => record.relation_key != 0,
+        _ => record.relation_key == 0,
+    };
+    if !relation_valid {
+        return Err(PortError::InvalidInput);
+    }
+    Ok(())
+}
+
+fn index_record(
+    kind_index: &mut BTreeMap<(u16, u64, u32), ()>,
+    evidence_index: &mut BTreeMap<(u64, u32), u64>,
+    relation_index: &mut BTreeMap<(u64, u64, u32), ()>,
+    record: &MemoryRecord,
+) {
+    kind_index.insert((record.kind.code(), record.time_ns, record.id), ());
+    evidence_index.insert((record.evidence_id, record.id), record.time_ns);
+    if record.relation_key != 0 {
+        relation_index.insert((record.relation_key, record.time_ns, record.id), ());
+    }
+}
+
+fn remove_record_indexes(
+    kind_index: &mut BTreeMap<(u16, u64, u32), ()>,
+    evidence_index: &mut BTreeMap<(u64, u32), u64>,
+    relation_index: &mut BTreeMap<(u64, u64, u32), ()>,
+    record: &MemoryRecord,
+) {
+    kind_index.remove(&(record.kind.code(), record.time_ns, record.id));
+    evidence_index.remove(&(record.evidence_id, record.id));
+    if record.relation_key != 0 {
+        relation_index.remove(&(record.relation_key, record.time_ns, record.id));
+    }
+}
+
 pub trait MemoryStorePort {
     fn write(&mut self, record: MemoryRecord) -> Result<(), PortError>;
     fn recall(
         &self,
-        kind: u16,
+        kind: MemoryKind,
         since_ns: u64,
         limit: usize,
     ) -> Result<Vec<MemoryRecord>, PortError>;
+    fn recall_by_evidence(
+        &self,
+        evidence_id: u64,
+        limit: usize,
+    ) -> Result<Vec<MemoryRecord>, PortError> {
+        let _ = (evidence_id, limit);
+        Ok(Vec::new())
+    }
+    fn recall_relation(
+        &self,
+        relation_key: u64,
+        since_ns: u64,
+        limit: usize,
+    ) -> Result<Vec<MemoryRecord>, PortError> {
+        let _ = (relation_key, since_ns, limit);
+        Ok(Vec::new())
+    }
     fn replay(&self, since_ns: u64) -> Result<Vec<MemoryRecord>, PortError>;
     fn consolidate(&mut self, task_id: u64) -> Result<MaintenanceOutcome, PortError>;
     fn consolidate_batch(
@@ -144,7 +205,10 @@ pub trait MemoryStorePort {
 #[derive(Debug, Clone)]
 pub struct InMemoryStore {
     capacity: usize,
-    records: VecDeque<MemoryRecord>,
+    records: BTreeMap<(u64, u32), MemoryRecord>,
+    kind_index: BTreeMap<(u16, u64, u32), ()>,
+    evidence_index: BTreeMap<(u64, u32), u64>,
+    relation_index: BTreeMap<(u64, u64, u32), ()>,
     last_task_id: u64,
 }
 
@@ -152,7 +216,10 @@ impl InMemoryStore {
     pub fn new(capacity: usize) -> Self {
         Self {
             capacity,
-            records: VecDeque::with_capacity(capacity),
+            records: BTreeMap::new(),
+            kind_index: BTreeMap::new(),
+            evidence_index: BTreeMap::new(),
+            relation_index: BTreeMap::new(),
             last_task_id: 0,
         }
     }
@@ -160,38 +227,88 @@ impl InMemoryStore {
 
 impl MemoryStorePort for InMemoryStore {
     fn write(&mut self, record: MemoryRecord) -> Result<(), PortError> {
+        validate_new_record(&record)?;
         if self.capacity == 0 {
             return Err(PortError::Capacity);
         }
         if self.records.len() == self.capacity {
-            self.records.pop_front();
+            if let Some((_, evicted)) = self.records.pop_first() {
+                remove_record_indexes(
+                    &mut self.kind_index,
+                    &mut self.evidence_index,
+                    &mut self.relation_index,
+                    &evicted,
+                );
+            }
         }
-        self.records.push_back(record);
+        index_record(
+            &mut self.kind_index,
+            &mut self.evidence_index,
+            &mut self.relation_index,
+            &record,
+        );
+        self.records.insert((record.time_ns, record.id), record);
         Ok(())
     }
 
     fn recall(
         &self,
-        kind: u16,
+        kind: MemoryKind,
         since_ns: u64,
         limit: usize,
     ) -> Result<Vec<MemoryRecord>, PortError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let kind_code = kind.code();
         Ok(self
-            .records
-            .iter()
+            .kind_index
+            .range((kind_code, since_ns, 0)..=(kind_code, u64::MAX, u32::MAX))
             .rev()
-            .filter(|record| record.kind == kind && record.time_ns >= since_ns)
+            .filter_map(|((_, time_ns, id), _)| self.records.get(&(*time_ns, *id)).copied())
             .take(limit)
-            .copied()
+            .collect())
+    }
+
+    fn recall_by_evidence(
+        &self,
+        evidence_id: u64,
+        limit: usize,
+    ) -> Result<Vec<MemoryRecord>, PortError> {
+        if limit == 0 || evidence_id == 0 {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .evidence_index
+            .range((evidence_id, 0)..=(evidence_id, u32::MAX))
+            .filter_map(|((_, id), time_ns)| self.records.get(&(*time_ns, *id)).copied())
+            .take(limit)
+            .collect())
+    }
+
+    fn recall_relation(
+        &self,
+        relation_key: u64,
+        since_ns: u64,
+        limit: usize,
+    ) -> Result<Vec<MemoryRecord>, PortError> {
+        if limit == 0 || relation_key == 0 {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .relation_index
+            .range((relation_key, since_ns, 0)..=(relation_key, u64::MAX, u32::MAX))
+            .rev()
+            .filter_map(|((_, time_ns, id), _)| self.records.get(&(*time_ns, *id)).copied())
+            .take(limit)
             .collect())
     }
 
     fn replay(&self, since_ns: u64) -> Result<Vec<MemoryRecord>, PortError> {
         Ok(self
             .records
-            .iter()
-            .copied()
-            .filter(|record| record.time_ns >= since_ns)
+            .range((since_ns, 0)..)
+            .map(|(_, record)| *record)
             .collect())
     }
 
@@ -206,7 +323,7 @@ impl MemoryStorePort for InMemoryStore {
                 records: self.records.len(),
             });
         }
-        for record in &mut self.records {
+        for record in self.records.values_mut() {
             record.strength_bp = consolidate_strength(record.strength_bp, 1);
         }
         self.last_task_id = task_id;
@@ -240,7 +357,7 @@ impl MemoryStorePort for InMemoryStore {
             });
         }
         if applied > 0 {
-            for record in &mut self.records {
+            for record in self.records.values_mut() {
                 record.strength_bp = consolidate_strength(record.strength_bp, applied);
             }
             self.last_task_id = last_task_id;
@@ -554,6 +671,9 @@ pub struct FileMemoryStore {
     path: PathBuf,
     journal: MaintenanceJournal,
     records: Vec<MemoryRecord>,
+    kind_index: BTreeMap<(u16, u64, u32), MemoryRecord>,
+    evidence_index: BTreeMap<(u64, u32), MemoryRecord>,
+    relation_index: BTreeMap<(u64, u64, u32), MemoryRecord>,
     fault_mode: FaultMode,
     last_task_id: u64,
     #[cfg(test)]
@@ -576,6 +696,9 @@ impl FileMemoryStore {
             path,
             journal,
             records: Vec::new(),
+            kind_index: BTreeMap::new(),
+            evidence_index: BTreeMap::new(),
+            relation_index: BTreeMap::new(),
             fault_mode,
             last_task_id: 0,
             #[cfg(test)]
@@ -660,8 +783,20 @@ impl FileMemoryStore {
         }
     }
 
+    fn ensure_writable(&self) -> Result<(), PortError> {
+        match self.fault_mode {
+            FaultMode::None | FaultMode::PartialWrite => Ok(()),
+            FaultMode::Unavailable => Err(PortError::Unavailable),
+            FaultMode::Corrupted => Err(PortError::Corrupted),
+            FaultMode::Timeout => Err(PortError::Timeout),
+        }
+    }
+
     fn load(&mut self) -> Result<(), PortError> {
         self.records.clear();
+        self.kind_index.clear();
+        self.evidence_index.clear();
+        self.relation_index.clear();
         self.last_task_id = 0;
         if !self.path.exists() {
             return Ok(());
@@ -670,23 +805,67 @@ impl FileMemoryStore {
         let (bytes, has_torn_tail) = complete_prefix(&bytes);
         let text = std::str::from_utf8(&bytes).map_err(|_| PortError::Corrupted)?;
         let mut lines = text.lines();
+        let mut header_version: Option<u8> = None;
         if let Some(first) = lines.next() {
-            if let Some(task_id) = first.strip_prefix("FASTI-MEMORY-V2,") {
+            if let Some(task_id) = first.strip_prefix("FASTI-MEMORY-V3,") {
+                header_version = Some(3);
+                self.last_task_id = task_id.parse::<u64>().map_err(|_| PortError::Corrupted)?;
+            } else if let Some(task_id) = first.strip_prefix("FASTI-MEMORY-V2,") {
+                header_version = Some(2);
                 self.last_task_id = task_id.parse::<u64>().map_err(|_| PortError::Corrupted)?;
             } else if !first.trim().is_empty() {
-                self.records.push(parse_record_line(first)?);
+                let record = parse_legacy_record_line(first)?;
+                self.records.push(record);
             }
         }
         for line in lines {
             if line.trim().is_empty() {
                 continue;
             }
-            self.records.push(parse_record_line(line)?);
+            let record = match header_version {
+                Some(3) => parse_v3_record_line(line)?,
+                Some(2) | None => parse_legacy_record_line(line)?,
+                Some(_) => unreachable!("unsupported memory header version"),
+            };
+            self.records.push(record);
         }
+        self.rebuild_indexes();
         if has_torn_tail {
             self.truncate_and_sync(bytes.len() as u64)?;
         }
         Ok(())
+    }
+
+    fn rebuild_indexes(&mut self) {
+        self.kind_index.clear();
+        self.evidence_index.clear();
+        self.relation_index.clear();
+        for record in &self.records {
+            self.kind_index
+                .insert((record.kind.code(), record.time_ns, record.id), *record);
+            self.evidence_index
+                .insert((record.evidence_id, record.id), *record);
+            if record.relation_key != 0 {
+                self.relation_index
+                    .insert((record.relation_key, record.time_ns, record.id), *record);
+            }
+        }
+    }
+
+    fn header_version(&self) -> Option<u8> {
+        if !self.path.exists() {
+            return None;
+        }
+        let bytes = std::fs::read(&self.path).ok()?;
+        let text = std::str::from_utf8(&bytes).ok()?;
+        let first = text.lines().next()?;
+        if first.starts_with("FASTI-MEMORY-V3,") {
+            Some(3)
+        } else if first.starts_with("FASTI-MEMORY-V2,") {
+            Some(2)
+        } else {
+            Some(1)
+        }
     }
 
     fn append_and_sync(&self, bytes: &[u8]) -> Result<(), PortError> {
@@ -713,7 +892,7 @@ impl FileMemoryStore {
             .open(&temp_path)
             .map_err(|_| PortError::Io)?;
         let result = (|| {
-            writeln!(file, "FASTI-MEMORY-V2,{last_task_id}").map_err(|_| PortError::Io)?;
+            writeln!(file, "FASTI-MEMORY-V3,{last_task_id}").map_err(|_| PortError::Io)?;
             for record in records {
                 writeln!(file, "{}", format_record_line(record)).map_err(|_| PortError::Io)?;
             }
@@ -755,23 +934,48 @@ impl MemoryStorePort for FileMemoryStore {
     }
 
     fn write(&mut self, record: MemoryRecord) -> Result<(), PortError> {
-        match self.fault_mode {
-            FaultMode::None | FaultMode::PartialWrite => {}
-            FaultMode::Unavailable => return Err(PortError::Unavailable),
-            FaultMode::Corrupted => return Err(PortError::Corrupted),
-            FaultMode::Timeout => return Err(PortError::Timeout),
+        self.ensure_writable()?;
+        validate_new_record(&record)?;
+        if self.fault_mode != FaultMode::PartialWrite && self.header_version() != Some(3) {
+            let mut upgraded = self.records.clone();
+            upgraded.push(record);
+            self.rewrite_all_atomic(&upgraded, self.last_task_id)?;
+            self.records = upgraded;
+            self.rebuild_indexes();
+            return Ok(());
         }
         let original_len = match std::fs::metadata(&self.path) {
             Ok(metadata) => metadata.len(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
             Err(_) => return Err(PortError::Io),
         };
+        if original_len == 0 && !self.path.exists() {
+            let _ = std::fs::write(&self.path, b"");
+        }
         let (bytes, injected_failure) = match self.fault_mode {
-            FaultMode::None => (format!("{}\n", format_record_line(&record)), None),
+            FaultMode::None => {
+                if original_len == 0 {
+                    (
+                        format!(
+                            "FASTI-MEMORY-V3,{}\n{}\n",
+                            self.last_task_id,
+                            format_record_line(&record)
+                        ),
+                        None,
+                    )
+                } else {
+                    (format!("{}\n", format_record_line(&record)), None)
+                }
+            }
             FaultMode::PartialWrite => (
                 format!(
-                    "{},{},{},{},",
-                    record.id, record.time_ns, record.kind, record.content
+                    "{},{},{},{},{},{},",
+                    record.id,
+                    record.time_ns,
+                    record.kind.code(),
+                    record.content,
+                    record.strength_bp,
+                    record.evidence_id
                 ),
                 Some(PortError::PartialWrite),
             ),
@@ -782,27 +986,77 @@ impl MemoryStorePort for FileMemoryStore {
             return Err(error);
         }
         if let Some(error) = injected_failure {
+            if original_len == 0 && !self.path.exists() {
+                let _ = std::fs::write(&self.path, b"");
+            }
             let _ = self.truncate_and_sync(original_len);
             return Err(error);
         }
         self.records.push(record);
+        self.kind_index
+            .insert((record.kind.code(), record.time_ns, record.id), record);
+        self.evidence_index
+            .insert((record.evidence_id, record.id), record);
+        if record.relation_key != 0 {
+            self.relation_index
+                .insert((record.relation_key, record.time_ns, record.id), record);
+        }
         Ok(())
     }
 
     fn recall(
         &self,
-        kind: u16,
+        kind: MemoryKind,
         since_ns: u64,
         limit: usize,
     ) -> Result<Vec<MemoryRecord>, PortError> {
         self.ensure_available()?;
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let kind_code = kind.code();
         Ok(self
-            .records
-            .iter()
+            .kind_index
+            .range((kind_code, since_ns, 0)..=(kind_code, u64::MAX, u32::MAX))
             .rev()
-            .filter(|record| record.kind == kind && record.time_ns >= since_ns)
+            .map(|(_, record)| *record)
             .take(limit)
-            .copied()
+            .collect())
+    }
+
+    fn recall_by_evidence(
+        &self,
+        evidence_id: u64,
+        limit: usize,
+    ) -> Result<Vec<MemoryRecord>, PortError> {
+        self.ensure_available()?;
+        if limit == 0 || evidence_id == 0 {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .evidence_index
+            .range((evidence_id, 0)..=(evidence_id, u32::MAX))
+            .map(|(_, record)| *record)
+            .take(limit)
+            .collect())
+    }
+
+    fn recall_relation(
+        &self,
+        relation_key: u64,
+        since_ns: u64,
+        limit: usize,
+    ) -> Result<Vec<MemoryRecord>, PortError> {
+        self.ensure_available()?;
+        if limit == 0 || relation_key == 0 {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .relation_index
+            .range((relation_key, since_ns, 0)..=(relation_key, u64::MAX, u32::MAX))
+            .rev()
+            .map(|(_, record)| *record)
+            .take(limit)
             .collect())
     }
 
@@ -910,7 +1164,7 @@ impl MemoryStorePort for FaultingStore {
 
     fn recall(
         &self,
-        _kind: u16,
+        _kind: MemoryKind,
         _since_ns: u64,
         _limit: usize,
     ) -> Result<Vec<MemoryRecord>, PortError> {
@@ -963,12 +1217,19 @@ impl MemoryStorePort for FaultingStore {
 
 fn format_record_line(record: &MemoryRecord) -> String {
     format!(
-        "{},{},{},{},{}",
-        record.id, record.time_ns, record.kind, record.content, record.strength_bp
+        "{},{},{},{},{},{},{},{}",
+        record.id,
+        record.time_ns,
+        record.kind.code(),
+        record.content,
+        record.strength_bp,
+        record.evidence_id,
+        record.parent_event_id,
+        record.relation_key
     )
 }
 
-fn parse_record_line(line: &str) -> Result<MemoryRecord, PortError> {
+fn parse_legacy_record_line(line: &str) -> Result<MemoryRecord, PortError> {
     let fields: Vec<&str> = line.split(',').collect();
     if fields.len() != 5 {
         return Err(PortError::Corrupted);
@@ -976,13 +1237,50 @@ fn parse_record_line(line: &str) -> Result<MemoryRecord, PortError> {
     let parse_u32 = |value: &str| value.parse::<u32>().map_err(|_| PortError::Corrupted);
     let parse_u64 = |value: &str| value.parse::<u64>().map_err(|_| PortError::Corrupted);
     let parse_u16 = |value: &str| value.parse::<u16>().map_err(|_| PortError::Corrupted);
+    let id = parse_u32(fields[0])?;
+    let time_ns = parse_u64(fields[1])?;
+    let legacy_kind = parse_u16(fields[2])?;
+    if id == 0 || legacy_kind == 0 {
+        return Err(PortError::Corrupted);
+    }
     Ok(MemoryRecord {
-        id: parse_u32(fields[0])?,
-        time_ns: parse_u64(fields[1])?,
-        kind: parse_u16(fields[2])?,
+        id,
+        time_ns,
+        kind: MemoryKind::Episodic,
         content: parse_u64(fields[3])?,
         strength_bp: parse_u16(fields[4])?,
+        evidence_id: 0,
+        parent_event_id: 0,
+        relation_key: 0,
     })
+}
+
+fn parse_v3_record_line(line: &str) -> Result<MemoryRecord, PortError> {
+    let fields: Vec<&str> = line.split(',').collect();
+    if fields.len() != 8 {
+        return Err(PortError::Corrupted);
+    }
+    let parse_u32 = |value: &str| value.parse::<u32>().map_err(|_| PortError::Corrupted);
+    let parse_u64 = |value: &str| value.parse::<u64>().map_err(|_| PortError::Corrupted);
+    let parse_u16 = |value: &str| value.parse::<u16>().map_err(|_| PortError::Corrupted);
+    let record = MemoryRecord {
+        id: parse_u32(fields[0])?,
+        time_ns: parse_u64(fields[1])?,
+        kind: MemoryKind::try_from_code(parse_u16(fields[2])?).map_err(|_| PortError::Corrupted)?,
+        content: parse_u64(fields[3])?,
+        strength_bp: parse_u16(fields[4])?,
+        evidence_id: parse_u64(fields[5])?,
+        parent_event_id: parse_u32(fields[6])?,
+        relation_key: parse_u64(fields[7])?,
+    };
+    let legacy_episodic = record.kind == MemoryKind::Episodic
+        && record.evidence_id == 0
+        && record.parent_event_id == 0
+        && record.relation_key == 0;
+    if !legacy_episodic {
+        validate_new_record(&record).map_err(|_| PortError::Corrupted)?;
+    }
+    Ok(record)
 }
 
 #[cfg(test)]
@@ -1008,9 +1306,12 @@ mod tests {
         MemoryRecord {
             id,
             time_ns,
-            kind: 1,
+            kind: MemoryKind::Semantic,
             content,
             strength_bp: 5_000,
+            evidence_id: u64::from(id) + 100,
+            parent_event_id: id,
+            relation_key: 0,
         }
     }
 
@@ -1024,8 +1325,14 @@ mod tests {
         assert_eq!(store.len(), 2);
         let contents: Vec<u64> = store.replay(0).unwrap().iter().map(|r| r.content).collect();
         assert_eq!(contents, vec![20, 30]);
-        assert_eq!(store.recall(1, 1, 1).unwrap()[0].content, 30);
-        assert!(store.recall(2, 0, 10).unwrap().is_empty());
+        assert_eq!(
+            store.recall(MemoryKind::Semantic, 1, 1).unwrap()[0].content,
+            30
+        );
+        assert!(store
+            .recall(MemoryKind::Episodic, 0, 10)
+            .unwrap()
+            .is_empty());
 
         let outcome = store.consolidate(7).unwrap();
         assert!(!outcome.duplicate);
@@ -1053,7 +1360,10 @@ mod tests {
             .map(|r| r.content)
             .collect();
         assert_eq!(contents, vec![20]);
-        assert_eq!(reopened.recall(1, 1, 1).unwrap()[0].content, 20);
+        assert_eq!(
+            reopened.recall(MemoryKind::Semantic, 1, 1).unwrap()[0].content,
+            20
+        );
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1486,7 +1796,7 @@ mod tests {
         assert_eq!(reopened.replay(0).unwrap()[0].strength_bp, 7_000);
 
         let raw = std::fs::read_to_string(&path).unwrap();
-        assert!(raw.starts_with("FASTI-MEMORY-V2,6\n"));
+        assert!(raw.starts_with("FASTI-MEMORY-V3,6\n"));
         let prefix = path.file_name().unwrap().to_string_lossy().to_string();
         let leftovers = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
@@ -1568,7 +1878,7 @@ mod tests {
         for (mode, expected) in cases {
             let mut store = FaultingStore::new(mode);
             assert_eq!(store.write(record(1, 0, 10)), Err(expected));
-            assert_eq!(store.recall(1, 0, 10), Err(expected));
+            assert_eq!(store.recall(MemoryKind::Semantic, 0, 10), Err(expected));
             assert_eq!(store.replay(0), Err(expected));
             assert_eq!(store.consolidate(7), Err(expected));
         }
@@ -1591,7 +1901,7 @@ mod tests {
             }
             let before = std::fs::read_to_string(&path).unwrap();
             let mut store = FileMemoryStore::with_faults(&path, mode).unwrap();
-            assert_eq!(store.recall(1, 0, 10), Err(expected));
+            assert_eq!(store.recall(MemoryKind::Semantic, 0, 10), Err(expected));
             assert_eq!(store.replay(0), Err(expected));
             assert_eq!(store.consolidate(7), Err(expected));
             assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
