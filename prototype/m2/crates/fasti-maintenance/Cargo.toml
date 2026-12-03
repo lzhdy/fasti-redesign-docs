@@ -7,3 +7,7 @@ license.workspace = true
 
 [dependencies]
 fasti-core = { workspace = true }
+signal-hook = "0.3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

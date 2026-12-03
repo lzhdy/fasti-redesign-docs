@@ -4,7 +4,9 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -21,6 +23,8 @@ pub struct SupervisorConfig {
     pub restart_window: Duration,
     pub stable_reset: Duration,
     pub max_queued_inputs: usize,
+    pub pid_file: Option<PathBuf>,
+    pub detached: bool,
 }
 
 impl Default for SupervisorConfig {
@@ -37,6 +41,8 @@ impl Default for SupervisorConfig {
             restart_window: Duration::from_secs(60),
             stable_reset: Duration::from_secs(60),
             max_queued_inputs: 1024,
+            pid_file: None,
+            detached: false,
         }
     }
 }
@@ -92,6 +98,47 @@ impl RestartState {
             .subsec_nanos();
         let jitter = exponential.mul_f64(f64::from(jitter_nanos % 250_000) / 1_000_000.0);
         (exponential + jitter).min(config.restart_max)
+    }
+}
+
+fn install_shutdown_flag() -> io::Result<Arc<AtomicBool>> {
+    let shutdown = Arc::new(AtomicBool::new(false));
+    #[cfg(unix)]
+    {
+        use signal_hook::consts::{SIGINT, SIGTERM};
+        signal_hook::flag::register(SIGTERM, shutdown.clone())?;
+        signal_hook::flag::register(SIGINT, shutdown.clone())?;
+    }
+    Ok(shutdown)
+}
+
+struct PidFileGuard {
+    path: Option<PathBuf>,
+    pid: u32,
+}
+
+impl PidFileGuard {
+    fn new(path: Option<PathBuf>) -> io::Result<Self> {
+        let pid = std::process::id();
+        if let Some(path) = &path {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(path, pid.to_string())?;
+        }
+        Ok(Self { path, pid })
+    }
+}
+
+impl Drop for PidFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = &self.path {
+            if let Ok(text) = fs::read_to_string(path) {
+                if text.trim().parse::<u32>().ok() == Some(self.pid) {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
     }
 }
 
@@ -237,6 +284,8 @@ impl Supervisor {
     }
 
     pub fn run(&self) -> Result<(), Box<dyn std::error::Error>> {
+        let _pid_guard = PidFileGuard::new(self.config.pid_file.clone())?;
+        let shutdown = install_shutdown_flag()?;
         let (tx, rx) = mpsc::channel();
         spawn_input_reader(tx.clone());
 
@@ -257,6 +306,15 @@ impl Supervisor {
         let mut recovery_started: Option<Instant> = None;
 
         loop {
+            if shutdown.load(Ordering::Relaxed) {
+                self.emit("supervisor_stopped", generation, &[("reason", "signal")]);
+                if let Some(mut current) = child.take() {
+                    let _ = current.kill();
+                    let _ = current.wait();
+                }
+                self.write_status(generation, false, last_health_ok, &stats, "stopped");
+                return Ok(());
+            }
             let now = Instant::now();
             let wait = if child.is_none() {
                 let until_start = next_start.saturating_duration_since(now);
@@ -281,7 +339,12 @@ impl Supervisor {
                         stdout.flush()?;
                     }
                 }
-                Ok(RuntimeEvent::InputClosed) => input_closed = true,
+                Ok(RuntimeEvent::InputClosed) => {
+                    input_closed = true;
+                    if self.config.detached {
+                        self.emit("stdin_closed_ignored", generation, &[]);
+                    }
+                }
                 Ok(RuntimeEvent::Output(line)) => {
                     if line == "ok\thealth" {
                         health_in_flight = false;
@@ -437,7 +500,7 @@ impl Supervisor {
                         );
                     }
                     None => {
-                        if input_closed {
+                        if input_closed && !self.config.detached {
                             let _ = current.kill();
                             let _ = current.wait();
                             self.emit(

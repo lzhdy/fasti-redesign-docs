@@ -62,14 +62,17 @@ prototype/m2/
 │   └── fasti-bench/
 │       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal/maintenance-journal-compact 十三种基准模式
 │   └── fasti-maintenance/
-│       ├── src/main.rs             L5 独立维护进程入口
+│       ├── src/main.rs             L5 独立维护进程入口（支持 --detached）
 │       ├── src/lib.rs              accept/resume/compact/status/health/quit 行协议
 │       ├── src/supervisor.rs      健康探测、重启退避、崩溃循环熔断与运行审计
 │       ├── src/bin/fasti-maintenance-supervisor.rs
 │       │                          独立维护进程监督器入口
-│       └── src/bin/fasti-maintenance-status.rs
-│                                  监督器状态只读查询入口
+│       ├── src/bin/fasti-maintenance-status.rs
+│       │                          监督器状态只读查询入口
+│       └── src/bin/fasti-maintenancectl.rs
+│                                  start/stop/status 运维入口
 ├── benchmarks/                实机基准报告与原始输出
+├── deploy/systemd/            内置监督器与 systemd 外部监督部署样例
 └── scripts/                   Windows/Linux 验证、soak、Python IPC 与维护进程基准脚本
 ```
 
@@ -162,6 +165,9 @@ python .\scripts\maintenance_client.py --self-test
 python .\scripts\bench-python-maintenance.py --iterations 200 --warmup 20 --batch-size 8
 cargo run --release -p fasti-maintenance --bin fasti-maintenance-supervisor -- --memory-file .\target\release\memory.txt
 cargo run --release -p fasti-maintenance --bin fasti-maintenance-status -- --memory-file .\target\release\memory.txt
+cargo run --release -p fasti-maintenance --bin fasti-maintenancectl -- start --memory-file .\target\release\memory.txt
+cargo run --release -p fasti-maintenance --bin fasti-maintenancectl -- status --memory-file .\target\release\memory.txt
+cargo run --release -p fasti-maintenance --bin fasti-maintenancectl -- stop --memory-file .\target\release\memory.txt
 ```
 
 带内存高水位采样的 soak（Windows）：
@@ -339,6 +345,18 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】真实子进程测试验证 SIGKILL 恢复后 `generation=2`、`restarts=1`、`worker_alive=true` 且状态查询可用；崩溃循环超限后状态为 `failed`。维护进程测试共 16 项通过，全量 verify 通过。报告见 `benchmarks/2026-12-03-m17-observability.md`，原始输出见 `benchmarks/m17-lifecycle-verify.txt`。
 
 【工程约束】状态与审计仅属于 L5 运维面，不是持久化真相源；不进入 L0/L1，不引入网络、认证、多租户或多写者。
+
+## M18 运维接口与部署样例（2026-12-03）
+
+【实读】新增 `fasti-maintenancectl start / stop / status`。`start` 支持 PID 文件、日志文件和关键监督参数，创建独立会话并等待状态文件进入 `running`；`stop` 发送 SIGTERM，超时后升级为 SIGKILL；重复启动会被 PID 文件拒绝。
+
+【实读】监督器新增 PID 文件生命周期和 SIGTERM/SIGINT 停止处理；`--detached` 只忽略 stdin EOF，不 fork。worker 新增 `--detached`，可在 systemd 直接托管时保持存活。
+
+【实读】新增 `deploy/systemd/fasti-maintenance-internal.service` 与 `fasti-maintenance-external.service`。两者互斥：内置监督器方案使用 `Restart=no` 避免双重监督；外部监督方案使用 systemd `Restart=on-failure` 和启动限流，但不提供应用级健康检查与恢复统计。
+
+【实读】真实子进程测试覆盖 detached 启动、状态查询、重复启动拒绝和停止后状态收敛；维护进程测试共 18 项通过。部署说明见 `deploy/systemd/README.md`，报告见 `benchmarks/2026-12-03-m18-operations.md`。
+
+【工程约束】同一 `<memory-file>` 只能选择一个监督者；文件端口仍不进入 L0/L1，不引入网络、认证、多租户、多写者或断电级持久化承诺。
 
 ## 与 M1 的关系
 

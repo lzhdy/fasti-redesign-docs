@@ -279,6 +279,8 @@ M2 冻结“Rust 核心运行时 + Python 适配/工具层”的方向。Rust �
 
 2026-12-03 M17 可观测性与运行审计：监督器运行事件升级为带时间戳、事件名、worker 代次和键值字段的 `SupervisorEvent`；新增默认 256 条的有界审计环，记录丢弃计数，容量为 0 时只丢弃审计不破坏主循环。新增重启、健康失败、启动失败和最近/累计/最大恢复耗时统计；监督器原子维护 `<memory-file>.supervisor.json`，包含最近 16 条结构化事件以查询退避历史，并新增 `fasti-maintenance-status` 只读查询状态、恢复统计和最近失败原因。真实子进程测试验证 SIGKILL 后代次、重启计数、存活状态和状态查询命令，崩溃循环超限后状态为 `failed`。维护进程测试共 16 项通过，全量 verify 通过。工程边界维持状态与审计仅属于 L5 运维面，不是持久化真相源，不引入网络、认证、多租户或多写者。详细结果见 `prototype/m2/benchmarks/2026-12-03-m17-observability.md`。
 
+2026-12-03 M18 运维接口与部署样例：新增 `fasti-maintenancectl start / stop / status`，支持 PID 文件、日志文件、健康超时、退避上下限、崩溃循环阈值和重启窗口配置；`start` 创建独立会话并等待状态文件进入 `running`，`stop` 发送 SIGTERM 并在超时后升级为 SIGKILL。监督器新增 PID 文件生命周期与 SIGTERM/SIGINT 优雅停止，`--detached` 仅忽略 stdin EOF、不 fork；worker 新增 `--detached` 以支持 systemd 直接托管。新增两份互斥的 systemd 样例：内置监督器方案设置 `Restart=no` 避免双重监督，外部监督方案使用 systemd `Restart=on-failure` 与启动限流，但明确不提供应用级健康检查和恢复统计。真实子进程测试覆盖 detached 启动、状态查询、重复启动拒绝和停止后状态收敛。工程边界维持文件端口不进入 L0/L1、单写者和本机可信 IPC，不引入网络、认证、多租户、多写者或断电级持久化承诺。详细结果见 `prototype/m2/benchmarks/2026-12-03-m18-operations.md` 与 `prototype/m2/deploy/systemd/README.md`。
+
 ## 6. 明确不做
 
 - 不做 860 亿神经元级全脑生物物理复刻；
@@ -321,6 +323,7 @@ M2 冻结“Rust 核心运行时 + Python 适配/工具层”的方向。Rust �
 
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
+| 2026-12-03 | v0.21 | 完成 M18 运维接口与部署样例：`fasti-maintenancectl`、PID/日志/状态生命周期、SIGTERM 停止、detached 模式与 systemd 双方案样例 |
 | 2026-12-03 | v0.20 | 完成 M17 可观测性与运行审计：结构化事件、有界审计环、恢复统计、监督器状态文件与只读状态查询 |
 | 2026-12-03 | v0.19 | 完成 M16 维护进程监督器：健康探测、异常重启、指数退避、崩溃循环熔断与 5 项真实子进程测试 |
 | 2026-12-03 | v0.18 | 完成 M15 L5 独立维护进程与 IPC 编排：Rust worker 行协议、启动自动续跑、Python 客户端、真实 SIGKILL 重启与 IPC 基准；维持单写者与 L5 边界 |

@@ -143,3 +143,25 @@ fn worker_restart_after_sigkill_auto_resumes_pending_tasks() {
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(sidecar(&path));
 }
+
+#[test]
+fn detached_worker_stays_alive_after_stdin_closes() {
+    let path = temp_path();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fasti-maintenance"))
+        .arg(&path)
+        .arg("--detached")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn detached maintenance worker");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(
+        child.try_wait().expect("poll detached worker").is_none(),
+        "detached worker exited after stdin closed"
+    );
+    child.kill().expect("kill detached worker");
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(sidecar(&path));
+}

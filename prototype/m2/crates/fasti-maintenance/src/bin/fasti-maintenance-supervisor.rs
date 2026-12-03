@@ -5,7 +5,8 @@ use std::time::Duration;
 use fasti_maintenance::supervisor::{Supervisor, SupervisorConfig};
 
 fn usage() -> &'static str {
-    "usage: fasti-maintenance-supervisor --memory-file <path> [--worker <path>] \\\n       [--health-interval-ms <n>] [--health-timeout-ms <n>] \\\n       [--startup-grace-ms <n>] [--restart-initial-ms <n>] \\\n       [--restart-max-ms <n>] [--max-restarts <n>] \\\n       [--restart-window-ms <n>] [--stable-reset-ms <n>]"
+    "usage: fasti-maintenance-supervisor --memory-file <path> [--worker <path>] \\\n       [--health-interval-ms <n>] [--health-timeout-ms <n>] \\\n       [--startup-grace-ms <n>] [--restart-initial-ms <n>] \\\n       [--restart-max-ms <n>] [--max-restarts <n>] \\\n       [--restart-window-ms <n>] [--stable-reset-ms <n>] \
+       [--pid-file <path>] [--detached]"
 }
 
 fn value(args: &mut impl Iterator<Item = OsString>, flag: &str) -> Result<OsString, String> {
@@ -54,6 +55,8 @@ fn parse_args() -> Result<SupervisorConfig, String> {
             "--stable-reset-ms" => {
                 config.stable_reset = Duration::from_millis(number(&mut args, flag)?)
             }
+            "--pid-file" => config.pid_file = Some(PathBuf::from(value(&mut args, flag)?)),
+            "--detached" => config.detached = true,
             "--help" | "-h" => {
                 println!("{}", usage());
                 std::process::exit(0);

@@ -7,12 +7,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = match args.next() {
         Some(path) => path,
         None => {
-            eprintln!("usage: fasti-maintenance <memory-file>");
+            eprintln!("usage: fasti-maintenance <memory-file> [--detached]");
             std::process::exit(2);
         }
     };
+    let detached = match args.next() {
+        Some(flag) if flag == "--detached" => true,
+        Some(_) => {
+            eprintln!("usage: fasti-maintenance <memory-file> [--detached]");
+            std::process::exit(2);
+        }
+        None => false,
+    };
     if args.next().is_some() {
-        eprintln!("usage: fasti-maintenance <memory-file>");
+        eprintln!("usage: fasti-maintenance <memory-file> [--detached]");
         std::process::exit(2);
     }
 
@@ -25,6 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let stdin = io::stdin();
     let mut stdout = io::BufWriter::new(io::stdout().lock());
+    let mut quit = false;
     for line in stdin.lock().lines() {
         let line = line?;
         match worker.handle_line(line.trim()) {
@@ -35,8 +44,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             RequestOutcome::Quit(response) => {
                 writeln!(stdout, "{response}")?;
                 stdout.flush()?;
+                quit = true;
                 break;
             }
+        }
+    }
+    if detached && !quit {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
         }
     }
     Ok(())

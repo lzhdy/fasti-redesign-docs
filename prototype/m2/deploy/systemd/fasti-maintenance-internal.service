@@ -1,0 +1,25 @@
+[Unit]
+Description=FasTI L5 maintenance worker with built-in supervisor
+After=local-fs.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=fasti
+Group=fasti
+StateDirectory=fasti
+StateDirectoryMode=0700
+RuntimeDirectory=fasti-maintenance
+RuntimeDirectoryMode=0700
+ExecStart=/opt/fasti/bin/fasti-maintenance-supervisor --detached --memory-file /var/lib/fasti/memory.txt --pid-file /run/fasti-maintenance/supervisor.pid --health-timeout-ms 5000 --restart-initial-ms 100 --restart-max-ms 5000 --max-restarts 5 --restart-window-ms 60000
+Restart=no
+KillMode=control-group
+TimeoutStopSec=15
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/fasti /run/fasti-maintenance
+
+[Install]
+WantedBy=multi-user.target
