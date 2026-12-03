@@ -20,6 +20,8 @@ pub enum PortError {
     PartialWrite,
     /// Maintenance task IDs must be non-zero.
     InvalidTask,
+    /// Port request failed contract validation.
+    InvalidInput,
 }
 
 impl PortError {
@@ -32,6 +34,7 @@ impl PortError {
             Self::Timeout => 5,
             Self::PartialWrite => 6,
             Self::InvalidTask => 7,
+            Self::InvalidInput => 8,
         }
     }
 }

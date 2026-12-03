@@ -1,7 +1,7 @@
 # 组件注册表（component-registry.md）
 
 - 基线日期：2026-12-03
-- 代码基线：`e0b3ab9db6156aa2aac80765cec4ff9ffced27a4`
+- 前置基线：`e0b3ab9db6156aa2aac80765cec4ff9ffced27a4`
 - 对应正本：`docs/architecture-design-spec.md`
 - 性质：本注册表是**角色/契约/能力覆盖表**，不是脑区一一解剖映射表；一个角色可由组件、协议、字段或虚拟角色承载（正本 `:37`）。
 - 验收读数：每个里程碑收口必须同时更新本表对应行，并跑通 verify/测试/基准。
@@ -17,37 +17,37 @@
 
 > 计数纪律：行状态以本表入库证据为准；不允许把“有字段/有枚举”直接升为 ✅，也不允许把代理实现说成完整语义承载。
 
-## 2. 基线计数（M25 收口后）
+## 2. 基线计数（M26 收口后）
 
 | 状态 | 数量 | 角色 |
 | --- | ---: | --- |
 | ✅ 实物 | 2 | Maintenance、AuditObserver |
 | 🟡 代理/部分 | 5 | SomaticState、BrainRoles、EndocrinePlane、MemoryHistory、Motivation |
-| ❌ 空白 | 2 | WorldBoundary、NeuralPlane |
-| 🔌 占位/接口位 | 0 | 行级占位在具体角色内标注，不单独计顶层角色 |
+| ❌ 空白 | 2 | WorldBoundary、NeuralPlane（M26 仅保留 🔌 端口占位，不升实物） |
+| 🔌 行级占位 | 3 | WorldPort、NeuralPort、SelfSocialPort；不代表独立世界边界、神经平面或自我/他者语义已落地 |
 
-基线证据：M25 全量 verify 为 229 项测试（124 unit + 86 integration + 19 maintenance），30 分钟 soak 为 18,000 tick、5 次重启、1,077 次行动/学习更新、40 目标全完成、0 丢失/重复/故障；见 `prototype/m2/benchmarks/2026-12-03-m25-autonomy.md:11-13`、`:128-141`。
+M26 本地 Linux verify：`cargo fmt --all -- --check` 通过；`cargo test --workspace` 为 242 项测试（131 fasti-core unit + 86 fasti-core integration + 6 autonomy + 19 maintenance），0 失败。端口契约证据：`prototype/m2/crates/fasti-core/src/port_contracts.rs:55-171`；隔离/边界测试：`prototype/m2/crates/fasti-core/tests/contract_tests.rs:504-631`；第一版 CI：`.github/workflows/ci.yml:1-43`。M25 soak 基线仍为 18,000 tick、5 次重启、1,077 次行动/学习更新、40 目标全完成、0 丢失/重复/故障，见 `prototype/m2/benchmarks/2026-12-03-m25-autonomy.md:11-13`、`:128-141`。
 
 ## 3. 顶层角色注册表
 
-### 3.1 WorldBoundary｜❌ 空白
+### 3.1 WorldBoundary｜❌ 空白（WorldPort 🔌 占位）
 
 - 正本契约：`docs/architecture-design-spec.md:113`、`:162`、`:172`；M1 世界边界契约：`prototype/m1/contracts/world-boundary.md:17-21`。
-- 当前承载：Runtime 公开 `inject_world_event` / `try_inject_world_event`，内部直接创建事件、入总线、写审计：`prototype/m2/crates/fasti-core/src/runtime.rs:974-999`。
-- 已具备证据：逻辑时钟、事件序号、审计入环；事件来源标记为 `MODULE_WORLD`。
+- 当前承载：Runtime 公开 `inject_world_event` / `try_inject_world_event`，内部直接创建事件、入总线、写审计：`prototype/m2/crates/fasti-core/src/runtime.rs:974-999`。M26 只新增 `WorldPort::perceive/act` 契约卡和内存假实现：`port_contracts.rs:57-69`、`:193-230`。
+- 已具备证据：逻辑时钟、事件序号、审计入环；事件来源标记为 `MODULE_WORLD`；契约占位声明外部感知/他者行为/环境事件输入与世界事件/动作回执输出。
 - 未实现边界：
   1. 没有独立世界边界模块、外部输入队列、他者/观察者标识和消息信封；
   2. 世界事件没有经过边界契约再进入内部总线；
   3. 静态依赖方向尚未由独立边界层约束；
   4. 外部文本/适配器输入不能在边界层拒绝为内部动机。
-- 测试口径：边界不得绕过决策直接调用记忆/自我；外部载荷不得标为内部动机；动作输出必须过 ActionGate；边界不导入脑角色、运行时、躯体或记忆实现。
+- 测试口径：边界不得绕过决策直接调用记忆/自我；外部载荷不得标为内部动机；动作输出必须过 ActionGate；边界不导入脑角色、运行时、躯体或记忆实现。M26 契约状态测试：`contract_tests.rs:504-536`、`:574-601`。
 - 下一里程碑：M27 世界边界。
 
 ### 3.2 SomaticState｜🟡 代理/部分
 
 - 正本契约：`docs/architecture-design-spec.md:114`、`:163`、`:83`。
-- 当前承载：`SomaticState` / `SomaticSnapshot` 维护 energy、thermal、integrity、fatigue、sleep_pressure：`prototype/m2/crates/fasti-core/src/somatic.rs:2-17`、`:25-31`；快照复制五字段：`:46-54`；白名单范围校验和请求变更：`:56-67`。
-- 下游消费者：决策上下文目前只读取躯体 energy 做可用度门槛：`prototype/m2/crates/fasti-core/src/runtime.rs:1386-1391`；能量消耗/恢复：`runtime.rs:1008-1025`。
+- 当前承载：`SomaticState` / `SomaticSnapshot` 维护 energy、thermal、integrity、fatigue、sleep_pressure：`prototype/m2/crates/fasti-core/src/somatic.rs:2-17`、`:25-31`；快照复制五字段：`:46-54`；白名单范围校验和请求变更：`:56-67`。M26 抽出 `SomaticPort::snapshot/request_change`：`port_contracts.rs:70-81`、`:272-285`。
+- 下游消费者：决策上下文目前只读取躯体 energy 做可用度门槛：`prototype/m2/crates/fasti-core/src/runtime.rs:1386-1391`；能量消耗/恢复：`runtime.rs:1008-1025`。M26 写者隔离测试只允许通过端口快照和请求变更访问：`contract_tests.rs:603-623`。
 - 未实现边界：
   1. thermal、integrity、fatigue、sleep_pressure 除内部快照、范围校验和默认值外，未进入注意、决策、学习、行动或记忆巩固；
   2. 行动图式、当前动作/反射状态没有独立内感受快照；
@@ -55,16 +55,16 @@
 - 测试口径：保留字段必须能改变下游行为；无消费者字段降级为接口位；躯体状态不能被外部观察者直写。
 - 下一里程碑：M30 躯体消费者回补/死字段降级。
 
-### 3.3 NeuralPlane｜❌ 空白
+### 3.3 NeuralPlane｜❌ 空白（NeuralPort 🔌 占位）
 
 - 正本契约：`docs/architecture-design-spec.md:115`、`:164`、`:47`；M1 Python 神经平面证据：`prototype/m1/fasti_m1/neural_plane.py:13-19`、`:21-39`、`:48-61`、`:63-70`。
-- 当前承载：Rust 只有有界通道与收发者：`prototype/m2/crates/fasti-core/src/bus.rs:7-12`、`:32-37`、`:66-77`；Runtime `pump_batch` 直接调用 `self.handle(event)`：`prototype/m2/crates/fasti-core/src/runtime.rs:1103-1113`。
+- 当前承载：Rust 只有有界通道与收发者：`prototype/m2/crates/fasti-core/src/bus.rs:7-12`、`:32-37`、`:66-77`；Runtime `pump_batch` 直接调用 `self.handle(event)`：`prototype/m2/crates/fasti-core/src/runtime.rs:1103-1113`。M26 只新增 `NeuralPort::publish/subscribe` 契约卡和内存假实现：`port_contracts.rs:82-93`、`:239-270`。
 - 未实现边界：
   1. 无订阅注册表、handler 异常隔离层和 `neural.handler_failed` 审计；
   2. 无四类神经调质（多巴胺、5-羟色胺、去甲肾上腺素、乙酰胆碱）参数与广播；
   3. 无反射弧、唤醒模式、自主神经状态和显著性信号的独立神经平面契约；
   4. 快事件与慢变量仍缺明确语义隔离。
-- 测试口径：单 handler 异常不阻断其他订阅者；调质只发布参数不发布心理内容；反射不经过高层决策；相同事件序列可重放。
+- 测试口径：单 handler 异常不阻断其他订阅者；调质只发布参数不发布心理内容；反射不经过高层决策；相同事件序列可重放。M26 占位测试只验证无操作内存假实现，不宣称订阅隔离或反射弧已落地：`contract_tests.rs:574-601`。
 - 下一里程碑：M29 神经平面/反射/调质。
 
 ### 3.4 BrainRoles｜🟡 代理/部分
@@ -79,9 +79,9 @@
 | 记忆接口 | 🟡 | Runtime 暴露 recall/replay/restore/consolidate：`runtime.rs:723-881` | 语义、程序、关系记忆接口缺失 |
 | 评价 | 🟡 | `Appraisal` 六维评价与有界显著性：`prototype/m2/crates/fasti-core/src/attention.rs` | 缺自我状态、他者信念、关系证据输入 |
 | 决策 | ✅ 代理 | `DecisionEngine` 八账本、受限规划、Pareto/词典序仲裁：`prototype/m2/crates/fasti-core/src/decision.rs` | 候选生成主要依赖沙箱水位与当前目标，自我/关系证据未入账 |
-| 行动门控 | ✅ 代理 | `ActionGate` 风险/可逆性放行：`prototype/m2/crates/fasti-core/src/action.rs:20-27`；沙箱执行前二次门控：`prototype/m2/crates/fasti-core/src/runtime.rs:1827-1833` | 权限、可逆性、风险等级仍偏简化 |
-| 自我模型 | ❌ | 当前代码未发现独立自我模型、能力历史或身份修订结构 | 能力、状态、连续性、可修订自我模型缺失 |
-| 他者模型 | ❌ | 当前代码未发现他者信念、意图、声誉或关系历史结构 | 他者心智与社会镜像未落地 |
+| 行动门控 | ✅ 代理 | `ActionGate` 风险/可逆性放行：`prototype/m2/crates/fasti-core/src/action.rs:20-27`；沙箱执行前二次门控：`prototype/m2/crates/fasti-core/src/runtime.rs:1827-1833`；M26 `ActionPort::propose/authorize/execute` 只把执行位保留为 `Unavailable`：`port_contracts.rs:130-145`、`:328-347` | 权限、可逆性、风险等级仍偏简化；真实执行仍归沙箱/运行时二次门控 |
+| 自我模型 | ❌ | 当前代码未发现独立自我模型、能力历史或身份修订结构；M26 `SelfSocialPort` 仅为无操作内存假实现：`port_contracts.rs:146-157`、`:360-381` | 能力、状态、连续性、可修订自我模型缺失 |
+| 他者模型 | ❌ | 当前代码未发现他者信念、意图、声誉或关系历史结构；`SelfSocialPort` 查询返回 `available=false` 占位快照 | 他者心智与社会镜像未落地 |
 | 语言控制 | ❌ | 当前无语言控制对象、意图信封或语言权限协议 | 待 M41，前置依赖边界、自我、他者和适配器 |
 
 - 测试口径：角色可由同一实现承载，但契约不得合并到无法独立测试和替换；替换脑角色实现不改变端口契约。
@@ -90,37 +90,37 @@
 ### 3.5 EndocrinePlane｜🟡 代理/部分
 
 - 正本契约：`docs/architecture-design-spec.md:117`、`:165`、`:57-67`、`:87-92`。
-- 当前承载：`EndocrineState` 有 HPA、HPT、Social 三通道快照、触发和按 tick 衰减：`prototype/m2/crates/fasti-core/src/endocrine.rs:2-13`、`:22-26`、`:39-45`、`:47-74`。
+- 当前承载：`EndocrineState` 有 HPA、HPT、Social 三通道快照、触发和按 tick 衰减：`prototype/m2/crates/fasti-core/src/endocrine.rs:2-13`、`:22-26`、`:39-45`、`:47-74`。M26 抽出 `EndocrinePort::snapshot/trigger/advance`：`port_contracts.rs:94-105`、`:287-305`。
 - 未实现边界：
   1. HPT/Social 存值后未形成独立行为映射；
   2. 缺频道订阅、基线偏移事件、触发源/前后值/时间戳审计；
   3. 缺慢变量对注意、决策、学习、行动和记忆巩固的可观测改变；
   4. 未登记 HPG、完整昼夜轴接口位。
-- 测试口径：慢变量有时间常数、上升/衰减/清除；不输出恐惧、愤怒、信任、爱等心理标签；单次事件不永久改写人格。
+- 测试口径：慢变量有时间常数、上升/衰减/清除；不输出恐惧、愤怒、信任、爱等心理标签；单次事件不永久改写人格。M26 测试验证触发/衰减只发生在状态所有者内：`contract_tests.rs:603-623`。
 - 下一里程碑：M31 内分泌行为映射 + 性格/价值慢参数占位。
 
 ### 3.6 MemoryHistory｜🟡 代理/部分
 
 - 正本契约：`docs/architecture-design-spec.md:118`、`:148`、`:166`。
-- 当前承载：`MemoryRecord` 有 id、time_ns、kind、content、strength_bp：`prototype/m2/crates/fasti-core/src/memory.rs:5-11`；热记忆有写入、召回、重放、恢复、巩固：`memory.rs:41-66`、`:103-149`；Runtime 维护记忆端口和批量巩固：`runtime.rs:723-881`。
+- 当前承载：`MemoryRecord` 有 id、time_ns、kind、content、strength_bp：`prototype/m2/crates/fasti-core/src/memory.rs:5-11`；热记忆有写入、召回、重放、恢复、巩固：`memory.rs:41-66`、`:103-149`；Runtime 维护记忆端口和批量巩固：`runtime.rs:723-881`。M26 在契约表保留 `MemoryPort` 元数据，不推倒重建现有 `MemoryStorePort`：`port_contracts.rs:106-117`。
 - 未实现边界：
   1. content 为 `u64`，不承载场景、语义、程序、关系等类别化内容；
   2. 缺关系历史、他者互动记录和身份连续性记忆；
   3. 巩固队列与适应性遗忘仍偏基础；
-  4. 存储不能被其他模块直接访问的隔离测试还需随端口契约固化。
-- 测试口径：跨会话恢复、重复任务幂等、写入失败不污染热记忆；关系记忆不得泄漏为全局人格标签。
+  4. 存储不能被其他模块直接访问的隔离测试已由 M26 静态引用检查固化，但语义分层和关系记忆仍缺。
+- 测试口径：跨会话恢复、重复任务幂等、写入失败不污染热记忆；关系记忆不得泄漏为全局人格标签。M26 边界测试禁止注意/决策/行动叶子模块引用记忆存储实现：`contract_tests.rs:539-556`。
 - 下一里程碑：M34 记忆分层。
 
 ### 3.7 Motivation｜🟡 代理/部分
 
 - 正本契约：`docs/architecture-design-spec.md:119`、`:149`、`:167`、`:305`。
-- 当前承载：`MotivationState` 有压力与打断候选：`prototype/m2/crates/fasti-core/src/motivation.rs:2-35`；`GoalLedger` 有目标生命周期、驱动状态和审计过渡：`prototype/m2/crates/fasti-core/src/goal.rs:118-149`、`:185-210`；目标来源枚举无 User 变体：`goal.rs:31-37`。
+- 当前承载：`MotivationState` 有压力与打断候选：`prototype/m2/crates/fasti-core/src/motivation.rs:2-35`；`GoalLedger` 有目标生命周期、驱动状态和审计过渡：`prototype/m2/crates/fasti-core/src/goal.rs:118-149`、`:185-210`；目标来源枚举无 User 变体：`goal.rs:31-37`。M26 抽出 `MotivationPort::pressure/propose_interrupt`；`update_goal` 与依据快照留 M28：`port_contracts.rs:118-129`、`:307-320`。
 - 已确认问题：自动提议主要读取沙箱 Threat/Uncertainty/Maintenance/Resource 水位：`prototype/m2/crates/fasti-autonomy/src/lib.rs:487-490`；Resource 低于阈值和兜底轮转都标 `InternalDrive`：`lib.rs:497-507`，但依据不是 `DriveState`、记忆证据或关系证据。
 - 未实现边界：
   1. 内生动机来源依据、证据链和可审计提议端口未落地；
   2. `ActionOutcome` 枚举存在，但行动结果自动修订目标候选未接线；
   3. 持久价值账本、承诺和压力释放事件不完整。
-- 测试口径：定时器/消息/工具事件不得冒充内生动机；每个目标提议可回链触发证据；压力有界且可释放。
+- 测试口径：定时器/消息/工具事件不得冒充内生动机；每个目标提议可回链触发证据；压力有界且可释放。M26 测试验证非法 urgency 被拒绝且压力不越界：`contract_tests.rs:603-623`。
 - 下一里程碑：M28 动机端口与依据审计。
 
 ### 3.8 Maintenance｜✅ 实物
@@ -135,9 +135,9 @@
 ### 3.9 AuditObserver｜✅ 实物
 
 - 正本契约：`docs/architecture-design-spec.md:121`、`:152`、`:170`、`:172`。
-- 当前承载：有界审计环 `AuditRing`：`prototype/m2/crates/fasti-core/src/audit.rs:6-24`、`:26-36`；Runtime 发布世界事件、决策、行动、学习、故障和 trace hash 事件；M25 故障注入测试验证记忆故障被审计且闭环继续：`prototype/m2/crates/fasti-autonomy/tests/autonomy_tests.rs:97-109`。
+- 当前承载：有界审计环 `AuditRing`：`prototype/m2/crates/fasti-core/src/audit.rs:6-24`、`:26-36`；Runtime 发布世界事件、决策、行动、学习、故障和 trace hash 事件；M25 故障注入测试验证记忆故障被审计且闭环继续：`prototype/m2/crates/fasti-autonomy/tests/autonomy_tests.rs:97-109`。M26 抽出 `AuditPort::record/query`：`port_contracts.rs:158-169`、`:384-397`。
 - 未实现边界：审计只读隔离需要在端口契约和架构测试中继续固化；审计报告与长期版本链、身份连续性证据仍待后续阶段补齐。
-- 测试口径：审计观察面不能写入任何运行时状态，也不进入决策调用链。
+- 测试口径：审计观察面不能写入任何运行时状态，也不进入决策调用链。M26 静态检查和只读视图测试：`contract_tests.rs:558-572`、`:625-631`。
 - 下一里程碑：随各里程碑补事件 schema 和回放证据；M43 补身份连续性版本链。
 
 ## 4. 第一版“最小个体”门槛状态

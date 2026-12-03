@@ -13,6 +13,7 @@ pub mod learning;
 pub mod learning_store;
 pub mod memory;
 pub mod motivation;
+pub mod port_contracts;
 pub mod ports;
 pub mod runtime;
 pub mod sandbox;
@@ -67,6 +68,12 @@ pub use learning_store::{
 };
 pub use memory::{MemoryHistory, MemoryRecord, MemoryRestoreError};
 pub use motivation::MotivationState;
+pub use port_contracts::{
+    all_port_contracts, ActionOutcome, ActionPort, AuditPort, EndocrinePort, InMemoryNeuralPort,
+    InMemorySelfSocialPort, InMemoryWorldPort, MotivationPort, NeuralPort, PortContract,
+    PortSideEffect, PortStatus, SelfSocialPort, SelfSocialQuery, SelfSocialSnapshot, SomaticPort,
+    TimeScale, WorldAction, WorldInput, WorldOutcome, WorldPort,
+};
 pub use ports::{
     FaultMode, FaultingStore, FileMemoryStore, InMemoryStore, MaintenanceOutcome,
     MaintenanceResumeOutcome, MemoryStorePort, PortError,

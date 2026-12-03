@@ -1,6 +1,8 @@
 use fasti_core::{
-    bounded_channel, Event, FaultMode, FaultingStore, FileMemoryStore, MemoryStorePort, Payload,
-    PortError, Runtime, KIND_AUDIT_FAULT, KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED,
+    all_port_contracts, bounded_channel, AuditPort, AuditRing, EndocrineChannel, EndocrinePort,
+    EndocrineState, Event, FaultMode, FaultingStore, FileMemoryStore, MemoryStorePort,
+    MotivationPort, MotivationState, Payload, PortError, PortStatus, Runtime, SomaticField,
+    SomaticPort, SomaticState, KIND_AUDIT_FAULT, KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED,
     KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_WORLD_EVENT,
     MODULE_NEURAL, MODULE_WORLD,
 };
@@ -481,4 +483,157 @@ fn runtime_resumes_pending_maintenance_after_restart() {
     assert_eq!(runtime.stats().memory_consolidation_batches, 1);
     assert_eq!(runtime.stats().memory_consolidations, 2);
     let _ = std::fs::remove_file(&path);
+}
+
+fn source_file(relative: &str) -> String {
+    let base = std::env!("CARGO_MANIFEST_DIR");
+    std::fs::read_to_string(format!("{base}/src/{relative}"))
+        .unwrap_or_else(|err| panic!("read {relative}: {err}"))
+}
+
+fn section<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
+    text.split_once(start)
+        .unwrap_or_else(|| panic!("section start not found: {start}"))
+        .1
+        .split_once(end)
+        .unwrap_or_else(|| panic!("section end not found: {end}"))
+        .0
+}
+
+#[test]
+fn m26_port_contracts_register_expected_roles() {
+    let contracts = all_port_contracts();
+    assert_eq!(contracts.len(), 9);
+
+    let names: Vec<&str> = contracts.iter().map(|contract| contract.name).collect();
+    assert_eq!(
+        names,
+        [
+            "WorldPort",
+            "SomaticPort",
+            "NeuralPort",
+            "EndocrinePort",
+            "MemoryPort",
+            "MotivationPort",
+            "ActionPort",
+            "SelfSocialPort",
+            "AuditPort",
+        ]
+    );
+
+    let placeholder: Vec<&str> = contracts
+        .iter()
+        .filter(|contract| contract.status == PortStatus::Placeholder)
+        .map(|contract| contract.name)
+        .collect();
+    assert_eq!(placeholder, ["WorldPort", "NeuralPort", "SelfSocialPort"]);
+
+    let audit = contracts
+        .iter()
+        .find(|contract| contract.name == "AuditPort")
+        .unwrap();
+    assert_eq!(audit.status, PortStatus::Implemented);
+}
+
+#[test]
+fn brain_role_leaves_do_not_depend_on_memory_or_store_implementations() {
+    let forbidden = [
+        "crate::memory",
+        "crate::goal_store",
+        "crate::learning_store",
+        "MemoryHistory",
+        "FileMemoryStore",
+        "InMemoryStore",
+    ];
+
+    for source in ["attention.rs", "decision.rs", "action.rs"] {
+        let text = source_file(source);
+        for token in forbidden {
+            assert!(!text.contains(token), "{source} must not reference {token}");
+        }
+    }
+}
+
+#[test]
+fn audit_observer_is_append_only_and_does_not_expose_mutation() {
+    let text = source_file("audit.rs");
+    for forbidden in [
+        "pub fn set",
+        "pub fn write",
+        "pub fn mutate",
+        "self.events =",
+    ] {
+        assert!(
+            !text.contains(forbidden),
+            "audit.rs must not expose {forbidden}"
+        );
+    }
+}
+
+#[test]
+fn placeholder_world_neural_self_social_do_not_claim_real_semantics() {
+    let text = source_file("port_contracts.rs");
+    for name in ["WorldPort", "NeuralPort", "SelfSocialPort"] {
+        assert!(text.contains(name));
+    }
+    assert!(text.contains("M26 为无操作内存假实现"));
+    assert!(text.contains("handler 隔离、反射弧和四类调质留 M29"));
+
+    let forbidden = [
+        "MemoryHistory",
+        "SelfSocial",
+        "AttentionManager",
+        "DecisionEngine",
+        "FileMemoryStore",
+        "InMemoryStore",
+    ];
+    let world = section(&text, "impl InMemoryWorldPort {", "pub trait NeuralPort");
+    let neural = section(&text, "impl InMemoryNeuralPort {", "pub trait SomaticPort");
+    for block in [world, neural] {
+        for token in forbidden {
+            assert!(
+                !block.contains(token),
+                "placeholder block must not reference {token}"
+            );
+        }
+    }
+}
+
+#[test]
+fn state_owners_expose_snapshots_and_validated_port_writes_only() {
+    let mut somatic = SomaticState::default();
+    assert!(SomaticPort::request_change(&mut somatic, SomaticField::Integrity, 1.2).is_err());
+    assert_eq!(SomaticPort::snapshot(&somatic).integrity, 1.0);
+    assert!(SomaticPort::request_change(&mut somatic, SomaticField::Energy, 80.0).is_ok());
+    assert_eq!(SomaticPort::snapshot(&somatic).energy, 80.0);
+
+    let mut endocrine = EndocrineState::default();
+    assert!(EndocrinePort::trigger(&mut endocrine, EndocrineChannel::Hpa, -0.1).is_err());
+    let baseline = EndocrinePort::snapshot(&endocrine).hpa;
+    assert!(EndocrinePort::trigger(&mut endocrine, EndocrineChannel::Hpa, 0.5).is_ok());
+    let peak = EndocrinePort::snapshot(&endocrine).hpa;
+    assert!(peak > baseline);
+    EndocrinePort::advance(&mut endocrine, 10);
+    assert!(EndocrinePort::snapshot(&endocrine).hpa < peak);
+
+    let mut motivation = MotivationState::default();
+    assert!(MotivationPort::propose_interrupt(&mut motivation, 1.2).is_err());
+    assert!(!MotivationPort::propose_interrupt(&mut motivation, 0.2).unwrap());
+}
+
+#[test]
+fn audit_port_query_returns_read_only_event_views() {
+    let mut audit = AuditRing::new(4);
+    let event = Event::new(
+        1,
+        0,
+        MODULE_WORLD,
+        MODULE_NEURAL,
+        KIND_WORLD_EVENT,
+        Payload::default(),
+    );
+    AuditPort::record(&mut audit, event);
+    let events = AuditPort::query(&audit);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].id, 1);
 }

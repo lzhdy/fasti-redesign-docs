@@ -58,6 +58,7 @@ prototype/m2/
 │   │   │   ├── goal_store.rs  目标存储端口、文件 journal 与快照
 │   │   │   ├── memory.rs      有界内存记忆与类型索引
 │   │   │   ├── ports.rs       内存/文件/故障注入端口适配
+│   │   │   ├── port_contracts.rs  M26 九类端口元数据、trait、内存假实现与现有状态适配器
 │   │   │   ├── action.rs      行动候选与门控
 │   │   │   ├── attention.rs   Appraisal、有界注意工作记忆与进展见证
 │   │   │   ├── decision.rs    八账本决策、受限短程规划、仲裁与种子探索
@@ -104,6 +105,8 @@ Linux/macOS：
 cd prototype/m2
 ./scripts/verify.sh
 ```
+
+第一版 CI 位于仓库根 `.github/workflows/ci.yml`：仅在 Ubuntu 上执行 `cargo fmt --all -- --check` 和 `cargo test --workspace`；微基准、M24/M25 smoke、soak、真实子进程演练和 Python IPC 自测后置为可选/夜间 job，不阻塞每次提交。
 
 只跑基准：
 
