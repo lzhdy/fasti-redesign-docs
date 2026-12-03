@@ -85,7 +85,7 @@ prototype/m2/
 │       └── tests/autonomy_tests.rs 确定性重放、恢复、故障注入、学习有效性与预算测试
 ├── benchmarks/                实机基准报告与原始输出
 ├── deploy/systemd/            内置监督器与 systemd 外部监督部署样例
-├── docs/                      L5 维护子系统运维手册
+├── docs/                      运维手册、M26 端口契约与 CI 工单拆分
 └── scripts/                   Windows/Linux 验证、soak、Python IPC、维护进程基准与 M19 故障演练脚本
 ```
 
@@ -491,6 +491,14 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】229 项测试及全量 `verify.sh` 通过。M25 1000 tick 短 soak 完成 142 次重启、40 个目标全部完成、86 次沙箱行动与学习更新，0 目标丢失、0 重复完成、0 审计/存储/行动失败。30 分钟真实 soak 完成 18,000 tick、5 次重启、1,077 次沙箱行动与学习更新、40 个目标全部完成、0 丢失、0 重复完成、0 故障，`passed=true`；峰值审计 7,435、目标 40、记忆 1,428、学习 63、RSS 2,404 KB、状态文件 139,562 B。确定性重放得到相同 trace hash；记忆故障注入被审计且闭环继续；固定情境晚期预测误差低于早期。L2 cognitive tick p99 为 1,821 ns，L3 regulation tick p99 为 1,893,082 ns。详细结果见 `benchmarks/2026-12-03-m25-autonomy.md` 与 `benchmarks/m25-soak-30m.json`；M21–M25 阶段总结见 `benchmarks/2026-12-03-m21-m25-phase-summary.md`。
 
 【工程约束】沙箱四区仍是纯内存状态，重启后从固定初始水位开始；M25 验证目标、学习水位与逻辑时间恢复，不宣称沙箱断电级持久化。文件存储维持单写者，不进入 L0/L1，不接大模型、自然语言、网络、真实机器人、多智能体、多写者或多租户。
+
+## M25.6 角色注册表基线（2026-12-03）
+
+【实读】M25 收口后建立 `docs/component-registry.md`，按正本角色登记承载位置、状态、证据 `file:line`、测试口径和未实现边界。基线计数为 ❌2（WorldBoundary、NeuralPlane）、🟡5（SomaticState、BrainRoles、EndocrinePlane、MemoryHistory、Motivation）、✅2（Maintenance、AuditObserver）。注册表是角色/契约/能力覆盖表，不是脑区一一解剖映射表。
+
+## M26 端口契约与第一版 CI（工单拆分）
+
+【实读】M26 工单见 [`docs/M26-WORK-ORDERS.md`](docs/M26-WORK-ORDERS.md)：先补齐 World/Somatic/Neural/Endocrine/Motivation/Action/SelfSocial/Audit 端口契约、写者隔离和静态依赖测试；第一版 CI 只跑 Linux `cargo fmt --check` 与 `cargo test --workspace`，基准、soak 和真实进程演练后置夜间/可选 job。M26 不实现世界边界实体、神经隔离实体，也不接真实模型或网络适配器。
 
 ## 与 M1 的关系
 

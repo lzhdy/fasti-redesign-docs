@@ -3,6 +3,7 @@
 本库存放 FasTI（自我成长型类人心智架构）重设计工作的三类正本文档：
 
 - **总纲层**（[`docs/architecture-design-spec.md`](docs/architecture-design-spec.md)）：冻结个体—世界拓扑、最小生物底座、情绪相关内分泌边界和第一版验收门槛；与分卷冲突时以总纲为准。
+- **角色注册表**（[`docs/component-registry.md`](docs/component-registry.md)）：跟踪正本角色、工程承载位置、状态、证据锚点、测试口径和未实现边界；每里程碑收口必须回写。
 - **调研层**（[`docs/research/`](docs/research/)）：12 份中文脑科学前沿调研报告加 1 份系列总览，只依据公开可检索的学术论文、官方机构页面与权威综述，是整个设计的事实来源。
 - **架构层**（[`docs/architecture/`](docs/architecture/)）：类人心智架构设计卷，把脑科学作为**启发级**参照转译为工程组件与协议，而不是脑区到模块的一一照搬。
 - **工程原型层**（[`prototype/`](prototype/)）：M1 Python 契约原型与 M2 Rust 核心/性能基准；M1 验证边界，M2 验证热路径预算，均不接真实大模型、数据库、网络或硬件。
@@ -16,6 +17,7 @@ fasti-redesign-docs/
 ├── README.md
 ├── docs/
 │   ├── architecture-design-spec.md  # 机制设计总纲：最小系统与硬约束
+│   ├── component-registry.md       # 角色/契约/能力覆盖注册表与阶段回查基线
 │   ├── research/       # 调研层：12 份专题报告 + 1 份系列总览
 │   └── architecture/   # 架构层：设计卷及随卷配图
 └── prototype/
