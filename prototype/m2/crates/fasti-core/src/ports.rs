@@ -153,6 +153,16 @@ impl FileMemoryStore {
         &self.path
     }
 
+    fn ensure_available(&self) -> Result<(), PortError> {
+        match self.fault_mode {
+            FaultMode::None => Ok(()),
+            FaultMode::Unavailable => Err(PortError::Unavailable),
+            FaultMode::Corrupted => Err(PortError::Corrupted),
+            FaultMode::Timeout => Err(PortError::Timeout),
+            FaultMode::PartialWrite => Err(PortError::PartialWrite),
+        }
+    }
+
     fn load(&mut self) -> Result<(), PortError> {
         self.records.clear();
         if !self.path.exists() {
@@ -169,14 +179,14 @@ impl FileMemoryStore {
         Ok(())
     }
 
-    fn rewrite_all(&self) -> Result<(), PortError> {
+    fn rewrite_all(&self, records: &[MemoryRecord]) -> Result<(), PortError> {
         let mut file = OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(true)
             .open(&self.path)
             .map_err(|_| PortError::Io)?;
-        for record in &self.records {
+        for record in records {
             writeln!(file, "{}", format_record_line(record)).map_err(|_| PortError::Io)?;
         }
         Ok(())
@@ -222,6 +232,7 @@ impl MemoryStorePort for FileMemoryStore {
         since_ns: u64,
         limit: usize,
     ) -> Result<Vec<MemoryRecord>, PortError> {
+        self.ensure_available()?;
         Ok(self
             .records
             .iter()
@@ -233,6 +244,7 @@ impl MemoryStorePort for FileMemoryStore {
     }
 
     fn replay(&self, since_ns: u64) -> Result<Vec<MemoryRecord>, PortError> {
+        self.ensure_available()?;
         Ok(self
             .records
             .iter()
@@ -242,10 +254,14 @@ impl MemoryStorePort for FileMemoryStore {
     }
 
     fn consolidate(&mut self) -> Result<(), PortError> {
-        for record in &mut self.records {
+        self.ensure_available()?;
+        let mut updated = self.records.clone();
+        for record in &mut updated {
             record.strength_bp = (record.strength_bp + 1_000).min(10_000);
         }
-        self.rewrite_all()
+        self.rewrite_all(&updated)?;
+        self.records = updated;
+        Ok(())
     }
 
     fn len(&self) -> usize {
@@ -428,6 +444,24 @@ mod tests {
             assert_eq!(store.recall(1, 0, 10), Err(expected));
             assert_eq!(store.replay(0), Err(expected));
             assert_eq!(store.consolidate(), Err(expected));
+        }
+    }
+
+    #[test]
+    fn file_store_injects_faults_into_read_and_consolidate() {
+        let cases = [
+            (FaultMode::Unavailable, PortError::Unavailable),
+            (FaultMode::Corrupted, PortError::Corrupted),
+            (FaultMode::Timeout, PortError::Timeout),
+            (FaultMode::PartialWrite, PortError::PartialWrite),
+        ];
+        for (mode, expected) in cases {
+            let path = temp_path();
+            let mut store = FileMemoryStore::with_faults(&path, mode).unwrap();
+            assert_eq!(store.recall(1, 0, 10), Err(expected));
+            assert_eq!(store.replay(0), Err(expected));
+            assert_eq!(store.consolidate(), Err(expected));
+            let _ = std::fs::remove_file(&path);
         }
     }
 

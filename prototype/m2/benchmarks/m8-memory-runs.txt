@@ -1,0 +1,19 @@
+M8 memory recall formal runs
+date=2026-12-03T08:50:56+08:00
+uname=Linux 6.6.95.bck.4-rc5-amd64 x86_64 GNU/Linux
+rustc=rustc 1.100.1 (20ddd0171 2026-11-25)
+
+round=1
+FasTI M8 memory recall benchmark
+memory_config: capacity=4096 iterations=50000 limit=8
+memory_recall: count=50000 p50=0.383us p95=0.421us p99=0.533us p99.9=0.916us max=19.730us throughput=2320609/s
+
+round=2
+FasTI M8 memory recall benchmark
+memory_config: capacity=4096 iterations=50000 limit=8
+memory_recall: count=50000 p50=0.382us p95=0.410us p99=0.442us p99.9=0.710us max=16.208us throughput=2350002/s
+
+round=3
+FasTI M8 memory recall benchmark
+memory_config: capacity=4096 iterations=50000 limit=8
+memory_recall: count=50000 p50=0.381us p95=0.418us p99=0.539us p99.9=3.912us max=20.083us throughput=2326367/s

@@ -1,7 +1,8 @@
 use fasti_core::{
     bounded_channel, Event, FaultMode, FaultingStore, FileMemoryStore, MemoryStorePort, Payload,
-    PortError, Runtime, KIND_AUDIT_FAULT, KIND_MEMORY_RECALLED, KIND_MEMORY_REPLAYED,
-    KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_WORLD_EVENT, MODULE_NEURAL, MODULE_WORLD,
+    PortError, Runtime, KIND_AUDIT_FAULT, KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED,
+    KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_WORLD_EVENT,
+    MODULE_NEURAL, MODULE_WORLD,
 };
 
 #[test]
@@ -216,6 +217,68 @@ fn runtime_isolates_restore_and_replay_faults() {
     assert!(faults
         .iter()
         .all(|event| event.payload.word(1) == PortError::Unavailable.code()));
+}
+
+#[test]
+fn runtime_consolidates_port_before_hot_memory() {
+    let path = std::env::temp_dir().join(format!(
+        "fasti-runtime-consolidate-{}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    {
+        let mut runtime = Runtime::<FileMemoryStore>::with_store(
+            16,
+            128,
+            32,
+            FileMemoryStore::new(&path).unwrap(),
+        );
+        runtime.inject_world_event(0.0, 55);
+        runtime.pump();
+        assert_eq!(runtime.consolidate_memory().unwrap(), 1);
+        assert_eq!(runtime.stats().memory_consolidations, 1);
+        assert_eq!(runtime.stats().memory_consolidation_failures, 0);
+        assert_eq!(
+            runtime.recall_memory(KIND_MEMORY_WRITTEN, 0, 1)[0].strength_bp,
+            6_000
+        );
+        assert!(runtime
+            .audit()
+            .iter()
+            .any(|event| event.kind == KIND_MEMORY_CONSOLIDATED));
+    }
+
+    let reopened = FileMemoryStore::new(&path).unwrap();
+    assert_eq!(reopened.replay(0).unwrap()[0].strength_bp, 6_000);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn runtime_does_not_consolidate_hot_memory_when_port_fails() {
+    let path = std::env::temp_dir().join(format!(
+        "fasti-runtime-consolidate-fault-{}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let mut runtime = Runtime::<FileMemoryStore>::with_store(
+        16,
+        128,
+        32,
+        FileMemoryStore::with_faults(&path, FaultMode::Unavailable).unwrap(),
+    );
+    runtime.inject_world_event(0.0, 66);
+    runtime.pump();
+    assert_eq!(runtime.snapshot().memory_len, 1);
+    assert_eq!(runtime.stats().memory_write_failures, 1);
+
+    assert_eq!(runtime.consolidate_memory(), Err(PortError::Unavailable));
+    assert_eq!(runtime.stats().memory_consolidation_failures, 1);
+    assert_eq!(
+        runtime.recall_memory(KIND_MEMORY_WRITTEN, 0, 1)[0].strength_bp,
+        5_000
+    );
+    assert_eq!(runtime.snapshot().output_len, 1);
+    let _ = std::fs::remove_file(&path);
 }
 
 #[test]

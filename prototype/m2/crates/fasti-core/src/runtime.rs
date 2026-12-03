@@ -7,10 +7,10 @@ use crate::clock::LogicalClock;
 use crate::endocrine::{EndocrineChannel, EndocrineState};
 use crate::event::{
     Event, Payload, KIND_ACTION_AUTHORIZATION, KIND_AUDIT_FAULT, KIND_ENDOCRINE_TRIGGERED,
-    KIND_MEMORY_RECALLED, KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN,
-    KIND_MOTIVATION_INTERRUPT, KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION, MODULE_AUDIT,
-    MODULE_BRAIN, MODULE_ENDOCRINE, MODULE_MEMORY, MODULE_MOTIVATION, MODULE_NEURAL,
-    MODULE_SOMATIC, MODULE_WORLD,
+    KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED, KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED,
+    KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT, KIND_WORLD_ACTION, KIND_WORLD_EVENT,
+    MODULE_ACTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_ENDOCRINE, MODULE_MEMORY, MODULE_MOTIVATION,
+    MODULE_NEURAL, MODULE_SOMATIC, MODULE_WORLD,
 };
 use crate::memory::{MemoryHistory, MemoryRecord};
 use crate::motivation::MotivationState;
@@ -61,6 +61,8 @@ pub struct RuntimeStats {
     pub memory_replay_failures: u64,
     pub memory_restores: u64,
     pub memory_restore_failures: u64,
+    pub memory_consolidations: u64,
+    pub memory_consolidation_failures: u64,
 }
 
 #[derive(Debug)]
@@ -210,6 +212,26 @@ impl<S: MemoryStorePort> Runtime<S> {
                 Err(error)
             }
         }
+    }
+
+    pub fn consolidate_memory(&mut self) -> Result<usize, PortError> {
+        self.stats.memory_consolidations += 1;
+        if let Err(error) = self.memory_store.consolidate() {
+            self.stats.memory_consolidation_failures += 1;
+            self.record_memory_fault(error, 0, 0, 0);
+            return Err(error);
+        }
+
+        let count = self.memory.len();
+        self.memory.consolidate();
+        let event = self.clock.make_event(
+            MODULE_MEMORY,
+            MODULE_AUDIT,
+            KIND_MEMORY_CONSOLIDATED,
+            Payload::new(count as u64, 0, 0, 0),
+        );
+        self.audit.push(event);
+        Ok(count)
     }
 
     pub fn queue_len(&self) -> usize {

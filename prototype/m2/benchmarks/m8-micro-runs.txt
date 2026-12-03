@@ -1,0 +1,23 @@
+M8 microbenchmark formal runs
+date=2026-12-03T08:51:08+08:00
+
+round=1
+FasTI M2/M3 microbenchmark
+iterations=500000
+bus_roundtrip: count=500000 p50=0.062us p95=0.067us p99=0.080us p99.9=0.093us max=23.101us throughput=9693531/s
+runtime_closed_loop: count=500000 p50=0.274us p95=0.388us p99=0.527us p99.9=1.372us max=38.827us throughput=2973505/s
+scheduler_poll: count=500000 p50=0.028us p95=0.030us p99=0.047us p99.9=0.056us max=15.200us throughput=16388860/s
+
+round=2
+FasTI M2/M3 microbenchmark
+iterations=500000
+bus_roundtrip: count=500000 p50=0.062us p95=0.071us p99=0.081us p99.9=0.095us max=40.535us throughput=9675961/s
+runtime_closed_loop: count=500000 p50=0.275us p95=0.394us p99=0.535us p99.9=1.160us max=37.011us throughput=2964044/s
+scheduler_poll: count=500000 p50=0.028us p95=0.030us p99=0.047us p99.9=0.057us max=18.509us throughput=16225087/s
+
+round=3
+FasTI M2/M3 microbenchmark
+iterations=500000
+bus_roundtrip: count=500000 p50=0.062us p95=0.065us p99=0.070us p99.9=0.082us max=11.473us throughput=9875139/s
+runtime_closed_loop: count=500000 p50=0.274us p95=0.382us p99=0.523us p99.9=1.175us max=49.739us throughput=2996708/s
+scheduler_poll: count=500000 p50=0.028us p95=0.030us p99=0.047us p99.9=0.053us max=11.113us throughput=16412198/s

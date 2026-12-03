@@ -1,4 +1,5 @@
-use std::collections::VecDeque;
+use std::collections::BTreeMap;
+use std::ops::Bound;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemoryRecord {
@@ -20,7 +21,8 @@ pub enum MemoryRestoreError {
 #[derive(Clone, Debug)]
 pub struct MemoryHistory {
     capacity: usize,
-    records: VecDeque<MemoryRecord>,
+    records: BTreeMap<(u64, u32), MemoryRecord>,
+    kind_index: BTreeMap<(u16, u64, u32), ()>,
     next_id: u32,
 }
 
@@ -28,7 +30,8 @@ impl MemoryHistory {
     pub fn new(capacity: usize) -> Self {
         Self {
             capacity,
-            records: VecDeque::with_capacity(capacity),
+            records: BTreeMap::new(),
+            kind_index: BTreeMap::new(),
             next_id: 1,
         }
     }
@@ -46,9 +49,13 @@ impl MemoryHistory {
             return record;
         }
         if self.records.len() == self.capacity {
-            self.records.pop_front();
+            if let Some(((time_ns, id), evicted)) = self.records.pop_first() {
+                self.kind_index.remove(&(evicted.kind, time_ns, id));
+            }
         }
-        self.records.push_back(record);
+        self.kind_index
+            .insert((record.kind, record.time_ns, record.id), ());
+        self.records.insert((record.time_ns, record.id), record);
         record
     }
 
@@ -73,19 +80,32 @@ impl MemoryHistory {
         records.sort_by_key(|record| (record.time_ns, record.id));
         let keep_from = records.len().saturating_sub(self.capacity);
         self.records.clear();
-        self.records
-            .extend(records.into_iter().skip(keep_from).take(self.capacity));
+        self.kind_index.clear();
+        for record in records.into_iter().skip(keep_from).take(self.capacity) {
+            self.kind_index
+                .insert((record.kind, record.time_ns, record.id), ());
+            self.records.insert((record.time_ns, record.id), record);
+        }
         self.next_id = next_id;
         Ok(self.records.len())
     }
 
     pub fn recall(&self, kind: u16, since_ns: u64, limit: usize) -> Vec<MemoryRecord> {
-        self.records
-            .iter()
+        if limit == 0 {
+            return Vec::new();
+        }
+        let start = Bound::Included((kind, since_ns, 0));
+        let end = if kind == u16::MAX {
+            Bound::Unbounded
+        } else {
+            Bound::Excluded((kind + 1, 0, 0))
+        };
+        self.kind_index
+            .range((start, end))
             .rev()
-            .filter(|record| record.kind == kind && record.time_ns >= since_ns)
+            .take_while(|(key, _)| key.0 == kind)
+            .filter_map(|((_, time_ns, id), _)| self.records.get(&(*time_ns, *id)).copied())
             .take(limit)
-            .copied()
             .collect()
     }
 
@@ -99,12 +119,12 @@ impl MemoryHistory {
 
     pub fn replay(&self, since_ns: u64) -> impl Iterator<Item = &MemoryRecord> {
         self.records
-            .iter()
-            .filter(move |record| record.time_ns >= since_ns)
+            .range((since_ns, 0)..)
+            .map(|(_, record)| record)
     }
 
     pub fn consolidate(&mut self) {
-        for record in &mut self.records {
+        for record in self.records.values_mut() {
             record.strength_bp = (record.strength_bp + 1000).min(10000);
         }
     }
@@ -125,6 +145,45 @@ mod tests {
         assert_eq!(
             memory.replay(0).map(|r| r.content).collect::<Vec<_>>(),
             vec![20, 30]
+        );
+        assert_eq!(memory.recall(1, 0, 10).len(), 2);
+    }
+
+    #[test]
+    fn recall_index_is_updated_on_eviction_and_restore() {
+        let mut memory = MemoryHistory::new(2);
+        memory.write(0, 1, 10);
+        memory.write(1, 2, 20);
+        memory.write(2, 1, 30);
+        assert_eq!(
+            memory
+                .recall(1, 0, 10)
+                .iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>(),
+            vec![3]
+        );
+
+        let mut target = MemoryHistory::new(2);
+        target.write(0, 9, 90);
+        target
+            .restore(memory.replay(0).copied().collect::<Vec<_>>())
+            .unwrap();
+        assert_eq!(
+            target
+                .recall(2, 0, 10)
+                .iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>(),
+            vec![2]
+        );
+        assert_eq!(
+            target
+                .recall(1, 0, 10)
+                .iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>(),
+            vec![3]
         );
     }
 

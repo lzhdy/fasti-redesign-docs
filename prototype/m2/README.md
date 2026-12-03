@@ -53,14 +53,14 @@ prototype/m2/
 │   │   │   ├── somatic.rs     躯体状态单一写者
 │   │   │   ├── endocrine.rs   HPA/HPT/社会通道慢变量
 │   │   │   ├── motivation.rs  压力与自我打断
-│   │   │   ├── memory.rs      有界内存记忆
+│   │   │   ├── memory.rs      有界内存记忆与类型索引
 │   │   │   ├── ports.rs       内存/文件/故障注入端口适配
 │   │   │   ├── action.rs      行动候选与门控
 │   │   │   ├── audit.rs       有界只读审计环
 │   │   │   └── runtime.rs     最小闭环组合根
 │   │   └── tests/             跨模块契约测试（含过载/断连/有界输出）
 │   └── fasti-bench/
-│       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports 八种基准模式
+│       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory 九种基准模式
 ├── benchmarks/                实机基准报告与原始输出
 └── scripts/                   Windows/Linux 验证、soak 与 Python IPC 基准脚本
 ```
@@ -111,6 +111,12 @@ cargo run --release -p fasti-bench -- --mode scheduled --iterations 100000 --bur
 cargo run --release -p fasti-bench -- --mode ports --iterations 50000
 ```
 
+记忆热召回基准：
+
+```powershell
+cargo run --release -p fasti-bench -- --mode memory --iterations 50000
+```
+
 带内存高水位采样的 soak（Windows）：
 
 ```powershell
@@ -147,7 +153,7 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 ## M3 过载与稳定性基准（2026-12-02）
 
-【实读】M3 增加 `RuntimeStats`、`try_inject_world_event`、有界输出队列和 `drain_outputs`，并用 4 项新集成测试覆盖队列满、输出溢出和断连场景。M3 当时为 19 项单元测试 + 2 项契约测试 + 4 项过载测试；M7 第三工位后当前为 27 + 5 + 5。
+【实读】M3 增加 `RuntimeStats`、`try_inject_world_event`、有界输出队列和 `drain_outputs`，并用 4 项新集成测试覆盖队列满、输出溢出和断连场景。M3 当时为 19 项单元测试 + 2 项契约测试 + 4 项过载测试；M8 收口后当前为 33 + 10 + 5。
 
 【实读】突发基准连续 3 轮、每轮 5,000 个 burst × 256 次注入：总线容量 64 时接收 320,000 次、丢弃 960,000 次，丢弃率 75%；pump p99 为 5.3–6.9 μs，p99.9 为 31.2–66.8 μs。60 秒 soak 完成 405,494,587 次闭环，0 丢弃，工作集峰值 7,479,296 字节。首次 1 小时 soak 因 stdout 管道阻塞被判定无效，`run-soak.ps1` 已改为异步排空输出；按用户决定以 1 分钟 soak 收口，复跑完成 466,528,854 次闭环，0 丢弃，工作集峰值 7,536,640 字节。原始结果见 `benchmarks/m3-burst-runs.txt`、`benchmarks/soak-60s-2026-12-02.txt` 与 `benchmarks/soak-1m-2026-12-03.txt`。
 
@@ -177,11 +183,21 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 【实读】第二工位新增 `Runtime::with_store(bus_capacity, audit_capacity, memory_capacity, store)`，默认 `Runtime::new` 仍装配 `InMemoryStore`。运行时先更新有界热记忆索引，再通过端口写穿同一 `MemoryRecord`；端口失败时增加 `memory_write_failures`，并写入父节点为记忆写入事件的 `KIND_AUDIT_FAULT`，载荷包含记忆编号、错误码与内容。失败不会阻断后续动作输出。
 
-【实读】第三工位新增 `FileMemoryStore::with_faults` 与 `set_fault_mode`，支持逻辑超时和半写损坏注入。运行时测试验证两类失败都只产生一次故障统计和审计事件，热记忆与行动输出继续；半写后的文件重新加载会返回 `PortError::Corrupted`。当前为 27 项单元测试 + 5 项契约测试 + 5 项过载测试，全量 `verify.sh` 通过。
+【实读】第三工位新增 `FileMemoryStore::with_faults` 与 `set_fault_mode`，支持逻辑超时和半写损坏注入。运行时测试验证两类失败都只产生一次故障统计和审计事件，热记忆与行动输出继续；半写后的文件重新加载会返回 `PortError::Corrupted`。M7 收口时为 27 项单元测试 + 5 项契约测试 + 5 项过载测试，全量 `verify.sh` 通过。
 
 【实读】第四工位新增 `ports` 基准，连续 3 轮、每轮 50,000 次写入：内存端口 p99 为 0.037–0.039 μs，文件端口 p99 为 18.270–19.124 μs，文件端口约为内存端口的 481.3–516.9 倍；文件端口 p99.9 为 62.138–72.911 μs，最大值为 481.500–631.938 μs。原始结果见 `benchmarks/m7-port-runs.txt`，报告见 `benchmarks/2026-12-03-m7-ports.md`。
 
 【工程约束】文件端口只作为持久化边界假实现，不进入 L0/L1。快路径保留有界内存热索引；文件落盘放到 L4/L5 或独立维护进程，后续按批量/异步方式实现并单独验证背压与一致性。
+
+## M8 记忆生命周期与恢复（2026-12-03）
+
+【实读】`MemoryStorePort` 补齐 `recall(kind, since_ns, limit)`；`MemoryHistory` 改为时间主序 `BTreeMap` 加类型二级索引，召回只访问匹配类型的有序区间，不做全表扫描。`restore` 会校验 ID 非零且唯一、强度不超过 10,000、ID 可继续递增，按时间排序后保留最新容量窗口。
+
+【实读】`Runtime` 新增显式 `recall_memory`、`replay_memory`、`restore_memory`、`consolidate_memory`，并分别写召回、重放、恢复、巩固审计事件。恢复失败不污染热记忆；巩固先在端口成功，再更新热记忆，端口失败时热记忆强度不变。文件端口的 `recall`、`replay`、`consolidate` 也统一受故障注入控制。
+
+【实读】4,096 条热记忆连续 3 轮、每轮 50,000 次召回，p99 为 0.442–0.539 μs，p99.9 为 0.710–3.912 μs。相同云主机 Release 环境下，索引写入使最小闭环 p99 从 M7 基线的 0.202–0.214 μs 上升到 0.523–0.535 μs；事件总线 p99 基本不变。当前为 33 项单元测试 + 10 项契约测试 + 5 项过载测试，全量 `verify.sh` 通过。
+
+【工程约束】当前召回是结构化精确查询，不是语义或向量检索；文件巩固仍为非原子重写，维护任务重试幂等性、异步批量落盘和崩溃恢复留待后续。详细结果见 `benchmarks/2026-12-03-m8-memory.md`。
 
 ## 与 M1 的关系
 

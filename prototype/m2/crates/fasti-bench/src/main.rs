@@ -7,9 +7,9 @@ use std::thread;
 use std::time::Instant;
 
 use fasti_core::{
-    bounded_channel, Event, FileMemoryStore, InMemoryStore, MemoryRecord, MemoryStorePort,
-    MultiRateScheduler, Payload, Runtime, RuntimeStats, KIND_WORLD_ACTION, KIND_WORLD_EVENT,
-    MODULE_NEURAL, MODULE_WORLD,
+    bounded_channel, Event, FileMemoryStore, InMemoryStore, MemoryHistory, MemoryRecord,
+    MemoryStorePort, MultiRateScheduler, Payload, Runtime, RuntimeStats, KIND_WORLD_ACTION,
+    KIND_WORLD_EVENT, MODULE_NEURAL, MODULE_WORLD,
 };
 
 #[derive(Debug)]
@@ -45,6 +45,7 @@ enum Mode {
     ConcurrentSoak,
     Scheduled,
     Ports,
+    Memory,
 }
 
 impl Default for BenchArgs {
@@ -249,6 +250,35 @@ fn bench_ports(iterations: usize) {
         "port_summary: file_p99_ratio={p99_ratio:.1}x memory_p99_ns={} file_p99_ns={} file_max_ns={}",
         memory.p99_ns, file.p99_ns, file.max_ns
     );
+}
+
+fn bench_memory(iterations: usize) {
+    assert!(iterations > 0, "iterations must be > 0");
+    const CAPACITY: usize = 4_096;
+    let mut memory = MemoryHistory::new(CAPACITY);
+    for id in 0..CAPACITY as u32 {
+        memory.write(id as u64, (id % 4) as u16, id as u64);
+    }
+    for index in 0..256_usize {
+        black_box(memory.recall((index % 4) as u16, 0, 8));
+    }
+
+    let mut samples = Vec::with_capacity(iterations);
+    let start = Instant::now();
+    for index in 0..iterations {
+        let tick = Instant::now();
+        let kind = (index % 4) as u16;
+        let since_ns = (index as u64 % CAPACITY as u64) / 2;
+        let records = memory.recall(kind, since_ns, 8);
+        black_box(records);
+        samples.push(tick.elapsed().as_nanos());
+    }
+    let elapsed = start.elapsed().as_nanos();
+    let stats = summarize(samples, elapsed);
+
+    println!("FasTI M8 memory recall benchmark");
+    println!("memory_config: capacity={CAPACITY} iterations={iterations} limit=8");
+    println!("memory_recall: {}", format_stats_line(&stats));
 }
 
 fn bench_burst(bursts: usize, burst_size: usize, bus_capacity: usize) {
@@ -629,7 +659,7 @@ fn run_ipc_echo() {
 
 fn print_runtime_stats(name: &str, stats: &RuntimeStats) {
     println!(
-        "{name}: injected={} enqueued={} dropped={} handled={} actions_enqueued={} actions_dropped={} outputs_dropped={} scheduler_ticks={} overload_ticks={} memory_writes={} memory_write_failures={}",
+        "{name}: injected={} enqueued={} dropped={} handled={} actions_enqueued={} actions_dropped={} outputs_dropped={} scheduler_ticks={} overload_ticks={} memory_writes={} memory_write_failures={} memory_recalls={} memory_replays={} memory_replay_failures={} memory_restores={} memory_restore_failures={} memory_consolidations={} memory_consolidation_failures={}",
         stats.world_events_injected,
         stats.world_events_enqueued,
         stats.world_events_dropped,
@@ -641,6 +671,13 @@ fn print_runtime_stats(name: &str, stats: &RuntimeStats) {
         stats.overload_ticks,
         stats.memory_writes,
         stats.memory_write_failures,
+        stats.memory_recalls,
+        stats.memory_replays,
+        stats.memory_replay_failures,
+        stats.memory_restores,
+        stats.memory_restore_failures,
+        stats.memory_consolidations,
+        stats.memory_consolidation_failures,
     );
 }
 
@@ -662,6 +699,7 @@ fn parse_args() -> BenchArgs {
                     "concurrent-soak" => Mode::ConcurrentSoak,
                     "scheduled" => Mode::Scheduled,
                     "ports" => Mode::Ports,
+                    "memory" => Mode::Memory,
                     other => panic!("unknown mode: {other}"),
                 };
                 index += 2;
@@ -759,6 +797,10 @@ fn main() {
         Mode::Ports => {
             let iterations = args.iterations.unwrap_or(50_000);
             bench_ports(iterations);
+        }
+        Mode::Memory => {
+            let iterations = args.iterations.unwrap_or(50_000);
+            bench_memory(iterations);
         }
     }
 }
