@@ -191,4 +191,6 @@ Runtime 侧以候选沙箱 + GoalLedger 快照原子提交的方式镜像 Resour
 
 ### 6.3 文档与最终 CI
 
-文档回写提交、文档 CI run 和最终 HEAD 在文档收口与 CI 复核后由后续记录补齐。
+- 文档回写提交：`207d072fa2307190b8348d97902d58e8cfb31d8d`（`M33: document resource recovery closure`）。
+- 文档 CI：GitHub Actions run `47168256569` success。
+- 最终 HEAD 与最终 CI 复核记录由随后的 CI 记录提交补齐。
