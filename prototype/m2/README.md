@@ -200,7 +200,7 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 【实读】第二工位新增 `Runtime::with_store(bus_capacity, audit_capacity, memory_capacity, store)`，默认 `Runtime::new` 仍装配 `InMemoryStore`。运行时先更新有界热记忆索引，再通过端口写穿同一 `MemoryRecord`；端口失败时增加 `memory_write_failures`，并写入父节点为记忆写入事件的 `KIND_AUDIT_FAULT`，载荷包含记忆编号、错误码与内容。失败不会阻断后续动作输出。
 
-【实读】第三工位新增 `FileMemoryStore::with_faults` 与 `set_fault_mode`，支持逻辑超时和半写损坏注入。运行时测试验证两类失败都只产生一次故障统计和审计事件，热记忆与行动输出继续；半写后的文件重新加载会返回 `PortError::Corrupted`。M7 收口时为 27 项单元测试 + 5 项契约测试 + 5 项过载测试，全量 `verify.sh` 通过。
+【实读】第三工位新增 `FileMemoryStore::with_faults` 与 `set_fault_mode`，支持逻辑超时和半写损坏注入。运行时测试验证两类失败都只产生一次故障统计和审计事件，热记忆与行动输出继续；M7 当时半写后的文件重新加载会返回 `PortError::Corrupted`，M11 已改为失败回滚。M7 收口时为 27 项单元测试 + 5 项契约测试 + 5 项过载测试，全量 `verify.sh` 通过。
 
 【实读】第四工位新增 `ports` 基准，连续 3 轮、每轮 50,000 次写入：内存端口 p99 为 0.037–0.039 μs，文件端口 p99 为 18.270–19.124 μs，文件端口约为内存端口的 481.3–516.9 倍；文件端口 p99.9 为 62.138–72.911 μs，最大值为 481.500–631.938 μs。原始结果见 `benchmarks/m7-port-runs.txt`，报告见 `benchmarks/2026-12-03-m7-ports.md`。
 
@@ -234,9 +234,19 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 【实读】`Runtime::consolidate_memory_batch` 只按端口结果中的实际新增任务数增强热记忆，为每个结果写巩固审计事件，并新增批量与批量失败统计。测试覆盖批量与逐任务等价、零 ID 无部分应用、文件批量失败回滚与重试、运行时按新增任务数增强，以及失败不污染热记忆。
 
-【实读】批量基准连续 3 轮、每轮 4,096 个任务、256 条记录：batch=1/8/32/128 的文件吞吐分别为 468–484 / 3,612–3,799 / 15,152–16,379 / 59,089–61,126 任务/秒；batch=128 同轮相对 batch=1 约提升 126–129 倍。最小闭环连续 3 轮、每轮 200,000 次 p99 为 0.537–0.552 μs。当前为 42 项单元测试 + 14 项契约测试 + 5 项过载测试，全量 `verify.sh` 通过。原始输出见 `benchmarks/m10-maintenance-batch-runs.txt`、`benchmarks/m10-micro-runs.txt` 与 `benchmarks/m10-lifecycle-verify.txt`，报告见 `benchmarks/2026-12-03-m10-maintenance-batch.md`。
+【实读】批量基准连续 3 轮、每轮 4,096 个任务、256 条记录：batch=1/8/32/128 的文件吞吐分别为 468–484 / 3,612–3,799 / 15,152–16,379 / 59,089–61,126 任务/秒；batch=128 同轮相对 batch=1 约提升 126–129 倍。最小闭环连续 3 轮、每轮 200,000 次 p99 为 0.537–0.552 μs。M10 收口时为 42 项单元测试 + 14 项契约测试 + 5 项过载测试，全量 `verify.sh` 通过。原始输出见 `benchmarks/m10-maintenance-batch-runs.txt`、`benchmarks/m10-micro-runs.txt` 与 `benchmarks/m10-lifecycle-verify.txt`，报告见 `benchmarks/2026-12-03-m10-maintenance-batch.md`。
 
 【工程约束】文件端口仍不进入 L0/L1，只作为 L5 或独立维护进程的同步组提交边界。当前不引入线程或异步 worker，也不宣称父目录 fsync 或断电级持久化。
+
+## M11 持久化追加与撕裂尾恢复（2026-12-03）
+
+【实读】`FileMemoryStore::write` 现在在追加返回前执行 `sync_all`；追加或同步失败时尝试截断到追加前长度。`PartialWrite` 注入也走同一回滚路径，不再留下永久损坏尾行。加载器只把最后一个换行之后的未完成行视为撕裂尾，并且只在完整行全部解析成功后截断及同步；完整坏行、坏检查点和坏 UTF-8 仍返回 `Corrupted`。
+
+【实读】新增测试覆盖撕裂尾恢复、完整坏行不被撕裂尾掩盖、部分追加回滚，以及运行时部分写失败后的文件可重开。M11 收口时为 45 项单元测试 + 14 项契约测试 + 5 项过载测试，全量 `verify.sh` 通过。
+
+【实读】连续 3 轮、每轮 50,000 次端口写穿：内存 p99 为 0.034–0.037 μs，文件 p99 为 0.298–0.405 ms，文件吞吐为 5,020–5,538 次/秒。相对 M7 未同步追加的 18.270–19.124 μs，文件 p99 约增加 15.6–22.2 倍。最小闭环连续 3 轮、每轮 200,000 次 p99 为 0.537–0.570 μs。原始输出见 `benchmarks/m11-port-runs.txt`、`benchmarks/m11-micro-runs.txt` 与 `benchmarks/m11-lifecycle-verify.txt`，报告见 `benchmarks/2026-12-03-m11-persistence-recovery.md`。
+
+【工程约束】文件端口仍不进入 L0/L1，只作为 L5 或独立维护进程的持久化边界。当前保证单条追加返回前的文件同步和进程中断后的撕裂尾恢复，不宣称父目录 fsync、首次创建目录项或断电级持久化。
 
 ## 与 M1 的关系
 

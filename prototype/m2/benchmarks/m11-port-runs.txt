@@ -1,0 +1,29 @@
+
+=== round=1 ===
+   Compiling fasti-core v0.1.0 (/home/user/fasti-redesign-docs/prototype/m2/crates/fasti-core)
+   Compiling fasti-bench v0.1.0 (/home/user/fasti-redesign-docs/prototype/m2/crates/fasti-bench)
+    Finished `release` profile [optimized] target(s) in 5.60s
+     Running `target/release/fasti-bench --mode ports --iterations 50000`
+FasTI M7 port write benchmark
+iterations=50000
+port_memory_write: count=50000 p50=0.027us p95=0.028us p99=0.035us p99.9=1.453us max=14.845us throughput=13526858/s
+port_file_write: count=50000 p50=157.213us p95=212.202us p99=382.305us p99.9=4293.131us max=89685.331us throughput=5538/s
+port_summary: file_p99_ratio=10923.0x memory_p99_ns=35 file_p99_ns=382305 file_max_ns=89685331
+
+=== round=2 ===
+    Finished `release` profile [optimized] target(s) in 0.11s
+     Running `target/release/fasti-bench --mode ports --iterations 50000`
+FasTI M7 port write benchmark
+iterations=50000
+port_memory_write: count=50000 p50=0.027us p95=0.028us p99=0.034us p99.9=1.260us max=9.516us throughput=13893319/s
+port_file_write: count=50000 p50=179.033us p95=250.225us p99=405.312us p99.9=2011.489us max=89707.074us throughput=5020/s
+port_summary: file_p99_ratio=11920.9x memory_p99_ns=34 file_p99_ns=405312 file_max_ns=89707074
+
+=== round=3 ===
+    Finished `release` profile [optimized] target(s) in 0.11s
+     Running `target/release/fasti-bench --mode ports --iterations 50000`
+FasTI M7 port write benchmark
+iterations=50000
+port_memory_write: count=50000 p50=0.027us p95=0.029us p99=0.037us p99.9=1.415us max=13.946us throughput=13572035/s
+port_file_write: count=50000 p50=169.626us p95=220.944us p99=297.547us p99.9=2841.772us max=32777.147us throughput=5329/s
+port_summary: file_p99_ratio=8041.8x memory_p99_ns=37 file_p99_ns=297547 file_max_ns=32777147
