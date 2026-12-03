@@ -313,4 +313,5 @@ GoalTransition 提交后：
 - 自传离线汇编、身份核心保护、跨进程修订版本链、自我校准权重和持久长期承诺仍未实现。
 - 他者信念、意图猜测、反例/衰减、关系权重、信任/亲近和声誉模型留 M36。
 - 自我快照不进入 Decision 价值账本，不产生 self/relationship benefit 权重；不接 LLM、向量库、embedding、自然语言自传或姓名生成。
-- 文档提交：`092a3be4996b06a451b5e58233801b302d86b401`（`M35: document minimal self model closure`）；最终 HEAD 与文档提交 CI run 以推送后 GitHub Actions 现场结果为准。
+- 文档提交：`092a3be4996b06a451b5e58233801b302d86b401`（`M35: document minimal self model closure`）；收口记录提交：`297fcc577d59e75b3e27b59cf3b6c454e241e7d8`（`M35: record work order closure`），该提交 CI run `47192677325` success，URL：<https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47192677325>。
+- 最终 HEAD、最终 CI run 与后续 M36 开工指针见交付目录 M35 handoff。
