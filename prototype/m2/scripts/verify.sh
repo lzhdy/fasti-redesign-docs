@@ -9,5 +9,6 @@ cargo run --release -p fasti-bench -- --mode concurrent --producers 4 --iteratio
 cargo run --release -p fasti-bench -- --mode scheduled --iterations 10000 --burst-size 64 --bus-capacity 1024 --preload-percent 80
 cargo run --release -p fasti-bench -- --mode ports --iterations 2000
 cargo run --release -p fasti-bench -- --mode memory --iterations 2000
+cargo run --release -p fasti-bench -- --mode maintenance --iterations 100
 python3 scripts/bench-python-ipc.py --self-test
 python3 scripts/bench-python-ipc.py --iterations 1000 --warmup 100

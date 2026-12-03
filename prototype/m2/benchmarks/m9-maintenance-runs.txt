@@ -1,0 +1,32 @@
+
+=== M9 maintenance run 1 ===
+   Compiling fasti-core v0.1.0 (/home/user/fasti-redesign-docs/prototype/m2/crates/fasti-core)
+   Compiling fasti-bench v0.1.0 (/home/user/fasti-redesign-docs/prototype/m2/crates/fasti-bench)
+    Finished `release` profile [optimized] target(s) in 5.29s
+     Running `target/release/fasti-bench --mode maintenance --iterations 1000`
+FasTI M9 maintenance benchmark
+iterations=1000 records=256
+maintenance_memory_consolidate: count=1000 p50=0.227us p95=0.229us p99=0.230us p99.9=0.284us max=10.383us throughput=3746483/s
+maintenance_file_consolidate: count=1000 p50=1984.590us p95=2163.243us p99=2449.754us p99.9=4212.555us max=4596.459us throughput=497/s
+maintenance_file_duplicate: count=1000 p50=0.038us p95=0.039us p99=0.041us p99.9=0.060us max=0.130us throughput=13430390/s
+maintenance_summary: file_p99_ratio=10651.1x duplicate_p99_ratio=59750.10x
+
+=== M9 maintenance run 2 ===
+    Finished `release` profile [optimized] target(s) in 0.09s
+     Running `target/release/fasti-bench --mode maintenance --iterations 1000`
+FasTI M9 maintenance benchmark
+iterations=1000 records=256
+maintenance_memory_consolidate: count=1000 p50=0.216us p95=0.275us p99=0.311us p99.9=0.342us max=0.437us throughput=3816692/s
+maintenance_file_consolidate: count=1000 p50=1984.435us p95=2086.613us p99=2195.471us p99.9=4349.763us max=4498.255us throughput=499/s
+maintenance_file_duplicate: count=1000 p50=0.038us p95=0.040us p99=0.077us p99.9=0.096us max=0.139us throughput=13578470/s
+maintenance_summary: file_p99_ratio=7059.4x duplicate_p99_ratio=28512.61x
+
+=== M9 maintenance run 3 ===
+    Finished `release` profile [optimized] target(s) in 0.09s
+     Running `target/release/fasti-bench --mode maintenance --iterations 1000`
+FasTI M9 maintenance benchmark
+iterations=1000 records=256
+maintenance_memory_consolidate: count=1000 p50=0.228us p95=0.229us p99=0.230us p99.9=0.279us max=9.921us throughput=3678851/s
+maintenance_file_consolidate: count=1000 p50=1963.390us p95=2054.691us p99=2818.039us p99.9=7490.843us max=11460.964us throughput=496/s
+maintenance_file_duplicate: count=1000 p50=0.038us p95=0.039us p99=0.042us p99.9=0.089us max=0.140us throughput=13602296/s
+maintenance_summary: file_p99_ratio=12252.3x duplicate_p99_ratio=67096.17x

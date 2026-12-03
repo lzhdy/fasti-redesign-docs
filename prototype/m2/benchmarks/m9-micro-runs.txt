@@ -1,0 +1,27 @@
+
+=== M9 micro run 1 ===
+    Finished `release` profile [optimized] target(s) in 0.08s
+     Running `target/release/fasti-bench --iterations 200000`
+FasTI M2/M3 microbenchmark
+iterations=200000
+bus_roundtrip: count=200000 p50=0.062us p95=0.065us p99=0.070us p99.9=0.082us max=12.615us throughput=9835163/s
+runtime_closed_loop: count=200000 p50=0.278us p95=0.406us p99=0.558us p99.9=1.243us max=32.933us throughput=2912385/s
+scheduler_poll: count=200000 p50=0.028us p95=0.030us p99=0.046us p99.9=0.053us max=10.872us throughput=16296124/s
+
+=== M9 micro run 2 ===
+    Finished `release` profile [optimized] target(s) in 0.09s
+     Running `target/release/fasti-bench --iterations 200000`
+FasTI M2/M3 microbenchmark
+iterations=200000
+bus_roundtrip: count=200000 p50=0.063us p95=0.065us p99=0.075us p99.9=0.090us max=12.855us throughput=9745644/s
+runtime_closed_loop: count=200000 p50=0.284us p95=0.405us p99=0.556us p99.9=1.261us max=27.461us throughput=2878338/s
+scheduler_poll: count=200000 p50=0.029us p95=0.030us p99=0.050us p99.9=0.061us max=9.261us throughput=15877714/s
+
+=== M9 micro run 3 ===
+    Finished `release` profile [optimized] target(s) in 0.08s
+     Running `target/release/fasti-bench --iterations 200000`
+FasTI M2/M3 microbenchmark
+iterations=200000
+bus_roundtrip: count=200000 p50=0.062us p95=0.065us p99=0.070us p99.9=0.083us max=25.793us throughput=9823723/s
+runtime_closed_loop: count=200000 p50=0.278us p95=0.410us p99=0.582us p99.9=1.384us max=33.091us throughput=2896154/s
+scheduler_poll: count=200000 p50=0.028us p95=0.030us p99=0.047us p99.9=0.057us max=8.575us throughput=16267953/s

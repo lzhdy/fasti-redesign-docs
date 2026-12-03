@@ -46,6 +46,7 @@ enum Mode {
     Scheduled,
     Ports,
     Memory,
+    Maintenance,
 }
 
 impl Default for BenchArgs {
@@ -249,6 +250,95 @@ fn bench_ports(iterations: usize) {
     println!(
         "port_summary: file_p99_ratio={p99_ratio:.1}x memory_p99_ns={} file_p99_ns={} file_max_ns={}",
         memory.p99_ns, file.p99_ns, file.max_ns
+    );
+}
+
+fn bench_maintenance(iterations: usize) {
+    assert!(iterations > 0, "iterations must be > 0");
+    const RECORDS: usize = 256;
+    let path = std::env::temp_dir().join(format!(
+        "fasti-maintenance-bench-{}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+
+    let mut memory = InMemoryStore::new(RECORDS);
+    let mut file = FileMemoryStore::new(&path).unwrap();
+    for id in 0..RECORDS as u32 {
+        let record = port_record(id);
+        memory.write(record).unwrap();
+        file.write(record).unwrap();
+    }
+
+    let mut memory_samples = Vec::with_capacity(iterations);
+    let memory_start = Instant::now();
+    for task_id in 1..=iterations as u64 {
+        let tick = Instant::now();
+        let outcome = memory.consolidate(task_id).unwrap();
+        assert!(!outcome.duplicate);
+        black_box(outcome);
+        memory_samples.push(tick.elapsed().as_nanos());
+    }
+    let memory_elapsed = memory_start.elapsed().as_nanos();
+
+    let mut file_samples = Vec::with_capacity(iterations);
+    let file_start = Instant::now();
+    for task_id in 1..=iterations as u64 {
+        let tick = Instant::now();
+        let outcome = file.consolidate(task_id).unwrap();
+        assert!(!outcome.duplicate);
+        black_box(outcome);
+        file_samples.push(tick.elapsed().as_nanos());
+    }
+    let file_elapsed = file_start.elapsed().as_nanos();
+
+    let mut duplicate_samples = Vec::with_capacity(iterations);
+    let duplicate_start = Instant::now();
+    for _ in 0..iterations {
+        let tick = Instant::now();
+        let outcome = file.consolidate(iterations as u64).unwrap();
+        assert!(outcome.duplicate);
+        black_box(outcome);
+        duplicate_samples.push(tick.elapsed().as_nanos());
+    }
+    let duplicate_elapsed = duplicate_start.elapsed().as_nanos();
+    drop(file);
+
+    let reopened = FileMemoryStore::new(&path).unwrap();
+    assert_eq!(reopened.len(), RECORDS);
+    assert!(reopened.replay(0).unwrap()[0].strength_bp >= 6_000);
+    drop(reopened);
+    let _ = std::fs::remove_file(&path);
+
+    let memory_stats = summarize(memory_samples, memory_elapsed);
+    let file_stats = summarize(file_samples, file_elapsed);
+    let duplicate_stats = summarize(duplicate_samples, duplicate_elapsed);
+    let p99_ratio = if memory_stats.p99_ns == 0 {
+        0.0
+    } else {
+        file_stats.p99_ns as f64 / memory_stats.p99_ns as f64
+    };
+    println!("FasTI M9 maintenance benchmark");
+    println!("iterations={iterations} records={RECORDS}");
+    println!(
+        "maintenance_memory_consolidate: {}",
+        format_stats_line(&memory_stats)
+    );
+    println!(
+        "maintenance_file_consolidate: {}",
+        format_stats_line(&file_stats)
+    );
+    println!(
+        "maintenance_file_duplicate: {}",
+        format_stats_line(&duplicate_stats)
+    );
+    println!(
+        "maintenance_summary: file_p99_ratio={p99_ratio:.1}x duplicate_p99_ratio={:.2}x",
+        if duplicate_stats.p99_ns == 0 {
+            0.0
+        } else {
+            file_stats.p99_ns as f64 / duplicate_stats.p99_ns as f64
+        }
     );
 }
 
@@ -659,7 +749,7 @@ fn run_ipc_echo() {
 
 fn print_runtime_stats(name: &str, stats: &RuntimeStats) {
     println!(
-        "{name}: injected={} enqueued={} dropped={} handled={} actions_enqueued={} actions_dropped={} outputs_dropped={} scheduler_ticks={} overload_ticks={} memory_writes={} memory_write_failures={} memory_recalls={} memory_replays={} memory_replay_failures={} memory_restores={} memory_restore_failures={} memory_consolidations={} memory_consolidation_failures={}",
+        "{name}: injected={} enqueued={} dropped={} handled={} actions_enqueued={} actions_dropped={} outputs_dropped={} scheduler_ticks={} overload_ticks={} memory_writes={} memory_write_failures={} memory_recalls={} memory_replays={} memory_replay_failures={} memory_restores={} memory_restore_failures={} memory_consolidations={} memory_consolidation_failures={} memory_consolidation_duplicates={}",
         stats.world_events_injected,
         stats.world_events_enqueued,
         stats.world_events_dropped,
@@ -678,6 +768,7 @@ fn print_runtime_stats(name: &str, stats: &RuntimeStats) {
         stats.memory_restore_failures,
         stats.memory_consolidations,
         stats.memory_consolidation_failures,
+        stats.memory_consolidation_duplicates,
     );
 }
 
@@ -700,6 +791,7 @@ fn parse_args() -> BenchArgs {
                     "scheduled" => Mode::Scheduled,
                     "ports" => Mode::Ports,
                     "memory" => Mode::Memory,
+                    "maintenance" => Mode::Maintenance,
                     other => panic!("unknown mode: {other}"),
                 };
                 index += 2;
@@ -801,6 +893,10 @@ fn main() {
         Mode::Memory => {
             let iterations = args.iterations.unwrap_or(50_000);
             bench_memory(iterations);
+        }
+        Mode::Maintenance => {
+            let iterations = args.iterations.unwrap_or(10_000);
+            bench_maintenance(iterations);
         }
     }
 }

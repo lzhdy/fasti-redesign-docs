@@ -180,6 +180,35 @@ fn runtime_rejects_zero_maintenance_task_ids() {
 }
 
 #[test]
+fn runtime_isolates_maintenance_fault_matrix() {
+    let cases = [
+        (FaultMode::Unavailable, PortError::Unavailable),
+        (FaultMode::Corrupted, PortError::Corrupted),
+        (FaultMode::Timeout, PortError::Timeout),
+        (FaultMode::PartialWrite, PortError::PartialWrite),
+    ];
+    for (mode, expected) in cases {
+        let mut runtime =
+            Runtime::<FaultingStore>::with_store(16, 128, 32, FaultingStore::new(mode));
+        runtime.inject_world_event(0.0, 77);
+        runtime.pump();
+
+        assert_eq!(runtime.consolidate_memory(7), Err(expected));
+        assert_eq!(runtime.replay_memory(7, 0), Err(expected));
+        assert_eq!(runtime.snapshot().memory_len, 1);
+        assert_eq!(runtime.snapshot().output_len, 1);
+        assert_eq!(runtime.stats().memory_consolidation_failures, 1);
+        assert_eq!(runtime.stats().memory_replay_failures, 1);
+        let faults = runtime
+            .audit()
+            .iter()
+            .filter(|event| event.kind == KIND_AUDIT_FAULT)
+            .count();
+        assert_eq!(faults, 3);
+    }
+}
+
+#[test]
 fn runtime_replay_reads_port_and_audits_result() {
     let path =
         std::env::temp_dir().join(format!("fasti-runtime-replay-{}.txt", std::process::id()));
@@ -264,6 +293,17 @@ fn runtime_consolidates_port_before_hot_memory() {
             .iter()
             .any(|event| event.kind == KIND_MEMORY_CONSOLIDATED));
     }
+
+    let mut restored =
+        Runtime::<FileMemoryStore>::with_store(16, 128, 32, FileMemoryStore::new(&path).unwrap());
+    assert_eq!(restored.restore_memory().unwrap(), 1);
+    assert!(restored.consolidate_memory(9).unwrap().duplicate);
+    assert_eq!(restored.stats().memory_consolidation_duplicates, 1);
+    assert_eq!(
+        restored.recall_memory(KIND_MEMORY_WRITTEN, 0, 1)[0].strength_bp,
+        6_000
+    );
+    drop(restored);
 
     let reopened = FileMemoryStore::new(&path).unwrap();
     assert_eq!(reopened.replay(0).unwrap()[0].strength_bp, 6_000);

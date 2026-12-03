@@ -153,7 +153,7 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 ## M3 过载与稳定性基准（2026-12-02）
 
-【实读】M3 增加 `RuntimeStats`、`try_inject_world_event`、有界输出队列和 `drain_outputs`，并用 4 项新集成测试覆盖队列满、输出溢出和断连场景。M3 当时为 19 项单元测试 + 2 项契约测试 + 4 项过载测试；M8 收口后当前为 33 + 10 + 5。
+【实读】M3 增加 `RuntimeStats`、`try_inject_world_event`、有界输出队列和 `drain_outputs`，并用 4 项新集成测试覆盖队列满、输出溢出和断连场景。M3 当时为 19 项单元测试 + 2 项契约测试 + 4 项过载测试；M9 收口后当前为 38 + 12 + 5。
 
 【实读】突发基准连续 3 轮、每轮 5,000 个 burst × 256 次注入：总线容量 64 时接收 320,000 次、丢弃 960,000 次，丢弃率 75%；pump p99 为 5.3–6.9 μs，p99.9 为 31.2–66.8 μs。60 秒 soak 完成 405,494,587 次闭环，0 丢弃，工作集峰值 7,479,296 字节。首次 1 小时 soak 因 stdout 管道阻塞被判定无效，`run-soak.ps1` 已改为异步排空输出；按用户决定以 1 分钟 soak 收口，复跑完成 466,528,854 次闭环，0 丢弃，工作集峰值 7,536,640 字节。原始结果见 `benchmarks/m3-burst-runs.txt`、`benchmarks/soak-60s-2026-12-02.txt` 与 `benchmarks/soak-1m-2026-12-03.txt`。
 
@@ -177,7 +177,7 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 ## M7 端口适配与故障注入（2026-12-03）
 
-【实读】`fasti-core/src/ports.rs` 定义 `MemoryStorePort`，最小方法为 `write`、`replay`、`consolidate`、`len`；配套三种假实现：`InMemoryStore`、`FileMemoryStore` 和 `FaultingStore`。文件实现使用逗号分行格式做最小持久化往返验证；损坏行会返回 `PortError::Corrupted`，文件 IO 失败返回 `PortError::Io`。
+【实读】`fasti-core/src/ports.rs` 定义 `MemoryStorePort`，最小方法为 `write`、`recall`、`replay`、`consolidate(task_id)`、`len`；配套三种假实现：`InMemoryStore`、`FileMemoryStore` 和 `FaultingStore`。文件实现使用逗号分行格式做最小持久化往返验证；损坏行会返回 `PortError::Corrupted`，文件 IO 失败返回 `PortError::Io`。
 
 【实读】故障注入支持 `FaultMode::Unavailable`、`Corrupted`、`Timeout` 与 `PartialWrite`，上层可依据显式错误类型做隔离和降级。超时是立即返回的逻辑故障，不睡眠、不阻塞；半写会在文件中留下不完整记录。该工位不接大模型、网络、数据库或生产级持久化；文件实现只验证端口边界，不承诺可靠性、并发写或崩溃恢复。
 
@@ -195,9 +195,21 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 【实读】`Runtime` 新增显式 `recall_memory`、`replay_memory`、`restore_memory`、`consolidate_memory`，并分别写召回、重放、恢复、巩固审计事件。恢复失败不污染热记忆；巩固先在端口成功，再更新热记忆，端口失败时热记忆强度不变。文件端口的 `recall`、`replay`、`consolidate` 也统一受故障注入控制。
 
-【实读】4,096 条热记忆连续 3 轮、每轮 50,000 次召回，p99 为 0.442–0.539 μs，p99.9 为 0.710–3.912 μs。相同云主机 Release 环境下，索引写入使最小闭环 p99 从 M7 基线的 0.202–0.214 μs 上升到 0.523–0.535 μs；事件总线 p99 基本不变。当前为 33 项单元测试 + 10 项契约测试 + 5 项过载测试，全量 `verify.sh` 通过。
+【实读】4,096 条热记忆连续 3 轮、每轮 50,000 次召回，p99 为 0.442–0.539 μs，p99.9 为 0.710–3.912 μs。相同云主机 Release 环境下，索引写入使最小闭环 p99 从 M7 基线的 0.202–0.214 μs 上升到 0.523–0.535 μs；事件总线 p99 基本不变。M8 收口时为 33 项单元测试 + 10 项契约测试 + 5 项过载测试，全量 `verify.sh` 通过。
 
-【工程约束】当前召回是结构化精确查询，不是语义或向量检索；文件巩固仍为非原子重写，维护任务重试幂等性、异步批量落盘和崩溃恢复留待后续。详细结果见 `benchmarks/2026-12-03-m8-memory.md`。
+【工程约束】当前召回是结构化精确查询，不是语义或向量检索。M8 当时文件巩固仍为非原子重写；M9 已补齐维护任务 ID、检查点和原子替换，见下节。详细结果见 `benchmarks/2026-12-03-m8-memory.md`。
+
+## M9 维护任务幂等与持久化可靠性（2026-12-03）
+
+【实读】`MemoryStorePort::consolidate(task_id)` 与 `Runtime::consolidate_memory(task_id)` 要求非零、单调递增的任务 ID。同一任务或更小任务 ID 重试返回 `duplicate=true`，不重复增强记忆强度；`Runtime::replay_memory(task_id, since_ns)` 保持只读，并把任务 ID 写入审计载荷。
+
+【实读】文件格式升级为 v2，首行记录最后任务 ID。巩固先把检查点和全部记录写入同目录临时文件，执行 `sync_all` 后 rename 原子替换；旧版 v1 文件仍可读取，并在下次巩固时升级。失败时删除临时文件，旧文件保持不变；崩溃遗留的临时文件不会被加载。
+
+【实读】测试覆盖零任务 ID、重复任务、跨会话重试、v1 升级、检查点损坏、临时文件遗留、原子替换失败后重试，以及不可用、损坏、逻辑超时、半写四类故障的运行时隔离。当前为 38 项单元测试 + 12 项契约测试 + 5 项过载测试，全量 `verify.sh` 通过。
+
+【实读】256 条记录、每轮 1,000 次维护基准连续 3 轮：内存巩固 p99 为 0.230–0.311 μs，文件巩固 p99 为 2.195–2.818 ms，文件重复任务 no-op p99 为 0.041–0.077 μs。最小闭环连续 3 轮、每轮 200,000 次 p99 为 0.556–0.582 μs，仍远低于 L0/L1 预算。原始输出见 `benchmarks/m9-maintenance-runs.txt`、`benchmarks/m9-micro-runs.txt`，报告见 `benchmarks/2026-12-03-m9-maintenance.md`。
+
+【工程约束】文件端口仍不进入 L0/L1，只在 L5 或独立维护进程执行。当前实现保证进程中断下的原子可见性，不宣称父目录 fsync 或断电级持久化；后续吞吐优化应做批量/组提交，不能削弱检查点与记忆数据的原子性。
 
 ## 与 M1 的关系
 

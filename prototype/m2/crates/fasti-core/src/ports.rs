@@ -158,6 +158,8 @@ pub struct FileMemoryStore {
     records: Vec<MemoryRecord>,
     fault_mode: FaultMode,
     last_task_id: u64,
+    #[cfg(test)]
+    fail_atomic_replace: bool,
 }
 
 impl FileMemoryStore {
@@ -172,6 +174,8 @@ impl FileMemoryStore {
             records: Vec::new(),
             fault_mode,
             last_task_id: 0,
+            #[cfg(test)]
+            fail_atomic_replace: false,
         };
         store.load()?;
         Ok(store)
@@ -252,12 +256,14 @@ impl FileMemoryStore {
             let _ = std::fs::remove_file(&temp_path);
             return Err(error);
         }
-        if let Err(error) = std::fs::rename(&temp_path, &self.path) {
+        #[cfg(test)]
+        if self.fail_atomic_replace {
             let _ = std::fs::remove_file(&temp_path);
-            return Err(match error.kind() {
-                std::io::ErrorKind::AlreadyExists => PortError::Io,
-                _ => PortError::Io,
-            });
+            return Err(PortError::Io);
+        }
+        if std::fs::rename(&temp_path, &self.path).is_err() {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(PortError::Io);
         }
         Ok(())
     }
@@ -589,6 +595,52 @@ mod tests {
     }
 
     #[test]
+    fn file_atomic_replace_failure_preserves_checkpoint_and_allows_retry() {
+        let path = temp_path();
+        {
+            let mut store = FileMemoryStore::new(&path).unwrap();
+            store.write(record(1, 0, 10)).unwrap();
+            store.consolidate(3).unwrap();
+        }
+        let before = std::fs::read_to_string(&path).unwrap();
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        store.fail_atomic_replace = true;
+        assert_eq!(store.consolidate(4), Err(PortError::Io));
+        assert_eq!(store.last_task_id(), 3);
+        assert_eq!(store.replay(0).unwrap()[0].strength_bp, 6_000);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+        store.fail_atomic_replace = false;
+        assert!(!store.consolidate(4).unwrap().duplicate);
+        assert_eq!(store.replay(0).unwrap()[0].strength_bp, 7_000);
+        drop(store);
+        let reopened = FileMemoryStore::new(&path).unwrap();
+        assert_eq!(reopened.last_task_id(), 4);
+        assert_eq!(reopened.replay(0).unwrap()[0].strength_bp, 7_000);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_store_ignores_stale_atomic_temp_file() {
+        let path = temp_path();
+        std::fs::write(&path, "1,0,1,10,5000\n").unwrap();
+        let mut temp_name = path.file_name().unwrap().to_os_string();
+        temp_name.push(".tmp.crashed");
+        let temp_path = path.with_file_name(temp_name);
+        std::fs::write(&temp_path, "FASTI-MEMORY-V2,999\npartial").unwrap();
+
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        assert_eq!(store.last_task_id(), 0);
+        assert!(!store.consolidate(2).unwrap().duplicate);
+        drop(store);
+        let reopened = FileMemoryStore::new(&path).unwrap();
+        assert_eq!(reopened.last_task_id(), 2);
+        assert_eq!(reopened.replay(0).unwrap()[0].strength_bp, 6_000);
+        let _ = std::fs::remove_file(&temp_path);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn file_store_reports_corrupted_v2_checkpoint() {
         let path = temp_path();
         std::fs::write(&path, "FASTI-MEMORY-V2,not-a-number\n").unwrap();
@@ -624,10 +676,17 @@ mod tests {
         ];
         for (mode, expected) in cases {
             let path = temp_path();
+            {
+                let mut seed = FileMemoryStore::new(&path).unwrap();
+                seed.write(record(1, 0, 10)).unwrap();
+                seed.consolidate(1).unwrap();
+            }
+            let before = std::fs::read_to_string(&path).unwrap();
             let mut store = FileMemoryStore::with_faults(&path, mode).unwrap();
             assert_eq!(store.recall(1, 0, 10), Err(expected));
             assert_eq!(store.replay(0), Err(expected));
             assert_eq!(store.consolidate(7), Err(expected));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
             let _ = std::fs::remove_file(&path);
         }
     }

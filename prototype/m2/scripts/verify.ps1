@@ -16,6 +16,8 @@ cargo run --release -p fasti-bench -- --mode ports --iterations 2000
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 cargo run --release -p fasti-bench -- --mode memory --iterations 2000
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+cargo run --release -p fasti-bench -- --mode maintenance --iterations 100
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 python .\scripts\bench-python-ipc.py --self-test
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 python .\scripts\bench-python-ipc.py --iterations 1000 --warmup 100
