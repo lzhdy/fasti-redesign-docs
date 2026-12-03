@@ -143,7 +143,7 @@ SomaticState 增加唯一写入方法 `record_reflex_snapshot(current_action, re
 
 ## 6. 收口记录
 
-- 代码提交：待填。
+- 代码提交：`0398a9f9851c6f5ce13b7d9b666eee1c3acd81d0`。
 - 文档提交：待填。
 - 本地验证：Rust 1.100.1 下 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace -- --nocapture`、`cargo build --workspace --all-targets` 均通过；完整测试日志保存到主项目目录 `m29-full-test-output.txt`。
 - 远端 CI：待填。

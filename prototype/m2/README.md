@@ -50,6 +50,7 @@ prototype/m2/
 │   │   │   ├── clock.rs       逻辑时钟、事件序号、因果父节点
 │   │   │   ├── bus.rs         有界非阻塞事件通道
 │   │   │   ├── world_boundary.rs M27 世界边界、外部信封、有界输入/输出队列
+│   │   │   ├── neural.rs       M29 有界神经订阅、调质、唤醒、显著性与反射裁决
 │   │   │   ├── scheduler.rs   L0–L6 多速率调度
 │   │   │   ├── somatic.rs     躯体状态单一写者
 │   │   │   ├── endocrine.rs   HPA/HPT/社会通道慢变量
@@ -59,7 +60,7 @@ prototype/m2/
 │   │   │   ├── goal_store.rs  目标存储端口、文件 journal 与快照
 │   │   │   ├── memory.rs      有界内存记忆与类型索引
 │   │   │   ├── ports.rs       内存/文件/故障注入端口适配
-│   │   │   ├── port_contracts.rs  M26 九类端口元数据、trait、内存假实现与现有状态适配器
+│   │   │   ├── port_contracts.rs  九类端口元数据、trait、测试适配器与现有状态适配器
 │   │   │   ├── action.rs      行动候选与门控
 │   │   │   ├── attention.rs   Appraisal、有界注意工作记忆与进展见证
 │   │   │   ├── decision.rs    八账本决策、受限短程规划、仲裁与种子探索
@@ -87,7 +88,7 @@ prototype/m2/
 │       └── tests/autonomy_tests.rs 确定性重放、恢复、故障注入、学习有效性与预算测试
 ├── benchmarks/                实机基准报告与原始输出
 ├── deploy/systemd/            内置监督器与 systemd 外部监督部署样例
-├── docs/                      运维手册、M26–M28 工单与阶段收口记录
+├── docs/                      运维手册、M26–M29 工单与阶段收口记录
 └── scripts/                   Windows/Linux 验证、soak、Python IPC、维护进程基准与 M19 故障演练脚本
 ```
 
@@ -510,7 +511,7 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 【实读】新增 `tests/world_boundary_tests.rs`，覆盖他者/观察者信封、非法输入不进总线/审计、旧数值 `try_*` API 边界错误不 panic、授权动作经输出边界、畸形动作拒绝和源码静态依赖禁区；M24 门控测试补充断言二次门控拒绝时输出队列为空。全量 `cargo fmt --all -- --check` 与 `cargo test --workspace` 通过：253 项测试、0 失败、0 跳过；Rust 1.75 兼容问题和监督器 clean-exit stdout 竞态修复后，代码收口远端 GitHub Actions run `47101495190` 通过。
 
-【工程约束】当前 WorldBoundary 不是网络服务、硬件驱动、自然语言入口、多写者队列或认证边界；Other/Observer 只是外部角色信封，不代表他者心智、关系历史或自我模型已经落地。NeuralPort 与 SelfSocialPort 仍为 🔌 占位。
+【工程约束】当前 WorldBoundary 不是网络服务、硬件驱动、自然语言入口、多写者队列或认证边界；Other/Observer 只是外部角色信封，不代表他者心智、关系历史或自我模型已经落地。M27 收口时 NeuralPort 与 SelfSocialPort 仍为 🔌 占位；其中 NeuralPort 已在 M29 接入确定性 NeuralPlane，SelfSocialPort 仍保留占位。
 
 ## M28 MotivationPort 依据审计与目标提议下沉（2026-12-03）
 
@@ -521,6 +522,16 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】新增 `tests/m28_motivation_tests.rs` 5 项集成测试，覆盖内部驱动依据、IdleExploration、ActionOutcome 后续目标去重、容量错误审计和文件存储 code=4 恢复；动机单元/端口测试扩展到 11 项，autonomy 报告新增 IdleExploration/InternalDrive 来源统计。M28 历史收口时 Rust 1.75 与当前稳定工具链均通过 fmt 和 workspace 全量测试，远端 Ubuntu/Rust 1.75 代码收口 run `47114113861` 通过；工具链策略迁移后，Rust 1.100.1 已复验同样 267 项、0 失败、0 跳过。
 
 【工程约束】M28 的依据仍只是确定性四区水位和真实沙箱反馈，不包含记忆叙事、关系事件、持久价值账本、长期承诺权衡、自我模型或自然语言意图；`IdleExploration` 是验收 harness 的非内生空闲来源，不宣称好奇心或人格偏好已经形成。
+
+## M29 NeuralPlane 订阅隔离、反射弧与四类调质（2026-12-03）
+
+【实读】M29 工单见 [`docs/M29-WORK-ORDERS.md`](docs/M29-WORK-ORDERS.md)。新增 `crates/fasti-core/src/neural.rs`，以确定性有界邮箱替代不可重放的闭包回调：最多 64 个订阅者，每个订阅者邮箱容量 64，按事件 kind 投递；handler 显式故障或邮箱满生成 `NeuralFault`，Runtime 转写为 `KIND_NEURAL_HANDLER_FAULT`，其他健康订阅者继续收信。
+
+【实读】NeuralPlane 维护多巴胺、5-羟色胺、去甲肾上腺素、乙酰胆碱四类 `[0,10000] bp` 工程参数，以及交感、副交感和唤醒状态；默认基线均为 5000，反射后分别切换到冻结值，并按固定步长回基线。威胁达到 5000 bp 记录显著性，达到 8000 bp 触发固定 `MitigateThreat` 反射裁决。Runtime 高威胁路径记录 salience、四类 mode broadcast、autonomic changed、somatic changed 和 neural reflex 后直接入动作总线，本次不调用 `DecisionEngine`；动作仍经过首次 ActionGate、沙箱前二次门控、沙箱学习提交和 WorldBoundary 输出。
+
+【实读】新增 `tests/m29_neural_tests.rs` 6 项集成测试，覆盖反射短路、沙箱门控和 Threat 水位下降、低威胁继续走高层决策、handler/邮箱故障隔离、双 Runtime 确定性重放和静态依赖禁区；`neural.rs` 内另有 7 项单元测试。契约测试更新为 SelfSocialPort 是唯一行级 🔌 占位，NeuralPort 在当前确定性 L1 契约内标 Implemented。全量 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace -- --nocapture` 和 `cargo build --workspace --all-targets` 通过：280 项测试、0 失败、0 跳过。
+
+【工程约束】M29 不做神经元/离子通道生物物理仿真，不把调质解释成快乐、恐惧或爱等心理标签；调质尚未接入注意、决策、学习或记忆巩固权重。NeuralPlane 不持有长期记忆、关系历史、价值账本、自我模型或人格，也不接网络、线程、异步 worker、真实硬件或磁盘存储，因此组件注册表将其记为 🟡 部分承载而非 ✅ 完整实物。
 
 ## Rust 工具链策略（2026-12-03）
 
