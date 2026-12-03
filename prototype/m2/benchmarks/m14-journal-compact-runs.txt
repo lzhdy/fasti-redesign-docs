@@ -1,0 +1,27 @@
+=== M14 compaction round 1 ===
+    Finished `release` profile [optimized] target(s) in 0.10s
+     Running `target/release/fasti-bench --mode maintenance-journal-compact --iterations 20 --journal-tasks 50000`
+FasTI M14 maintenance journal compaction benchmark
+iterations=20 tasks=50000 records=256
+maintenance_journal_compact_open_before: count=20 p50=5062.059us p95=6551.538us p99=6551.538us p99.9=6551.538us max=6811.407us throughput=188/s
+maintenance_journal_compact_open_after: count=20 p50=37.276us p95=42.699us p99=42.699us p99.9=42.699us max=66.135us throughput=25337/s
+maintenance_journal_compact_old_id_accept: count=20 p50=0.189us p95=0.212us p99=0.212us p99.9=0.212us max=0.833us throughput=3825555/s
+maintenance_journal_compact_summary: before_bytes=777809 after_bytes=27 compaction_us=1520.327 open_p99_ratio=0.01x
+=== M14 compaction round 2 ===
+    Finished `release` profile [optimized] target(s) in 0.09s
+     Running `target/release/fasti-bench --mode maintenance-journal-compact --iterations 20 --journal-tasks 50000`
+FasTI M14 maintenance journal compaction benchmark
+iterations=20 tasks=50000 records=256
+maintenance_journal_compact_open_before: count=20 p50=5062.551us p95=6536.915us p99=6536.915us p99.9=6536.915us max=6969.678us throughput=186/s
+maintenance_journal_compact_open_after: count=20 p50=37.688us p95=49.074us p99=49.074us p99.9=49.074us max=58.711us throughput=25291/s
+maintenance_journal_compact_old_id_accept: count=20 p50=0.189us p95=0.201us p99=0.201us p99.9=0.201us max=0.770us throughput=3879728/s
+maintenance_journal_compact_summary: before_bytes=777809 after_bytes=27 compaction_us=1181.259 open_p99_ratio=0.01x
+=== M14 compaction round 3 ===
+    Finished `release` profile [optimized] target(s) in 0.08s
+     Running `target/release/fasti-bench --mode maintenance-journal-compact --iterations 20 --journal-tasks 50000`
+FasTI M14 maintenance journal compaction benchmark
+iterations=20 tasks=50000 records=256
+maintenance_journal_compact_open_before: count=20 p50=5066.882us p95=5713.172us p99=5713.172us p99.9=5713.172us max=6192.454us throughput=191/s
+maintenance_journal_compact_open_after: count=20 p50=37.680us p95=43.565us p99=43.565us p99.9=43.565us max=66.437us throughput=25239/s
+maintenance_journal_compact_old_id_accept: count=20 p50=0.191us p95=0.200us p99=0.200us p99.9=0.200us max=0.779us throughput=3858025/s
+maintenance_journal_compact_summary: before_bytes=777809 after_bytes=27 compaction_us=3920.302 open_p99_ratio=0.01x

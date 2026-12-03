@@ -34,6 +34,7 @@ struct BenchArgs {
     max_batch: usize,
     batch_size: usize,
     preload_percent: usize,
+    journal_tasks: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +51,7 @@ enum Mode {
     Maintenance,
     MaintenanceBatch,
     MaintenanceJournal,
+    MaintenanceJournalCompact,
 }
 
 impl Default for BenchArgs {
@@ -64,6 +66,7 @@ impl Default for BenchArgs {
             max_batch: 64,
             batch_size: 32,
             preload_percent: 0,
+            journal_tasks: 50_000,
         }
     }
 }
@@ -579,6 +582,109 @@ fn bench_maintenance_journal(batches: usize, batch_size: usize) {
     );
 }
 
+fn bench_maintenance_journal_compact(iterations: usize, tasks: u64) {
+    assert!(iterations > 0, "iterations must be > 0");
+    assert!(tasks > 0, "journal-tasks must be > 0");
+    const RECORDS: u32 = 256;
+    let path = std::env::temp_dir().join(format!(
+        "fasti-maintenance-journal-compact-{}.txt",
+        std::process::id()
+    ));
+    let sidecar = std::env::temp_dir().join(format!(
+        "fasti-maintenance-journal-compact-{}.txt.tasks",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&sidecar);
+
+    let mut memory_text = format!("FASTI-MEMORY-V2,{tasks}\n");
+    for id in 0..RECORDS {
+        let record = port_record(id);
+        memory_text.push_str(&format!(
+            "{},{},{},{},{}\n",
+            record.id, record.time_ns, record.kind, record.content, record.strength_bp
+        ));
+    }
+    std::fs::write(&path, memory_text).unwrap();
+    let mut journal_text = String::from("FASTI-MAINTENANCE-V1\n");
+    for task_id in 1..=tasks {
+        journal_text.push_str(&format!("A,{task_id}\nC,{task_id}\n"));
+    }
+    std::fs::write(&sidecar, journal_text).unwrap();
+    let before_bytes = std::fs::metadata(&sidecar).unwrap().len();
+
+    let mut before_samples = Vec::with_capacity(iterations);
+    let before_start = Instant::now();
+    for _ in 0..iterations {
+        let tick = Instant::now();
+        let store = FileMemoryStore::new(&path).unwrap();
+        black_box(store.pending_maintenance_tasks());
+        before_samples.push(tick.elapsed().as_nanos());
+    }
+    let before_elapsed = before_start.elapsed().as_nanos();
+
+    let mut store = FileMemoryStore::new(&path).unwrap();
+    let compact_start = Instant::now();
+    assert!(store.compact_maintenance_journal().unwrap());
+    let compact_ns = compact_start.elapsed().as_nanos();
+    let after_bytes = std::fs::metadata(&sidecar).unwrap().len();
+    assert!(store.pending_maintenance_tasks().is_empty());
+    assert_eq!(store.last_task_id(), tasks);
+    drop(store);
+
+    let mut after_samples = Vec::with_capacity(iterations);
+    let after_start = Instant::now();
+    for _ in 0..iterations {
+        let tick = Instant::now();
+        let store = FileMemoryStore::new(&path).unwrap();
+        black_box(store.pending_maintenance_tasks());
+        after_samples.push(tick.elapsed().as_nanos());
+    }
+    let after_elapsed = after_start.elapsed().as_nanos();
+
+    let mut store = FileMemoryStore::new(&path).unwrap();
+    let old_task_ids = (1..=tasks.min(128)).collect::<Vec<_>>();
+    let mut accept_samples = Vec::with_capacity(iterations);
+    let accept_start = Instant::now();
+    for _ in 0..iterations {
+        let tick = Instant::now();
+        store.accept_maintenance_batch(&old_task_ids).unwrap();
+        accept_samples.push(tick.elapsed().as_nanos());
+    }
+    let accept_elapsed = accept_start.elapsed().as_nanos();
+    drop(store);
+
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&sidecar);
+
+    let before_stats = summarize(before_samples, before_elapsed);
+    let after_stats = summarize(after_samples, after_elapsed);
+    let accept_stats = summarize(accept_samples, accept_elapsed);
+    println!("FasTI M14 maintenance journal compaction benchmark");
+    println!("iterations={iterations} tasks={tasks} records={RECORDS}");
+    println!(
+        "maintenance_journal_compact_open_before: {}",
+        format_stats_line(&before_stats)
+    );
+    println!(
+        "maintenance_journal_compact_open_after: {}",
+        format_stats_line(&after_stats)
+    );
+    println!(
+        "maintenance_journal_compact_old_id_accept: {}",
+        format_stats_line(&accept_stats)
+    );
+    println!(
+        "maintenance_journal_compact_summary: before_bytes={before_bytes} after_bytes={after_bytes} compaction_us={:.3} open_p99_ratio={:.2}x",
+        compact_ns as f64 / 1_000.0,
+        if before_stats.p99_ns == 0 {
+            0.0
+        } else {
+            after_stats.p99_ns as f64 / before_stats.p99_ns as f64
+        }
+    );
+}
+
 fn bench_memory(iterations: usize) {
     assert!(iterations > 0, "iterations must be > 0");
     const CAPACITY: usize = 4_096;
@@ -1034,6 +1140,7 @@ fn parse_args() -> BenchArgs {
                     "maintenance" => Mode::Maintenance,
                     "maintenance-batch" => Mode::MaintenanceBatch,
                     "maintenance-journal" => Mode::MaintenanceJournal,
+                    "maintenance-journal-compact" => Mode::MaintenanceJournalCompact,
                     other => panic!("unknown mode: {other}"),
                 };
                 index += 2;
@@ -1068,6 +1175,10 @@ fn parse_args() -> BenchArgs {
             }
             "--preload-percent" => {
                 parsed.preload_percent = value.parse().expect("invalid --preload-percent");
+                index += 2;
+            }
+            "--journal-tasks" => {
+                parsed.journal_tasks = value.parse().expect("invalid --journal-tasks");
                 index += 2;
             }
             other => panic!("unknown argument: {other}"),
@@ -1151,6 +1262,10 @@ fn main() {
         Mode::MaintenanceJournal => {
             let batches = args.iterations.unwrap_or(256);
             bench_maintenance_journal(batches, args.batch_size);
+        }
+        Mode::MaintenanceJournalCompact => {
+            let iterations = args.iterations.unwrap_or(20);
+            bench_maintenance_journal_compact(iterations, args.journal_tasks as u64);
         }
     }
 }

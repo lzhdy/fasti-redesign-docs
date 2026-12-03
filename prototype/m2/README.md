@@ -60,7 +60,7 @@ prototype/m2/
 │   │   │   └── runtime.rs     最小闭环组合根
 │   │   └── tests/             跨模块契约测试（含过载/断连/有界输出/真实进程崩溃）
 │   └── fasti-bench/
-│       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal 十二种基准模式
+│       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal/maintenance-journal-compact 十三种基准模式
 ├── benchmarks/                实机基准报告与原始输出
 └── scripts/                   Windows/Linux 验证、soak 与 Python IPC 基准脚本
 ```
@@ -138,6 +138,12 @@ cargo run --release -p fasti-bench -- --mode maintenance-batch --iterations 32 -
 
 ```powershell
 cargo run --release -p fasti-bench -- --mode maintenance-journal --iterations 128 --batch-size 8
+```
+
+维护日志压缩与规模基准：
+
+```powershell
+cargo run --release -p fasti-bench -- --mode maintenance-journal-compact --iterations 20 --journal-tasks 50000
 ```
 
 带内存高水位采样的 soak（Windows）：
@@ -275,6 +281,16 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】M13 只增加集成测试，不修改生产 API，不引入崩溃钩子、线程或异步 worker。全量 `verify.sh` 通过：51 项单元测试 + 15 项契约测试 + 4 项真实进程崩溃测试 + 5 项过载测试。原始输出见 `benchmarks/m13-crash-drill-runs.txt` 与 `benchmarks/m13-lifecycle-verify.txt`，报告见 `benchmarks/2026-12-03-m13-crash-drill.md`。
 
 【工程约束】M13 验证进程崩溃恢复，不宣称多写者并发、机器断电、父目录 fsync 或断电级持久化。ready 文件仅用于测试同步，不参与持久化语义。
+
+## M14 维护日志增长治理（2026-12-03）
+
+【实读】`MaintenanceJournal` 改为有序 `Vec` 加 `HashMap` 索引与 pending 计数，加载、接受和完成标记不再做全历史线性判重。新增 `FASTI-MAINTENANCE-V2,<watermark>` 格式，V1 保持向后兼容；水位以下 ID 视为已覆盖，水位以上已完成条目保留。
+
+【实读】压缩只在无 pending 时执行，目标水位取 journal 与记忆检查点的较大值；先写同目录临时文件并 `sync_all`，再原子 `rename`，失败时旧日志不变。接受新批次前若日志达到 1,024 条且无 pending，则自动压缩。关键实现见 `crates/fasti-core/src/ports.rs:260-483`、`ports.rs:613-622`。
+
+【实读】50,000 个已完成任务的日志从 777,809 字节降到 27 字节，重开 p99 从 5.713–6.552 ms 降到 0.043–0.049 ms。压缩前、压缩后真实子进程 `SIGKILL` 演练连续 3 轮通过；全量 verify 通过：56 项单元测试 + 15 项契约测试 + 6 项真实进程崩溃测试 + 5 项过载测试。
+
+【工程约束】文件端口仍不进入 L0/L1，只作为 L5 或独立维护进程的持久化边界。M14 不引入多写者协议，不宣称父目录 fsync、机器断电或文件系统掉数据后的持久性。报告见 `benchmarks/2026-12-03-m14-journal-compaction.md`，原始输出见 `benchmarks/m14-crash-drill-runs.txt`、`benchmarks/m14-journal-compact-runs.txt` 与 `benchmarks/m14-lifecycle-verify.txt`。
 
 ## 与 M1 的关系
 

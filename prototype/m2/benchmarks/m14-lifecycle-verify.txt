@@ -1,0 +1,192 @@
+   Compiling fasti-bench v0.1.0 (/home/user/fasti-redesign-docs/prototype/m2/crates/fasti-bench)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.92s
+     Running unittests src/main.rs (target/debug/build/fasti-bench/9ba6ef83d4334b5a/out/fasti_bench-9ba6ef83d4334b5a)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/fasti-core/f938ae0ae6ec4579/out/fasti_core-f938ae0ae6ec4579)
+
+running 56 tests
+test action::tests::allows_reversible_high_risk_action ... ok
+test action::tests::denies_irreversible_high_risk_action ... ok
+test audit::tests::audit_ring_is_bounded ... ok
+test bus::tests::bounded_channel_preserves_order ... ok
+test bus::tests::depth_tracks_publish_and_receive ... ok
+test bus::tests::disconnected_subscriber_returns_immediately ... ok
+test bus::tests::full_queue_does_not_block ... ok
+test clock::tests::event_ids_and_time_are_deterministic ... ok
+test endocrine::tests::rejects_negative_intensity ... ok
+test endocrine::tests::hpa_rises_and_decays ... ok
+test memory::tests::consolidation_increases_strength ... ok
+test memory::tests::batch_consolidation_is_capped ... ok
+test memory::tests::recall_filters_kind_and_time_and_returns_newest_first ... ok
+test memory::tests::capacity_is_bounded ... ok
+test memory::tests::zero_capacity_does_not_retain_records ... ok
+test memory::tests::recall_index_is_updated_on_eviction_and_restore ... ok
+test memory::tests::restore_rejects_invalid_records_without_mutating_history ... ok
+test motivation::tests::low_urgency_does_not_interrupt ... ok
+test memory::tests::restore_sorts_bounds_and_continues_ids ... ok
+test motivation::tests::pressure_is_bounded ... ok
+test ports::tests::faulting_store_injects_all_failure_modes ... ok
+test ports::tests::batch_consolidation_rejects_zero_without_partial_apply ... ok
+test ports::tests::batch_consolidation_matches_sequential_semantics ... ok
+test ports::tests::file_maintenance_tasks_survive_reopen_and_upgrade_v1 ... ok
+test ports::tests::file_atomic_replace_failure_preserves_checkpoint_and_allows_retry ... ok
+test ports::tests::file_batch_failure_rolls_back_and_retries ... ok
+test ports::tests::file_store_accept_is_idempotent_and_rejects_zero_atomically ... ok
+test ports::tests::file_store_does_not_hide_complete_corruption_with_torn_tail ... ok
+test ports::tests::file_store_empty_journal_is_reinitialized_with_header ... ok
+test ports::tests::file_store_ignores_stale_atomic_temp_file ... ok
+test ports::tests::file_store_accepts_and_resumes_pending_maintenance_tasks ... ok
+test ports::tests::file_store_injects_timeout_and_partial_write ... ok
+test ports::tests::file_store_journal_compaction_refuses_pending_work ... ok
+test ports::tests::file_store_journal_compaction_failure_preserves_old_file ... ok
+test ports::tests::file_store_accept_compacts_after_threshold ... ok
+test ports::tests::file_store_journal_compaction_retains_uncovered_completed_entries ... ok
+test ports::tests::file_store_injects_faults_into_read_and_consolidate ... ok
+test ports::tests::file_store_journal_recovers_torn_tail_and_rejects_complete_corruption ... ok
+test ports::tests::file_store_reports_corrupted_line ... ok
+test ports::tests::file_store_reports_corrupted_v2_checkpoint ... ok
+test ports::tests::file_store_recovers_torn_tail_on_load ... ok
+test ports::tests::file_store_partial_append_rolls_back_to_previous_length ... ok
+test ports::tests::file_store_journal_compacts_completed_tasks_to_checkpoint ... ok
+test ports::tests::in_memory_store_writes_replays_and_consolidates ... ok
+test ports::tests::maintenance_tasks_require_nonzero_ids_and_are_idempotent ... ok
+test ports::tests::file_store_resume_after_commit_before_completion_is_idempotent ... ok
+test runtime::tests::same_script_is_deterministic ... ok
+test ports::tests::file_store_resume_reports_journal_failure_without_losing_outcome ... ok
+test runtime::tests::world_event_runs_minimal_closed_loop ... ok
+test ports::tests::file_store_round_trips_and_loads_existing_file ... ok
+test runtime::tests::tick_degrades_budget_above_high_watermark ... ok
+test scheduler::tests::fast_lane_fires_more_often ... ok
+test scheduler::tests::lanes_fire_in_priority_order ... ok
+test runtime::tests::tick_uses_l0_budget_and_reports_queue_depth ... ok
+test somatic::tests::consumes_energy_through_single_writer ... ok
+test somatic::tests::rejects_out_of_range_values ... ok
+
+test result: ok. 56 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/contract_tests.rs (target/debug/build/fasti-core/120c4b80cba2bf8b/out/contract_tests-120c4b80cba2bf8b)
+
+running 15 tests
+test runtime_batch_failure_does_not_change_hot_memory ... ok
+test runtime_does_not_consolidate_hot_memory_when_port_fails ... ok
+test bounded_bus_preserves_event_order ... ok
+test runtime_isolates_port_failure_and_records_audit_fault ... ok
+test runtime_isolates_maintenance_fault_matrix ... ok
+test runtime_isolates_restore_and_replay_faults ... ok
+test runtime_rejects_zero_maintenance_task_ids ... ok
+test runtime_replay_is_deterministic ... ok
+test runtime_replay_reads_port_and_audits_result ... ok
+test runtime_consolidates_port_before_hot_memory ... ok
+test runtime_isolates_timeout_and_partial_write_faults ... ok
+test runtime_batch_consolidation_updates_hot_memory_by_applied_tasks ... ok
+test runtime_writes_through_injected_file_port ... ok
+test runtime_restores_file_memory_and_continues_ids ... ok
+test runtime_resumes_pending_maintenance_after_restart ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/crash_recovery_tests.rs (target/debug/build/fasti-core/bf8cae68ed310bf4/out/crash_recovery_tests-bf8cae68ed310bf4)
+
+running 6 tests
+test crash_after_journal_compaction_keeps_compact_state ... ok
+test crash_after_completion_has_no_pending_work ... ok
+test crash_drill_child ... ok
+test crash_after_commit_before_completion_is_idempotent ... ok
+test crash_after_accept_resumes_once ... ok
+test crash_before_journal_compaction_recovers_and_compacts ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests/overload_tests.rs (target/debug/build/fasti-core/54238b3233764624/out/overload_tests-54238b3233764624)
+
+running 5 tests
+test inject_world_event_returns_the_event_even_when_the_queue_is_full ... ok
+test drain_outputs_returns_only_the_bounded_batch ... ok
+test output_queue_is_bounded_and_reports_overflow ... ok
+test overload_reports_drops_without_blocking ... ok
+test pump_batch_limits_events_handled_per_call ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests fasti_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+    Finished `release` profile [optimized] target(s) in 0.10s
+     Running `target/release/fasti-bench --iterations 200000`
+FasTI M2/M3 microbenchmark
+iterations=200000
+bus_roundtrip: count=200000 p50=0.063us p95=0.077us p99=0.084us p99.9=0.099us max=14.164us throughput=9596531/s
+runtime_closed_loop: count=200000 p50=0.280us p95=0.409us p99=0.562us p99.9=1.238us max=19.291us throughput=2896637/s
+scheduler_poll: count=200000 p50=0.028us p95=0.030us p99=0.047us p99.9=0.059us max=15.188us throughput=16289285/s
+    Finished `release` profile [optimized] target(s) in 0.09s
+     Running `target/release/fasti-bench --mode burst --iterations 1000 --burst-size 128 --bus-capacity 32`
+FasTI M3 burst benchmark
+burst_config: bursts=1000 burst_size=128 bus_capacity=32 accepted=32000 dropped=96000 drop_ratio=0.7500 drained=32000
+burst_inject: count=128000 p50=0.051us p95=0.065us p99=0.074us p99.9=0.155us max=20.350us throughput=6172517/s
+burst_pump: count=1000 p50=8.140us p95=10.802us p99=15.600us p99.9=24.827us max=28.535us throughput=48223/s
+burst_runtime: injected=128000 enqueued=32000 dropped=96000 handled=64000 actions_enqueued=32000 actions_dropped=0 outputs_dropped=0 scheduler_ticks=0 overload_ticks=0 memory_writes=32000 memory_write_failures=0 memory_recalls=0 memory_replays=0 memory_replay_failures=0 memory_restores=0 memory_restore_failures=0 memory_consolidations=0 memory_consolidation_failures=0 memory_consolidation_duplicates=0 memory_consolidation_batches=0 memory_consolidation_batch_failures=0 memory_maintenance_journal_failures=0
+    Finished `release` profile [optimized] target(s) in 0.09s
+     Running `target/release/fasti-bench --mode concurrent --producers 4 --iterations 10000 --bus-capacity 256 --max-batch 64`
+FasTI M5 concurrent benchmark
+concurrent_config: producers=4 events_per_producer=10000 bus_capacity=256 max_batch=64 accepted=40000 dropped=0 drop_ratio=0.0000 handled=40000 drained=40000
+concurrent_pump: count=1142 p50=11.255us p95=23.487us p99=25.921us p99.9=31.366us max=34.552us throughput=81131/s
+concurrent_runtime: injected=0 enqueued=0 dropped=0 handled=40000 actions_enqueued=0 actions_dropped=0 outputs_dropped=0 scheduler_ticks=0 overload_ticks=0 memory_writes=0 memory_write_failures=0 memory_recalls=0 memory_replays=0 memory_replay_failures=0 memory_restores=0 memory_restore_failures=0 memory_consolidations=0 memory_consolidation_failures=0 memory_consolidation_duplicates=0 memory_consolidation_batches=0 memory_consolidation_batch_failures=0 memory_maintenance_journal_failures=0
+    Finished `release` profile [optimized] target(s) in 0.10s
+     Running `target/release/fasti-bench --mode scheduled --iterations 10000 --burst-size 64 --bus-capacity 1024 --preload-percent 80`
+FasTI M6 scheduled benchmark
+scheduled_config: ticks=10000 events_per_tick=64 bus_capacity=1024 preload_percent=80 preload=819 handled=640000 degraded_ticks=10000 queue_peak=883 queue_len=819
+scheduled_tick: count=10000 p50=1.467us p95=1.854us p99=1.905us p99.9=8.894us max=13.572us throughput=368526/s
+scheduled_runtime: injected=0 enqueued=0 dropped=0 handled=640000 actions_enqueued=0 actions_dropped=0 outputs_dropped=0 scheduler_ticks=10000 overload_ticks=10000 memory_writes=0 memory_write_failures=0 memory_recalls=0 memory_replays=0 memory_replay_failures=0 memory_restores=0 memory_restore_failures=0 memory_consolidations=0 memory_consolidation_failures=0 memory_consolidation_duplicates=0 memory_consolidation_batches=0 memory_consolidation_batch_failures=0 memory_maintenance_journal_failures=0
+    Finished `release` profile [optimized] target(s) in 0.10s
+     Running `target/release/fasti-bench --mode ports --iterations 2000`
+FasTI M7 port write benchmark
+iterations=2000
+port_memory_write: count=2000 p50=0.027us p95=0.028us p99=0.030us p99.9=1.231us max=1.246us throughput=14536785/s
+port_file_write: count=2000 p50=162.109us p95=206.637us p99=265.759us p99.9=1026.046us max=2257.116us throughput=5804/s
+port_summary: file_p99_ratio=8858.6x memory_p99_ns=30 file_p99_ns=265759 file_max_ns=2257116
+    Finished `release` profile [optimized] target(s) in 0.08s
+     Running `target/release/fasti-bench --mode memory --iterations 2000`
+FasTI M8 memory recall benchmark
+memory_config: capacity=4096 iterations=2000 limit=8
+memory_recall: count=2000 p50=0.417us p95=0.533us p99=0.664us p99.9=6.430us max=14.177us throughput=2073398/s
+    Finished `release` profile [optimized] target(s) in 0.08s
+     Running `target/release/fasti-bench --mode maintenance --iterations 100`
+FasTI M9 maintenance benchmark
+iterations=100 records=256
+maintenance_memory_consolidate: count=100 p50=0.230us p95=0.233us p99=0.294us p99.9=0.294us max=0.531us throughput=3726199/s
+maintenance_file_consolidate: count=100 p50=2023.737us p95=2186.311us p99=2230.459us p99.9=2230.459us max=2312.441us throughput=490/s
+maintenance_file_duplicate: count=100 p50=0.038us p95=0.040us p99=0.041us p99.9=0.041us max=0.423us throughput=13315579/s
+maintenance_summary: file_p99_ratio=7586.6x duplicate_p99_ratio=54401.44x
+    Finished `release` profile [optimized] target(s) in 0.12s
+     Running `target/release/fasti-bench --mode maintenance-batch --iterations 20 --batch-size 8`
+FasTI M10 maintenance batch benchmark
+batches=20 batch_size=8 tasks=160 records=256
+maintenance_batch_memory: count=20 p50=0.259us p95=0.326us p99=0.326us p99.9=0.326us max=0.930us throughput=2569043/s
+maintenance_batch_file: count=20 p50=2054.420us p95=2156.489us p99=2156.489us p99.9=2156.489us max=2179.686us throughput=483/s
+maintenance_batch_file_duplicate: count=20 p50=0.112us p95=0.177us p99=0.177us p99.9=0.177us max=7.035us throughput=1999000/s
+maintenance_batch_summary: file_p99_ratio=6615.0x file_per_task_p99_us=269.561 duplicate_per_task_p99_us=0.022 file_tasks_per_sec=3864
+    Finished `release` profile [optimized] target(s) in 0.09s
+     Running `target/release/fasti-bench --mode maintenance-journal --iterations 20 --batch-size 8`
+FasTI M12 maintenance journal benchmark
+batches=20 batch_size=8 tasks=160 records=256
+maintenance_journal_direct: count=20 p50=1988.060us p95=2081.292us p99=2081.292us p99.9=2081.292us max=2082.090us throughput=499/s
+maintenance_journal_accept_resume: count=20 p50=2423.408us p95=2508.348us p99=2508.348us p99.9=2508.348us max=2565.950us throughput=412/s
+maintenance_journal_summary: p99_ratio=1.21x per_task_p99_us=313.543 tasks_per_sec=3296
+    Finished `release` profile [optimized] target(s) in 0.12s
+     Running `target/release/fasti-bench --mode maintenance-journal-compact --iterations 20 --journal-tasks 50000`
+FasTI M14 maintenance journal compaction benchmark
+iterations=20 tasks=50000 records=256
+maintenance_journal_compact_open_before: count=20 p50=5157.119us p95=7395.004us p99=7395.004us p99.9=7395.004us max=11100.729us throughput=175/s
+maintenance_journal_compact_open_after: count=20 p50=38.030us p95=51.675us p99=51.675us p99.9=51.675us max=60.329us throughput=24705/s
+maintenance_journal_compact_old_id_accept: count=20 p50=0.185us p95=0.276us p99=0.276us p99.9=0.276us max=0.694us throughput=1866020/s
+maintenance_journal_compact_summary: before_bytes=777809 after_bytes=27 compaction_us=1001.733 open_p99_ratio=0.01x
+self-test: ok
+FasTI Python -> Rust IPC benchmark
+count=1000 p50=17.424us p95=20.537us p99=25.018us p99.9=30.252us max=32.051us throughput=57169/s
