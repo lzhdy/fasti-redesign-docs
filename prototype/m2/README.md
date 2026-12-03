@@ -57,7 +57,7 @@ prototype/m2/
 │   │   │   ├── neural.rs       M29 有界神经订阅、调质、唤醒、显著性与反射裁决
 │   │   │   ├── scheduler.rs   L0–L6 多速率调度
 │   │   │   ├── somatic.rs     躯体状态单一写者、内感受调节与 Thermal 不可用接口位
-│   │   │   ├── endocrine.rs   HPA/HPT/社会通道慢变量
+│   │   │   ├── endocrine.rs   HPA/HPT/Social 慢变量、慢性基线与参数反馈
 │   │   │   ├── motivation.rs  压力与自我打断
 │   │   │   ├── drive.rs       有界内生驱动状态
 │   │   │   ├── goal.rs        持久目标账本与生命周期
@@ -546,6 +546,16 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】新增 `tests/m30_somatic_tests.rs` 5 项集成测试，覆盖动作疲劳、失败损伤、Maintain 修复、无进展睡眠恢复、维护债睡眠窗、睡眠窗下高威胁反射仍入总线、Thermal 不可用和双 Runtime 重放；somatic/attention/decision 单元测试同步扩展。全量 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace -- --nocapture` 和 `cargo build --workspace --all-targets` 通过：292 项测试、0 失败、0 跳过。
 
 【工程约束】M30 的疲劳、睡眠压力和完整性只是确定性工程阈值，不模拟疼痛、困意、情绪感受、主观身体体验或生物物理代谢；低完整性/高疲劳门控只约束高层决策，不阻断 M29 高威胁保护反射，也不替代 ActionGate 最终安全门。没有真实传感器或可验证 CPU/设备热代理前，不得恢复伪 thermal 数值。
+
+## M31 内分泌慢变量反馈闭环（2026-12-03）
+
+【实读】M31 工单见 [`docs/M31-WORK-ORDERS.md`](docs/M31-WORK-ORDERS.md)。`EndocrineState` 在 HPA、HPT、Social 三通道活动值之外增加慢性基线、触发/推进报告和 `[0,10000] bp` 映射；活动值按独立时间常数衰减，慢性基线只小幅吸收触发、有界饱和并缓慢回稳态，单次事件不能永久改写基线。外部 EndocrinePort 只提供快照、合法非负触发和逻辑时间推进，HPT 内部调节与睡眠回稳不对外部暴露。
+
+【实读】Runtime 将 HPA 接到威胁注意偏置、高层风险阈值和威胁记忆初始强度；HPT 接到通用唤醒、学习 EMA、动作疲劳速率和睡眠恢复速率；Social 只接受 WorldBoundary 校验后的 Other 信封，在没有关系历史和他者模型时只收紧风险阈值。高威胁反射仍在高层 Attention/Decision 之前返回，但反射前内分泌参数会先更新，因此 HPT 可影响当次反射疲劳；Maintain 维护动作豁免内分泌高层风险阻断，ActionGate、WorldBoundary、SomaticProtection 和沙箱二次门保持不变。
+
+【实读】新增 `tests/m31_endocrine_tests.rs` 7 项集成测试，覆盖 Other 信封守卫、HPA 注意/记忆、advance 审计、HPT 疲劳/学习、反射旁路、睡眠恢复和双 Runtime 重放；端口契约测试显式校验触发报告前后值和 InvalidInput 映射。全量 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace --no-fail-fast -- --test-threads=1` 和 `cargo build --workspace --all-targets` 通过：308 项测试、0 失败、0 跳过。
+
+【工程约束】M31 不模拟真实激素分子、腺体或生物传感，不输出心理标签、人格结论或关系评价；Social 不是关系亲近度，也没有关系历史。Learning/Memory 的磁盘 DTO 和 journal 格式保持不变，HPG 与完整昼夜轴仍未实现。
 
 ## Rust 工具链策略（2026-12-03）
 

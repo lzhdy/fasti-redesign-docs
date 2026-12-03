@@ -179,7 +179,7 @@ cargo build --workspace --all-targets
 
 ## 6. 收口记录
 
-- 代码提交：待填。
+- 代码提交：`a4588709643b3999ea6205475df51150214cd5b9`。
 - 文档提交：待填。
 - 本地验证：通过。`cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace --no-fail-fast -- --test-threads=1`、`cargo build --workspace --all-targets` 均通过。
 - 远端 CI：待填。
