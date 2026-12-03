@@ -1,6 +1,6 @@
 # M26 工单拆分：端口契约补齐 + 第一版 CI
 
-> M26 收口记录（2026-12-03）：`.github/workflows/ci.yml` 已建立并推送 Linux fmt/test 第一版 CI；推送 workflow 文件需 GitHub OAuth `workflow` scope，授权完成后已随 main 发布。`port_contracts.rs` 已落九类端口元数据、占位假实现和现有状态适配器；`contract_tests.rs` 已补写者隔离、依赖边界、审计只读与占位语义检查。本地 `cargo fmt --all -- --check` 通过，M26 当轮 `cargo test --workspace` 为 242 项通过、0 失败；M27 后远端 Rust 1.75 CI 经兼容修复 `283fbe5` 与监督器 clean-exit 管道竞态修复 `12502e1` 后，在最终 run `47101495190` 通过。World/Neural/SelfSocial 中仅 WorldPort 在 M27 按进程内内存边界升级，Neural/SelfSocial 仍为 🔌 占位，不代表 M29/M35/M36 实体语义已完成。
+> M26 收口记录（2026-12-03）：`.github/workflows/ci.yml` 已建立并推送 Linux fmt/test 第一版 CI；推送 workflow 文件需 GitHub OAuth `workflow` scope，授权完成后已随 main 发布。`port_contracts.rs` 已落九类端口元数据、占位假实现和现有状态适配器；`contract_tests.rs` 已补写者隔离、依赖边界、审计只读与占位语义检查。本地 `cargo fmt --all -- --check` 通过，M26 当轮 `cargo test --workspace` 为 242 项通过、0 失败；M27 后远端 Rust 1.75 CI 经兼容修复 `283fbe5` 与监督器 clean-exit 管道竞态修复 `12502e1` 后，在代码收口 run `47101495190` 通过。World/Neural/SelfSocial 中仅 WorldPort 在 M27 按进程内内存边界升级，Neural/SelfSocial 仍为 🔌 占位，不代表 M29/M35/M36 实体语义已完成。
 
 - 前置基线：`e0b3ab9db6156aa2aac80765cec4ff9ffced27a4`
 - 前置注册表：`docs/component-registry.md`
@@ -141,7 +141,7 @@
 - 修复提交 `283fbe5` 仅移除这两个运行时方法的 `const` 标注，不改变门控阈值、payload 编码或测试语义。
 - 后续 run `47099648145` 暴露监督器 clean-exit 管道竞态：worker 进程退出与 stdout 读取线程转发最后一行之间存在顺序竞争，极端调度下客户端会先读到 EOF。
 - 修复提交 `12502e1` 保存 worker 输出线程句柄，在监督器 clean exit 前 join 输出线程并排空通道中剩余响应，避免丢失 `ok\tbye`。
-- 本地用 Rust 1.75 与当前稳定工具链分别复验 fmt/test 通过，监督器进程测试连续 10 轮通过；最终远端 run `47101495190` 已通过。
+- 本地用 Rust 1.75 与当前稳定工具链分别复验 fmt/test 通过，监督器进程测试连续 10 轮通过；代码收口远端 run `47101495190` 已通过。
 
 ## 5. M26.5 注册表与文档回写
 
