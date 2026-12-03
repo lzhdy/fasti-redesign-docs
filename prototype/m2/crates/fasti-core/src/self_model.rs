@@ -408,3 +408,61 @@ impl SelfModel {
             .max(memory_water.unwrap_or(0))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::MemoryKind;
+
+    #[test]
+    fn zero_evidence_or_parent_revision_is_rejected() {
+        let mut model = SelfModel::new();
+
+        assert!(!model.record_decision_action(ActionKind::Observe, Some(1), 0, 7, 10));
+        assert!(!model.record_decision_action(ActionKind::Observe, Some(1), 8, 0, 10));
+
+        let snapshot = model.snapshot();
+        assert_eq!(snapshot.continuity_version, 0);
+        assert_eq!(snapshot.revision_version, 0);
+        assert!(snapshot.current_action.is_none());
+        assert!(snapshot.active_goal_ids.is_empty());
+        assert!(snapshot.capability_refs.is_empty());
+        assert!(snapshot.experience_refs.is_empty());
+    }
+
+    #[test]
+    fn rebuild_derives_refs_without_mutating_fact_sources() {
+        let mut model = SelfModel::new();
+        assert!(model.record_decision_action(ActionKind::AdvanceGoal, Some(1), 8, 7, 10));
+
+        let goals = GoalLedgerSnapshot::default();
+        let learning = LearningSnapshot::default();
+        let memories = [MemoryRecord {
+            id: 1,
+            time_ns: 10,
+            kind: MemoryKind::Episodic,
+            content: 10,
+            strength_bp: 5_000,
+            evidence_id: 20,
+            parent_event_id: 2,
+            relation_key: 0,
+        }];
+
+        let goals_before = goals.clone();
+        let learning_before = learning.clone();
+        let memories_before = memories;
+
+        model.rebuild(&goals, &learning, &memories);
+
+        assert_eq!(goals, goals_before);
+        assert_eq!(learning, learning_before);
+        assert_eq!(memories, memories_before);
+
+        let snapshot = model.snapshot();
+        assert_eq!(snapshot.continuity_version, 20);
+        assert_eq!(snapshot.revision_version, 20);
+        assert!(snapshot.current_action.is_none());
+        assert_eq!(snapshot.experience_refs.len(), 1);
+        assert_eq!(snapshot.experience_refs[0].evidence_id, 20);
+    }
+}
