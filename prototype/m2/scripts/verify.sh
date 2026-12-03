@@ -10,5 +10,6 @@ cargo run --release -p fasti-bench -- --mode scheduled --iterations 10000 --burs
 cargo run --release -p fasti-bench -- --mode ports --iterations 2000
 cargo run --release -p fasti-bench -- --mode memory --iterations 2000
 cargo run --release -p fasti-bench -- --mode maintenance --iterations 100
+cargo run --release -p fasti-bench -- --mode maintenance-batch --iterations 20 --batch-size 8
 python3 scripts/bench-python-ipc.py --self-test
 python3 scripts/bench-python-ipc.py --iterations 1000 --warmup 100

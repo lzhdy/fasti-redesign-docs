@@ -1,0 +1,120 @@
+
+=== round=1 batch_size=1 batches=4096 ===
+    Finished `release` profile [optimized] target(s) in 0.10s
+     Running `target/release/fasti-bench --mode maintenance-batch --iterations 4096 --batch-size 1`
+FasTI M10 maintenance batch benchmark
+batches=4096 batch_size=1 tasks=4096 records=256
+maintenance_batch_memory: count=4096 p50=0.243us p95=0.246us p99=0.286us p99.9=0.462us max=14.197us throughput=3372065/s
+maintenance_batch_file: count=4096 p50=1960.341us p95=2133.852us p99=3597.750us p99.9=10218.679us max=99102.337us throughput=484/s
+maintenance_batch_file_duplicate: count=4096 p50=0.101us p95=0.104us p99=0.106us p99.9=0.127us max=5.390us throughput=7123850/s
+maintenance_batch_summary: file_p99_ratio=12579.5x file_per_task_p99_us=3597.750 duplicate_per_task_p99_us=0.106 file_tasks_per_sec=484
+
+=== round=1 batch_size=8 batches=512 ===
+    Finished `release` profile [optimized] target(s) in 0.10s
+     Running `target/release/fasti-bench --mode maintenance-batch --iterations 512 --batch-size 8`
+FasTI M10 maintenance batch benchmark
+batches=512 batch_size=8 tasks=4096 records=256
+maintenance_batch_memory: count=512 p50=0.259us p95=0.265us p99=0.267us p99.9=0.428us max=0.511us throughput=3268975/s
+maintenance_batch_file: count=512 p50=2067.676us p95=2412.681us p99=3245.115us p99.9=14061.700us max=19226.144us throughput=452/s
+maintenance_batch_file_duplicate: count=512 p50=0.111us p95=0.115us p99=0.131us p99.9=0.192us max=1.078us throughput=6754528/s
+maintenance_batch_summary: file_p99_ratio=12154.0x file_per_task_p99_us=405.639 duplicate_per_task_p99_us=0.016 file_tasks_per_sec=3612
+
+=== round=1 batch_size=32 batches=128 ===
+    Finished `release` profile [optimized] target(s) in 0.09s
+     Running `target/release/fasti-bench --mode maintenance-batch --iterations 128 --batch-size 32`
+FasTI M10 maintenance batch benchmark
+batches=128 batch_size=32 tasks=4096 records=256
+maintenance_batch_memory: count=128 p50=0.327us p95=0.336us p99=0.353us p99.9=0.373us max=1.414us throughput=2548278/s
+maintenance_batch_file: count=128 p50=2041.155us p95=2217.429us p99=2983.385us p99.9=3052.260us max=6232.594us throughput=473/s
+maintenance_batch_file_duplicate: count=128 p50=0.168us p95=0.175us p99=0.190us p99.9=0.241us max=13.388us throughput=3273908/s
+maintenance_batch_summary: file_p99_ratio=8451.5x file_per_task_p99_us=93.231 duplicate_per_task_p99_us=0.006 file_tasks_per_sec=15152
+
+=== round=1 batch_size=128 batches=32 ===
+    Finished `release` profile [optimized] target(s) in 0.09s
+     Running `target/release/fasti-bench --mode maintenance-batch --iterations 32 --batch-size 128`
+FasTI M10 maintenance batch benchmark
+batches=32 batch_size=128 tasks=4096 records=256
+maintenance_batch_memory: count=32 p50=0.572us p95=0.799us p99=3.129us p99.9=3.129us max=18.188us throughput=747437/s
+maintenance_batch_file: count=32 p50=2080.172us p95=2167.744us p99=2225.166us p99.9=2225.166us max=2430.176us throughput=478/s
+maintenance_batch_file_duplicate: count=32 p50=0.423us p95=0.439us p99=0.618us p99.9=0.618us max=8.213us throughput=1410935/s
+maintenance_batch_summary: file_p99_ratio=711.1x file_per_task_p99_us=17.384 duplicate_per_task_p99_us=0.005 file_tasks_per_sec=61126
+
+=== round=2 batch_size=1 batches=4096 ===
+    Finished `release` profile [optimized] target(s) in 0.08s
+     Running `target/release/fasti-bench --mode maintenance-batch --iterations 4096 --batch-size 1`
+FasTI M10 maintenance batch benchmark
+batches=4096 batch_size=1 tasks=4096 records=256
+maintenance_batch_memory: count=4096 p50=0.243us p95=0.246us p99=0.285us p99.9=0.299us max=15.286us throughput=3373570/s
+maintenance_batch_file: count=4096 p50=1977.280us p95=2334.213us p99=5242.708us p99.9=16067.505us max=49255.972us throughput=472/s
+maintenance_batch_file_duplicate: count=4096 p50=0.101us p95=0.104us p99=0.107us p99.9=0.180us max=9.052us throughput=6775422/s
+maintenance_batch_summary: file_p99_ratio=18395.5x file_per_task_p99_us=5242.708 duplicate_per_task_p99_us=0.107 file_tasks_per_sec=472
+
+=== round=2 batch_size=8 batches=512 ===
+    Finished `release` profile [optimized] target(s) in 0.12s
+     Running `target/release/fasti-bench --mode maintenance-batch --iterations 512 --batch-size 8`
+FasTI M10 maintenance batch benchmark
+batches=512 batch_size=8 tasks=4096 records=256
+maintenance_batch_memory: count=512 p50=0.257us p95=0.259us p99=0.260us p99.9=0.337us max=0.518us throughput=3311194/s
+maintenance_batch_file: count=512 p50=1992.418us p95=2063.887us p99=2432.513us p99.9=7776.258us max=42500.794us throughput=475/s
+maintenance_batch_file_duplicate: count=512 p50=0.111us p95=0.114us p99=0.133us p99.9=0.294us max=0.689us throughput=6709826/s
+maintenance_batch_summary: file_p99_ratio=9355.8x file_per_task_p99_us=304.064 duplicate_per_task_p99_us=0.017 file_tasks_per_sec=3799
+
+=== round=2 batch_size=32 batches=128 ===
+    Finished `release` profile [optimized] target(s) in 0.09s
+     Running `target/release/fasti-bench --mode maintenance-batch --iterations 128 --batch-size 32`
+FasTI M10 maintenance batch benchmark
+batches=128 batch_size=32 tasks=4096 records=256
+maintenance_batch_memory: count=128 p50=0.327us p95=0.330us p99=0.364us p99.9=0.369us max=0.597us throughput=2634450/s
+maintenance_batch_file: count=128 p50=1942.042us p95=2006.865us p99=2088.725us p99.9=2131.630us max=2142.492us throughput=512/s
+maintenance_batch_file_duplicate: count=128 p50=0.169us p95=0.177us p99=0.239us p99.9=0.284us max=9.507us throughput=3619602/s
+maintenance_batch_summary: file_p99_ratio=5738.3x file_per_task_p99_us=65.273 duplicate_per_task_p99_us=0.007 file_tasks_per_sec=16379
+
+=== round=2 batch_size=128 batches=32 ===
+    Finished `release` profile [optimized] target(s) in 0.09s
+     Running `target/release/fasti-bench --mode maintenance-batch --iterations 32 --batch-size 128`
+FasTI M10 maintenance batch benchmark
+batches=32 batch_size=128 tasks=4096 records=256
+maintenance_batch_memory: count=32 p50=0.563us p95=0.586us p99=0.590us p99.9=0.590us max=3.757us throughput=1303462/s
+maintenance_batch_file: count=32 p50=2087.556us p95=2157.278us p99=2189.888us p99.9=2189.888us max=2309.479us throughput=476/s
+maintenance_batch_file_duplicate: count=32 p50=0.424us p95=0.455us p99=0.680us p99.9=0.680us max=6.867us throughput=1490730/s
+maintenance_batch_summary: file_p99_ratio=3711.7x file_per_task_p99_us=17.108 duplicate_per_task_p99_us=0.005 file_tasks_per_sec=60872
+
+=== round=3 batch_size=1 batches=4096 ===
+    Finished `release` profile [optimized] target(s) in 0.09s
+     Running `target/release/fasti-bench --mode maintenance-batch --iterations 4096 --batch-size 1`
+FasTI M10 maintenance batch benchmark
+batches=4096 batch_size=1 tasks=4096 records=256
+maintenance_batch_memory: count=4096 p50=0.243us p95=0.246us p99=0.289us p99.9=0.406us max=12.526us throughput=3370697/s
+maintenance_batch_file: count=4096 p50=2015.543us p95=2163.280us p99=5084.203us p99.9=11684.345us max=41742.361us throughput=468/s
+maintenance_batch_file_duplicate: count=4096 p50=0.102us p95=0.105us p99=0.107us p99.9=0.173us max=11.401us throughput=7014359/s
+maintenance_batch_summary: file_p99_ratio=17592.4x file_per_task_p99_us=5084.203 duplicate_per_task_p99_us=0.107 file_tasks_per_sec=468
+
+=== round=3 batch_size=8 batches=512 ===
+    Finished `release` profile [optimized] target(s) in 0.08s
+     Running `target/release/fasti-bench --mode maintenance-batch --iterations 512 --batch-size 8`
+FasTI M10 maintenance batch benchmark
+batches=512 batch_size=8 tasks=4096 records=256
+maintenance_batch_memory: count=512 p50=0.259us p95=0.264us p99=0.265us p99.9=0.506us max=6.259us throughput=3161216/s
+maintenance_batch_file: count=512 p50=2060.675us p95=2171.132us p99=3549.493us p99.9=7100.900us max=39746.142us throughput=458/s
+maintenance_batch_file_duplicate: count=512 p50=0.111us p95=0.116us p99=0.133us p99.9=0.191us max=0.776us throughput=6761754/s
+maintenance_batch_summary: file_p99_ratio=13394.3x file_per_task_p99_us=443.687 duplicate_per_task_p99_us=0.017 file_tasks_per_sec=3668
+
+=== round=3 batch_size=32 batches=128 ===
+    Finished `release` profile [optimized] target(s) in 0.09s
+     Running `target/release/fasti-bench --mode maintenance-batch --iterations 128 --batch-size 32`
+FasTI M10 maintenance batch benchmark
+batches=128 batch_size=32 tasks=4096 records=256
+maintenance_batch_memory: count=128 p50=0.330us p95=0.437us p99=0.495us p99.9=0.588us max=0.912us throughput=2453705/s
+maintenance_batch_file: count=128 p50=2017.034us p95=2211.229us p99=2362.781us p99.9=2413.883us max=2597.630us throughput=489/s
+maintenance_batch_file_duplicate: count=128 p50=0.169us p95=0.180us p99=0.235us p99.9=0.281us max=11.895us throughput=3379092/s
+maintenance_batch_summary: file_p99_ratio=4773.3x file_per_task_p99_us=73.837 duplicate_per_task_p99_us=0.007 file_tasks_per_sec=15640
+
+=== round=3 batch_size=128 batches=32 ===
+    Finished `release` profile [optimized] target(s) in 0.08s
+     Running `target/release/fasti-bench --mode maintenance-batch --iterations 32 --batch-size 128`
+FasTI M10 maintenance batch benchmark
+batches=32 batch_size=128 tasks=4096 records=256
+maintenance_batch_memory: count=32 p50=0.584us p95=0.595us p99=0.649us p99.9=0.649us max=2.553us throughput=1362572/s
+maintenance_batch_file: count=32 p50=2094.399us p95=2523.761us p99=2916.831us p99.9=2916.831us max=3021.855us throughput=462/s
+maintenance_batch_file_duplicate: count=32 p50=0.427us p95=0.487us p99=0.630us p99.9=0.630us max=6.804us throughput=1490521/s
+maintenance_batch_summary: file_p99_ratio=4494.3x file_per_task_p99_us=22.788 duplicate_per_task_p99_us=0.005 file_tasks_per_sec=59089

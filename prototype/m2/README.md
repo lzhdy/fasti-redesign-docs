@@ -60,7 +60,7 @@ prototype/m2/
 │   │   │   └── runtime.rs     最小闭环组合根
 │   │   └── tests/             跨模块契约测试（含过载/断连/有界输出）
 │   └── fasti-bench/
-│       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory 九种基准模式
+│       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch 十一种基准模式
 ├── benchmarks/                实机基准报告与原始输出
 └── scripts/                   Windows/Linux 验证、soak 与 Python IPC 基准脚本
 ```
@@ -117,6 +117,23 @@ cargo run --release -p fasti-bench -- --mode ports --iterations 50000
 cargo run --release -p fasti-bench -- --mode memory --iterations 50000
 ```
 
+单任务维护与幂等 no-op 基准：
+
+```powershell
+cargo run --release -p fasti-bench -- --mode maintenance --iterations 1000
+```
+
+批量维护与文件组提交基准：
+
+```powershell
+cargo run --release -p fasti-bench -- --mode maintenance-batch --iterations 4096 --batch-size 1
+cargo run --release -p fasti-bench -- --mode maintenance-batch --iterations 512 --batch-size 8
+cargo run --release -p fasti-bench -- --mode maintenance-batch --iterations 128 --batch-size 32
+cargo run --release -p fasti-bench -- --mode maintenance-batch --iterations 32 --batch-size 128
+```
+
+`--iterations` 在批量模式下表示批次数；以上四种命令各处理 4,096 个任务，便于比较单任务摊薄成本。
+
 带内存高水位采样的 soak（Windows）：
 
 ```powershell
@@ -153,7 +170,7 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 ## M3 过载与稳定性基准（2026-12-02）
 
-【实读】M3 增加 `RuntimeStats`、`try_inject_world_event`、有界输出队列和 `drain_outputs`，并用 4 项新集成测试覆盖队列满、输出溢出和断连场景。M3 当时为 19 项单元测试 + 2 项契约测试 + 4 项过载测试；M9 收口后当前为 38 + 12 + 5。
+【实读】M3 增加 `RuntimeStats`、`try_inject_world_event`、有界输出队列和 `drain_outputs`，并用 4 项新集成测试覆盖队列满、输出溢出和断连场景。M3 当时为 19 项单元测试 + 2 项契约测试 + 4 项过载测试；M9 收口时为 38 + 12 + 5。
 
 【实读】突发基准连续 3 轮、每轮 5,000 个 burst × 256 次注入：总线容量 64 时接收 320,000 次、丢弃 960,000 次，丢弃率 75%；pump p99 为 5.3–6.9 μs，p99.9 为 31.2–66.8 μs。60 秒 soak 完成 405,494,587 次闭环，0 丢弃，工作集峰值 7,479,296 字节。首次 1 小时 soak 因 stdout 管道阻塞被判定无效，`run-soak.ps1` 已改为异步排空输出；按用户决定以 1 分钟 soak 收口，复跑完成 466,528,854 次闭环，0 丢弃，工作集峰值 7,536,640 字节。原始结果见 `benchmarks/m3-burst-runs.txt`、`benchmarks/soak-60s-2026-12-02.txt` 与 `benchmarks/soak-1m-2026-12-03.txt`。
 
@@ -205,11 +222,21 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 【实读】文件格式升级为 v2，首行记录最后任务 ID。巩固先把检查点和全部记录写入同目录临时文件，执行 `sync_all` 后 rename 原子替换；旧版 v1 文件仍可读取，并在下次巩固时升级。失败时删除临时文件，旧文件保持不变；崩溃遗留的临时文件不会被加载。
 
-【实读】测试覆盖零任务 ID、重复任务、跨会话重试、v1 升级、检查点损坏、临时文件遗留、原子替换失败后重试，以及不可用、损坏、逻辑超时、半写四类故障的运行时隔离。当前为 38 项单元测试 + 12 项契约测试 + 5 项过载测试，全量 `verify.sh` 通过。
+【实读】测试覆盖零任务 ID、重复任务、跨会话重试、v1 升级、检查点损坏、临时文件遗留、原子替换失败后重试，以及不可用、损坏、逻辑超时、半写四类故障的运行时隔离。M9 收口时为 38 项单元测试 + 12 项契约测试 + 5 项过载测试，全量 `verify.sh` 通过。
 
 【实读】256 条记录、每轮 1,000 次维护基准连续 3 轮：内存巩固 p99 为 0.230–0.311 μs，文件巩固 p99 为 2.195–2.818 ms，文件重复任务 no-op p99 为 0.041–0.077 μs。最小闭环连续 3 轮、每轮 200,000 次 p99 为 0.556–0.582 μs，仍远低于 L0/L1 预算。原始输出见 `benchmarks/m9-maintenance-runs.txt`、`benchmarks/m9-micro-runs.txt`，报告见 `benchmarks/2026-12-03-m9-maintenance.md`。
 
 【工程约束】文件端口仍不进入 L0/L1，只在 L5 或独立维护进程执行。当前实现保证进程中断下的原子可见性，不宣称父目录 fsync 或断电级持久化；后续吞吐优化应做批量/组提交，不能削弱检查点与记忆数据的原子性。
+
+## M10 维护批量巩固与组提交（2026-12-03）
+
+【实读】`MemoryStorePort::consolidate_batch(&[u64])` 提供默认逐任务实现；`InMemoryStore` 一次计算整批新增任务数，`FileMemoryStore` 一次计算新增任务数、增强记录并调用一次 `rewrite_all_atomic`。零 ID 在写入前整体拒绝，重复或更小 ID 不重复增强，新任务按输入顺序增加强度；文件端口失败时内存状态、检查点和目标文件均不变。
+
+【实读】`Runtime::consolidate_memory_batch` 只按端口结果中的实际新增任务数增强热记忆，为每个结果写巩固审计事件，并新增批量与批量失败统计。测试覆盖批量与逐任务等价、零 ID 无部分应用、文件批量失败回滚与重试、运行时按新增任务数增强，以及失败不污染热记忆。
+
+【实读】批量基准连续 3 轮、每轮 4,096 个任务、256 条记录：batch=1/8/32/128 的文件吞吐分别为 468–484 / 3,612–3,799 / 15,152–16,379 / 59,089–61,126 任务/秒；batch=128 同轮相对 batch=1 约提升 126–129 倍。最小闭环连续 3 轮、每轮 200,000 次 p99 为 0.537–0.552 μs。当前为 42 项单元测试 + 14 项契约测试 + 5 项过载测试，全量 `verify.sh` 通过。原始输出见 `benchmarks/m10-maintenance-batch-runs.txt`、`benchmarks/m10-micro-runs.txt` 与 `benchmarks/m10-lifecycle-verify.txt`，报告见 `benchmarks/2026-12-03-m10-maintenance-batch.md`。
+
+【工程约束】文件端口仍不进入 L0/L1，只作为 L5 或独立维护进程的同步组提交边界。当前不引入线程或异步 worker，也不宣称父目录 fsync 或断电级持久化。
 
 ## 与 M1 的关系
 

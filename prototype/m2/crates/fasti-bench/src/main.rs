@@ -32,6 +32,7 @@ struct BenchArgs {
     soak_seconds: u64,
     producers: usize,
     max_batch: usize,
+    batch_size: usize,
     preload_percent: usize,
 }
 
@@ -47,6 +48,7 @@ enum Mode {
     Ports,
     Memory,
     Maintenance,
+    MaintenanceBatch,
 }
 
 impl Default for BenchArgs {
@@ -59,6 +61,7 @@ impl Default for BenchArgs {
             soak_seconds: 60,
             producers: 4,
             max_batch: 64,
+            batch_size: 32,
             preload_percent: 0,
         }
     }
@@ -339,6 +342,121 @@ fn bench_maintenance(iterations: usize) {
         } else {
             file_stats.p99_ns as f64 / duplicate_stats.p99_ns as f64
         }
+    );
+}
+
+fn bench_maintenance_batch(batches: usize, batch_size: usize) {
+    assert!(batches > 0, "iterations must be > 0");
+    assert!(batch_size > 0, "batch-size must be > 0");
+    const RECORDS: usize = 256;
+    let total_tasks = batches
+        .checked_mul(batch_size)
+        .expect("batch task count overflow");
+    assert!(
+        total_tasks <= u64::MAX as usize,
+        "batch task count too large"
+    );
+    let path = std::env::temp_dir().join(format!(
+        "fasti-maintenance-batch-bench-{}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+
+    let mut memory = InMemoryStore::new(RECORDS);
+    let mut file = FileMemoryStore::new(&path).unwrap();
+    for id in 0..RECORDS as u32 {
+        let record = port_record(id);
+        memory.write(record).unwrap();
+        file.write(record).unwrap();
+    }
+
+    let mut memory_samples = Vec::with_capacity(batches);
+    let mut file_samples = Vec::with_capacity(batches);
+    let mut next_task_id = 1_u64;
+    let memory_start = Instant::now();
+    for _ in 0..batches {
+        let task_ids = (0..batch_size)
+            .map(|_| {
+                let task_id = next_task_id;
+                next_task_id += 1;
+                task_id
+            })
+            .collect::<Vec<_>>();
+        let tick = Instant::now();
+        let outcomes = memory.consolidate_batch(&task_ids).unwrap();
+        assert!(outcomes.iter().all(|outcome| !outcome.duplicate));
+        black_box(outcomes);
+        memory_samples.push(tick.elapsed().as_nanos());
+    }
+    let memory_elapsed = memory_start.elapsed().as_nanos();
+
+    next_task_id = 1;
+    let file_start = Instant::now();
+    for _ in 0..batches {
+        let task_ids = (0..batch_size)
+            .map(|_| {
+                let task_id = next_task_id;
+                next_task_id += 1;
+                task_id
+            })
+            .collect::<Vec<_>>();
+        let tick = Instant::now();
+        let outcomes = file.consolidate_batch(&task_ids).unwrap();
+        assert!(outcomes.iter().all(|outcome| !outcome.duplicate));
+        black_box(outcomes);
+        file_samples.push(tick.elapsed().as_nanos());
+    }
+    let file_elapsed = file_start.elapsed().as_nanos();
+    let last_task_id = next_task_id - 1;
+
+    let duplicate_ids = vec![last_task_id; batch_size];
+    let mut duplicate_samples = Vec::with_capacity(batches);
+    let duplicate_start = Instant::now();
+    for _ in 0..batches {
+        let tick = Instant::now();
+        let outcomes = file.consolidate_batch(&duplicate_ids).unwrap();
+        assert!(outcomes.iter().all(|outcome| outcome.duplicate));
+        black_box(outcomes);
+        duplicate_samples.push(tick.elapsed().as_nanos());
+    }
+    let duplicate_elapsed = duplicate_start.elapsed().as_nanos();
+    drop(file);
+
+    let reopened = FileMemoryStore::new(&path).unwrap();
+    assert_eq!(reopened.len(), RECORDS);
+    assert_eq!(reopened.last_task_id(), last_task_id);
+    assert!(reopened.replay(0).unwrap()[0].strength_bp >= 6_000);
+    drop(reopened);
+    let _ = std::fs::remove_file(&path);
+
+    let memory_stats = summarize(memory_samples, memory_elapsed);
+    let file_stats = summarize(file_samples, file_elapsed);
+    let duplicate_stats = summarize(duplicate_samples, duplicate_elapsed);
+    let p99_ratio = if memory_stats.p99_ns == 0 {
+        0.0
+    } else {
+        file_stats.p99_ns as f64 / memory_stats.p99_ns as f64
+    };
+    let file_per_task_p99_us = file_stats.p99_ns as f64 / batch_size as f64 / 1_000.0;
+    let duplicate_per_task_p99_us = duplicate_stats.p99_ns as f64 / batch_size as f64 / 1_000.0;
+    let file_tasks_per_sec = if file_elapsed == 0 {
+        0.0
+    } else {
+        total_tasks as f64 * 1_000_000_000.0 / file_elapsed as f64
+    };
+    println!("FasTI M10 maintenance batch benchmark");
+    println!("batches={batches} batch_size={batch_size} tasks={total_tasks} records={RECORDS}");
+    println!(
+        "maintenance_batch_memory: {}",
+        format_stats_line(&memory_stats)
+    );
+    println!("maintenance_batch_file: {}", format_stats_line(&file_stats));
+    println!(
+        "maintenance_batch_file_duplicate: {}",
+        format_stats_line(&duplicate_stats)
+    );
+    println!(
+        "maintenance_batch_summary: file_p99_ratio={p99_ratio:.1}x file_per_task_p99_us={file_per_task_p99_us:.3} duplicate_per_task_p99_us={duplicate_per_task_p99_us:.3} file_tasks_per_sec={file_tasks_per_sec:.0}"
     );
 }
 
@@ -749,7 +867,7 @@ fn run_ipc_echo() {
 
 fn print_runtime_stats(name: &str, stats: &RuntimeStats) {
     println!(
-        "{name}: injected={} enqueued={} dropped={} handled={} actions_enqueued={} actions_dropped={} outputs_dropped={} scheduler_ticks={} overload_ticks={} memory_writes={} memory_write_failures={} memory_recalls={} memory_replays={} memory_replay_failures={} memory_restores={} memory_restore_failures={} memory_consolidations={} memory_consolidation_failures={} memory_consolidation_duplicates={}",
+        "{name}: injected={} enqueued={} dropped={} handled={} actions_enqueued={} actions_dropped={} outputs_dropped={} scheduler_ticks={} overload_ticks={} memory_writes={} memory_write_failures={} memory_recalls={} memory_replays={} memory_replay_failures={} memory_restores={} memory_restore_failures={} memory_consolidations={} memory_consolidation_failures={} memory_consolidation_duplicates={} memory_consolidation_batches={} memory_consolidation_batch_failures={}",
         stats.world_events_injected,
         stats.world_events_enqueued,
         stats.world_events_dropped,
@@ -769,6 +887,8 @@ fn print_runtime_stats(name: &str, stats: &RuntimeStats) {
         stats.memory_consolidations,
         stats.memory_consolidation_failures,
         stats.memory_consolidation_duplicates,
+        stats.memory_consolidation_batches,
+        stats.memory_consolidation_batch_failures,
     );
 }
 
@@ -792,6 +912,7 @@ fn parse_args() -> BenchArgs {
                     "ports" => Mode::Ports,
                     "memory" => Mode::Memory,
                     "maintenance" => Mode::Maintenance,
+                    "maintenance-batch" => Mode::MaintenanceBatch,
                     other => panic!("unknown mode: {other}"),
                 };
                 index += 2;
@@ -818,6 +939,10 @@ fn parse_args() -> BenchArgs {
             }
             "--max-batch" => {
                 parsed.max_batch = value.parse().expect("invalid --max-batch");
+                index += 2;
+            }
+            "--batch-size" => {
+                parsed.batch_size = value.parse().expect("invalid --batch-size");
                 index += 2;
             }
             "--preload-percent" => {
@@ -897,6 +1022,10 @@ fn main() {
         Mode::Maintenance => {
             let iterations = args.iterations.unwrap_or(10_000);
             bench_maintenance(iterations);
+        }
+        Mode::MaintenanceBatch => {
+            let batches = args.iterations.unwrap_or(1_000);
+            bench_maintenance_batch(batches, args.batch_size);
         }
     }
 }
