@@ -226,7 +226,7 @@ M23 将世界事件路径从固定 observe 改为决策引擎选行动。建议�
 
 ### 13.4 文件学习存储
 
-`FileLearningStore` 文件头为 `FASTI-LEARNING-V1`，条目镜像 `E,` 行、追加更新 `U,` 行；追加按行同步，快照替换走临时文件 + `sync_all` + 原子 rename；追加日志达到 1,024 行后 best-effort 压缩为条目镜像，压缩失败保留高水位计数，下次追加再试。条目与近期更新窗口有界，但压缩失败被吞掉且当前没有 compaction failure 计数，持续失败时 `U` 行可能无界增长，需由外部运维监控日志大小。跨会话启动时调用 `Runtime::restore_learning()` 恢复学习水位与条目；沙箱本身不持久化，本地编号重启后从 1 开始。Sandbox Resource 没有自动恢复或 Rest 动作，长时间运行必须由外部 `inject_sandbox_event(Resource, ...)` 回补，否则会耗尽并持续产生负奖励。M25 验收脚本同时通过慢路径 `Runtime::restore_energy(40.0)` 恢复躯体能量；只回补沙箱 Resource 而不恢复躯体能量，会让决策可用度持续下降并最终只剩 Wait/Sleep。
+`FileLearningStore` 文件头为 `FASTI-LEARNING-V1`，条目镜像 `E,` 行、追加更新 `U,` 行；追加按行同步，快照替换走临时文件 + `sync_all` + 原子 rename；追加日志达到 1,024 行后 best-effort 压缩为条目镜像，压缩失败保留高水位计数，下次追加再试。条目与近期更新窗口有界，但压缩失败被吞掉且当前没有 compaction failure 计数，持续失败时 `U` 行可能无界增长，需由外部运维监控日志大小。跨会话启动时调用 `Runtime::restore_learning()` 恢复学习水位与条目；沙箱本身不持久化，本地编号重启后从 1 开始。M33 后，长时间运行的默认 soak 由 Sleep 控制窗口在进程内有界恢复 Sandbox Resource 和躯体能量，不再依赖定时外部燃料兜底；外部 `inject_sandbox_event(Resource, ...)` 与 `Runtime::restore_energy(...)` 仍保留给真实环境适配器或运维慢路径。Sleep 恢复不创建沙箱 outcome、不推进 action id、不写学习样本。
 
 【工程约束】学习文件仍属于 L5/独立维护进程持久化边界，不进入 L0/L1；同一学习文件必须维持单写者。沙箱是纯内存确定性假实现，不接大模型、自然语言、网络、真实机器人、多智能体或多写者；不宣称父目录 fsync、机器断电或文件系统掉数据后的持久性。
 
@@ -265,10 +265,10 @@ M25 最终 30 分钟 soak 记录：18,000 tick、5 次重启、1,077 次行动�
 - 若重开目标文件返回 `Corrupted`，保留现场并检查是否为完整坏行；只有末行撕裂可按规则恢复。M25 已修复「紧凑快照后继续追加 `T` 行」的合法格式被误判问题。
 - 沙箱四区不持久化，重启后从固定初始水位开始；`final_zones` 只代表最后一个会话段，不代表整个 soak 的沙箱历史。
 - 若 `tick_overruns` 持续增长，先检查文件系统延迟、磁盘空间和同机负载，不要通过跳过恢复或关闭审计来掩盖。
-- 若行动与学习计数停滞而逻辑时钟仍推进，检查躯体能量是否耗尽。`Resource` 四区水位正常不代表躯体能量足够；首次 M25 soak 在 60 秒后停在 21 次行动，根因即只回补 Resource 未恢复躯体能量。
+- 若行动与学习计数停滞而逻辑时钟仍推进，先检查 `attention_sleeps`/`decisions_slept`、躯体能量和 Sandbox Resource 水位。M33 默认闭环应通过内部 Sleep 有界恢复；如果睡眠计数为 0 且能量/资源持续下降，再检查 Decision 低能量门控、Attention 睡眠窗和审计中的内部恢复 marker。历史 M25 的外部燃料回补已不再是默认 soak 依赖。
 
-### 14.4 能量恢复慢路径
+### 14.4 能量恢复慢路径与 M33 内部睡眠恢复
 
-`Runtime::restore_energy` 只用于维护或环境脚本，不进入 L0/L1。它拒绝负数和非有限值，按 100% 饱和恢复，并写 `KIND_SOMATIC_CHANGED` 审计；M25 环境脚本每 5 秒回补 5,000 bp Resource 与 40.0 躯体能量。不要把定时器直接当内生动机，也不要把该慢路径塞进认知 tick。
+`Runtime::restore_energy` 只用于真实环境适配器、维护或运维脚本，不进入 L0/L1。它拒绝负数和非有限值，按 100% 饱和恢复，并写 `KIND_SOMATIC_CHANGED` 审计。M33 后默认 autonomy soak 不再每 5 秒回补 5,000 bp Resource 与 40.0 躯体能量，而是由 Sleep 在 Runtime 内部有界恢复：躯体每次最多 25 个百分点 energy，Sandbox Resource 每次最多 1,500 bp。不要把定时器直接当内生动机，也不要把外部慢路径塞进认知 tick；外部注入只能代表经环境边界接入的真实资源或运维动作。
 
 【工程约束】`fasti-autonomy` 的文件读写发生在慢速验收/运维路径，不进入 L0/L1。该工位不提供网络服务、认证、多租户、多写者或断电级持久化承诺；30 分钟 soak 只代表当前云主机 Linux 环境。

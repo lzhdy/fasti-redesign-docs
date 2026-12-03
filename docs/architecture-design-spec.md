@@ -1,8 +1,8 @@
 # FasTI 类人心智架构总纲
 
-- 版本：v0.37
+- 版本：v0.38
 - 日期：2026-12-04
-- 状态：M32 已把五类 GoalKind 与四类可执行世界动作、确定性沙箱效果和学习情境键接成对齐闭环：Resource/Capability 走 AdvanceGoal，Safety 走 MitigateThreat，Maintenance 走 Maintain，Exploration 优先 Observe、低不确定度时允许 AdvanceGoal 练习；非法动作—目标配对可审计拒绝。M31 的 HPA/HPT/Social 工程参数边界不变，仅给绑定 Active Safety 目标的 MitigateThreat 增加高层内分泌窄豁免，ActionGate、沙箱二次门和 WorldBoundary 不放松
+- 状态：M33 已在不新增动作编号和磁盘格式的前提下，把 Sleep 接成有界内部恢复窗口：睡眠可恢复躯体能量和 Sandbox Resource，但不产生世界动作 outcome 或学习样本；默认长稳 soak 不再依赖定时外部燃料回补，外部资源 API 保留为环境/运维慢路径，沙箱与躯体热状态仍为纯内存、重启重建
 - 正本规则：本文件是机制设计总纲；`docs/architecture/` 下各卷是分卷细化，和本文件冲突时以本文件为准。
 
 ## 1. 目标与判定标准
@@ -88,6 +88,8 @@ M31 已把第一版三条内分泌通道落成可验证的工程参数闭环，�
 
 M30 已按该约束完成第一版接线：能量继续服务决策可用度门槛；完整性由沙箱执行错误和失败结果按固定步长扣减、由成功 Maintain 修复，并在低完整性时拒绝高风险高层候选、提升 Maintain 权重；疲劳由成功动作负载累积，折减注意显著性并在高阈值抑制高层 AdvanceGoal；睡眠压力由空进展见证和高维护债 tick 累积，达到阈值后打开睡眠窗、搁置候选并在睡眠调节后清零和恢复疲劳。Thermal 没有真实传感器或可验证代理，因此不进入活动状态面和快照，只保留返回 `Unavailable` 的显式接口位；这些都是工程阈值，不是疼痛、困意或具身主观体验。
 
+M33 把 Sleep 明确为控制面的内部调节窗口，而不是新增一种吃饭、充电或生物代谢动作。每次睡眠按固定上限恢复 25 个百分点躯体能量，并在 Sandbox Resource 区有界恢复 1500 bp；两类恢复均饱和且写审计，但 Sleep 不调用沙箱世界执行、不创建 `SandboxOutcome`、不推进 action id、不写学习样本。高层 Decision 在能量低于 30% 时给 Sleep 可仲裁的维护价值并拒绝继续派发世界动作，避免系统在低能量下继续耗尽燃料；M29 保护反射仍走原有 ActionGate、沙箱二次门和 WorldBoundary。外部 `restore_energy` 与 Resource 注入接口保留给真实环境适配器和运维慢路径，默认 soak 不再周期调用。Sandbox/Somatic 仍是纯内存热状态，重启固定重建；这里的睡眠恢复是工程账本调节，不代表主观困意、真实睡眠体验、食物消化或电源管理。
+
 ## 4. 内分泌频道运行纪律
 
 1. 慢变量必须有独立的时间常数、上升曲线、衰减曲线和清除机制，禁止瞬发瞬灭。
@@ -170,6 +172,8 @@ M30 已把躯体慢变量收敛为“真实来源 + 明确消费者 + 显式降�
 M31 继续沿用单一写者和 bp 只读纪律：EndocrineState 拥有活动值与慢性基线，外部 `EndocrinePort` 只暴露快照、合法非负触发和逻辑时间推进；HPT 的有符号调节与睡眠后回稳是 Runtime 内部协议，不开放为外部直写。Runtime 在 M29 反射裁决前先完成内分泌来源更新，使高威胁事件的 HPT 参数可影响同一次反射动作疲劳，但反射仍立即返回，不进入 Attention/Decision 高层风险门。非反射路径中，HPA 调节威胁注意偏置、高层风险阈值和威胁记忆强度，HPT 调节唤醒、学习 EMA、疲劳速率和睡眠恢复速率，Social 仅在有效 Other 信封后收紧高层风险阈值。Maintain 属于维护保护动作，豁免内分泌高层风险阻断，但 ActionGate、WorldBoundary、SomaticProtection 和沙箱二次门仍然生效。
 
 M32 在此基础上消除目标、动作和学习桶的悬空关系，但不新增动作编号：`GoalContext` 显式携带 `GoalKind`，Decision 集中维护动作—目标兼容表，Sandbox 在执行前用同一张表二次校验。Resource 与 Capability 复用 `AdvanceGoal`，其中 Capability 的学习调整主账本切到 Capability；Safety 必须由 `MitigateThreat` 承接，Maintenance 必须由 `Maintain` 承接，Exploration 优先由 `Observe` 降低不确定度，低不确定度空闲时才允许 `AdvanceGoal` 探索练习。无目标的全局 Observe/Mitigate/Maintain 保留旧调节语义；控制类 Wait/Sleep/RequestConfirmation/AbandonGoal 不伪装成世界动作。沙箱按实际 zone 变化写入目标进度，并在 zone 清零时给 Safety/Maintenance 5000 bp、Exploration Observe 4500 bp 的确定性收口结果；Exploration 默认 target 的剩余部分由低不确定度 Advance 练习完成。M29 反射若发现最高优先级 Active Safety 目标，会在动作事件中携带该目标 ID，无 Safety 目标时保持 `goal_id=0` 旧载荷。HPA 偏高时，只有绑定当前 Active Safety 目标的 `MitigateThreat` 可窄豁免高层 EndocrineProtection；无目标 Mitigate 和其他冒险动作仍受 M31 风险门约束，ActionGate、Runtime Active 目标校验、沙箱二次门、WorldBoundary 和 SomaticProtection 均不放松。这里的 Exploration/Capability 仍是工程目标和学习分桶，不是主观好奇心、技能树、迁移学习或人格成长。
+
+M33 继续严格区分控制动作与世界动作：Sleep 可以触发 Runtime 内部的躯体和沙箱资源账本恢复，但不会通过 `WorldBoundary` 发出动作，也不会进入 LearningLedger。内部 Resource 恢复复用 GoalLedger 镜像与原子快照提交纪律，存储失败时候选沙箱不落地、fault 可审计、躯体恢复可独立完成且下一次 Sleep 可重试。该机制只关闭“默认验收脚本定期补燃料”的假设，不取消外部环境适配器通过受控 API 输入真实资源的能力。
 
 ### 5.5 端口契约
 
@@ -360,6 +364,7 @@ M27 的 WorldBoundary 只给门槛 1 提供工程信封证据：外部角色被�
 
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
+| 2026-12-04 | v0.38 | 完成 M33 资源恢复与自持边界：Sleep 统一恢复躯体能量和 Sandbox Resource，低能量高层世界动作让位于睡眠控制窗口，默认长稳 soak 移除周期性外部燃料注入；内部恢复不产生世界 outcome、action id 或学习样本，存储失败可回滚重试，外部资源 API 和热状态重启重建边界保留。327 项 workspace 测试通过，0 失败、0 跳过，代码提交 `45426971c7e71fdd90b6d370479e1e23b1728338`，远端 CI run `47167043385` success；不宣称食物、代谢、电源管理、主观困意或真实睡眠体验已经实现 |
 | 2026-12-04 | v0.37 | 完成 M32 目标—动作—学习语义对齐：五类 GoalKind 全部接入匹配世界动作、沙箱目标进度和学习情境键，Decision/Sandbox 双层拒绝非法配对，M29 反射可绑定 Active Safety 目标；Capability Advance 切换到 Capability 主账本，Exploration 低不确定度时允许有界 Advance 练习。319 项 workspace 测试通过，0 失败、0 跳过，代码提交 `59111cfb7c259574342269f10557eb7091f0361c`，远端 CI run `47160902267` success；不宣称主观好奇心、技能树、能力迁移或人格成长已经实现 |
 | 2026-12-03 | v0.36 | 完成 M31 内分泌慢变量反馈闭环：EndocrineState 增加活动值、有界慢性基线、触发/推进报告和 bp 映射；HPA 接入威胁注意偏置、高层风险阈值和威胁记忆强度，HPT 接入唤醒、学习 EMA、动作疲劳和睡眠恢复，Social 只接受 WorldBoundary 校验的 Other 信封并只收紧风险门；M29 反射绕过高层风险门但保留动作安全门，Maintain 豁免内分泌高层阻断。308 项 workspace 测试通过，0 失败、0 跳过；不宣称真实激素、心理标签、关系历史、他者模型或完整内分泌系统已经实现 |
 | 2026-12-03 | v0.35 | 完成 M30 躯体状态消费者接线与 Thermal 裁剪：完整性接入沙箱损伤/Maintain 修复和高层风险保护，疲劳接入动作负载、注意显著性折减和 AdvanceGoal 抑制，睡眠压力接入无进展/维护债、睡眠窗和内部调节；Attention/Decision 只读 bp 纯值，SomaticState 保持单一写者。Thermal 无真实传感器或可验证代理，不进入活动快照，写入返回 Unavailable。292 项 workspace 测试通过，0 失败、0 跳过；不宣称疼痛、困意、具身感受、躯体意识或完整生物代谢仿真已经实现 |

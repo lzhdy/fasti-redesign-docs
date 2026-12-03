@@ -17,7 +17,7 @@
 
 > 计数纪律：行状态以本表入库证据为准；不允许把“有字段/有枚举”直接升为 ✅，也不允许把代理实现说成完整语义承载。
 
-## 2. 基线计数（M32 收口后）
+## 2. 基线计数（M33 收口后）
 
 | 状态 | 数量 | 角色 |
 | --- | ---: | --- |
@@ -26,7 +26,7 @@
 | ❌ 空白 | 0 | 无；最小角色均已有工程载体或契约位，但多数仍是代理/部分承载 |
 | 🔌 行级占位 | 1 | SelfSocialPort；不代表自我/他者语义已落地 |
 
-M32 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace --no-fail-fast -- --test-threads=1` 和 `cargo build --workspace --all-targets`，共 319 项测试（173 fasti-core unit + 121 fasti-core integration + 6 autonomy + 19 maintenance），0 失败、0 跳过。M32 语义对齐证据集中在 `prototype/m2/crates/fasti-core/src/decision.rs`、`sandbox.rs`、`learning.rs`、`runtime.rs` 和 `prototype/m2/crates/fasti-core/tests/m32_semantic_alignment_tests.rs`；M31 内分泌证据和 7 项 M31 集成测试继续保留。M32 不新增 ActionKind、LearningKey 位宽或磁盘 DTO，只把既有五类目标、四类世界动作和既有学习情境键接实；BrainRoles 与 Motivation 仍为 🟡，因为自我模型、他者模型、技能树、长期承诺和真实能力迁移尚未实现。
+M33 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace --no-fail-fast -- --test-threads=1` 和 `cargo build --workspace --all-targets`，共 327 项测试（176 fasti-core unit + 126 fasti-core integration + 6 autonomy + 19 maintenance），0 失败、0 跳过。M33 自持恢复证据集中在 `prototype/m2/crates/fasti-core/src/somatic.rs`、`sandbox.rs`、`decision.rs`、`runtime.rs`、`prototype/m2/crates/fasti-core/tests/m33_resource_recovery_tests.rs` 和 `prototype/m2/crates/fasti-autonomy/tests/autonomy_tests.rs`；M32 语义对齐证据、M31 内分泌证据和既有集成测试继续保留。M33 不新增 ActionKind、LearningKey 位宽、journal DTO 或磁盘格式，只把既有 Sleep 控制动作接成有界内部恢复窗口；BrainRoles 与 Motivation 仍为 🟡，因为自我模型、他者模型、技能树、长期承诺和真实能力迁移尚未实现。
 
 ## 3. 顶层角色注册表
 
@@ -49,16 +49,17 @@ M32 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo che
 - 正本契约：`docs/architecture-design-spec.md:71-87`、`:116`、`:147`。
 - 当前承载：`SomaticState` / `SomaticSnapshot` 维护 energy、integrity、fatigue、sleep_pressure 以及 M29 的 current_action/reflex_state/reflex_updated_ns，不再保存 thermal 活动值：`prototype/m2/crates/fasti-core/src/somatic.rs:16-30`。`SomaticRegulationSnapshot` 把疲劳、睡眠压力和完整性映射为 `[0,10000] bp` 纯值：`:26-30`、`:183-197`。动作负载、损伤、修复和睡眠调节均由 SomaticState 自身验证并饱和截断：`:138-181`。
 - 来源和消费者：
-  1. Energy 来源仍是沙箱动作能耗和维护恢复，消费者是 DecisionEngine 既有能量可用度门槛。
+  1. Energy 来源是沙箱动作能耗、外部受控慢路径和 M33 Sleep 内部有界恢复；消费者是 DecisionEngine 既有能量可用度门槛和 30% 低能量睡眠保护。
   2. Integrity 来源是沙箱执行错误、`success=false` 结果和成功 Maintain 修复；低完整性拒绝风险 ≥0.2 的高层候选并提高 Maintain 权重，证据见 `runtime.rs:2261-2265`、`:2518-2524` 与 `decision.rs:640-648`、`:940-952`。
   3. Fatigue 来源是成功动作的固定基础负载加能耗增量；Attention 最多折减 2500 bp 显著性，Decision 在 7000 bp 起抑制高层 AdvanceGoal，证据见 `somatic.rs:138-145`、`attention.rs:341-355`、`decision.rs:14-19`。
-  4. Sleep Pressure 来源是空 ProgressWitness 和高维护债 tick；达到 8000 bp 打开 Attention 睡眠窗并触发 Runtime 睡眠调节，证据见 `runtime.rs:563-589`、`:1162-1167`、`:1261-1277`。
+  4. Sleep Pressure 来源是空 ProgressWitness 和高维护债 tick；达到 8000 bp 打开 Attention 睡眠窗并触发 Runtime 睡眠调节。M33 后，Attention/Decision Sleep 统一在 Runtime 内清零压力、恢复疲劳和最多 25 个百分点 energy，并联动 Sandbox Resource 有界恢复，证据见 `prototype/m2/crates/fasti-core/src/runtime.rs`、`somatic.rs` 和 `tests/m33_resource_recovery_tests.rs`。
 - Thermal 降级：`SomaticField::Thermal` 仅保留未来适配器枚举位；活动状态面不存伪温度，`request_change` 返回 `SomaticError::UnsupportedField`，SomaticPort 映射为 `PortError::Unavailable`：`somatic.rs:104-115`、`port_contracts.rs:247-251`。
+- M33 自持边界：Sleep 恢复是确定性账本调节，不新增食物、消化系统、电池硬件、真实昼夜节律、主观困意或睡眠体验；Somatic 热状态仍不写文件，进程重启后由组合根固定重建。
 - 未实现边界：
   1. 没有真实体温、CPU/设备热代理、电池硬件、疼痛/困意等主观体验或生物物理代谢仿真；
   2. 疲劳/睡眠/完整性是确定性工程阈值；M31 已让 HPT 缩放动作疲劳、睡眠恢复和学习 EMA，但疲劳本身仍不直接改写记忆 DTO；
   3. SomaticPort 仍保持 `PortStatus::Partial`，因为完整躯体面还包括未来真实传感器和行动图式扩展。
-- 测试口径：6 个 somatic 单元测试、2 个 Attention 单元测试、2 个 Decision 单元测试和 5 个 M30 Runtime 集成测试锁定热状态不可用、负载饱和、损伤/修复、睡眠调节、注意 Shelve、高层保护、反射旁路和双 Runtime 重放：`somatic.rs:227-307`、`attention.rs:813-855`、`decision.rs:1610-1648`、`tests/m30_somatic_tests.rs:1-151`。
+- 测试口径：7 个 somatic 单元测试、3 个相关 Decision 单元测试、5 个 M30 Runtime 集成测试和 5 个 M33 资源恢复集成测试，锁定热状态不可用、负载饱和、损伤/修复、睡眠调节、能量有界饱和、低能量睡眠仲裁、注意 Shelve、高层保护、反射旁路、无沙箱边界、故障回滚重试和双 Runtime 重放：`prototype/m2/crates/fasti-core/src/somatic.rs`、`decision.rs`、`tests/m30_somatic_tests.rs`、`tests/m33_resource_recovery_tests.rs`。
 - 下一里程碑：M31 已完成 HPT 对疲劳/恢复速率的参数联动；在真实传感器或可验证热代理落地前，不得恢复伪 thermal 数值。
 
 ### 3.3 NeuralPlane｜🟡 代理/部分（NeuralPort 当前确定性 L1 契约已 Implemented）
@@ -90,7 +91,7 @@ M32 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo che
 | 注意 | ✅ 代理 | `AttentionManager` 有焦点槽、队列、抢占、排队、降级、搁置、无进展见证、M30 疲劳/睡眠压力输入，以及 M31 HPA 威胁偏置和 HPT 唤醒偏置：`prototype/m2/crates/fasti-core/src/attention.rs` | 尚无关系证据；所有折减/偏置都是 bp 工程参数，不是主观困意或心理标签 |
 | 记忆接口 | 🟡 | Runtime 暴露 recall/replay/restore/consolidate：`runtime.rs:720-865` | 语义、程序、关系记忆接口缺失 |
 | 评价 | 🟡 | `Appraisal` 六维评价与有界显著性：`prototype/m2/crates/fasti-core/src/attention.rs` | 缺自我状态、他者信念、关系证据输入 |
-| 决策 | ✅ 代理 | `DecisionEngine` 八账本、受限规划、Pareto/词典序仲裁，读取能量/疲劳/睡眠/完整性 bp 做躯体保护，并在 M31 读取 HPA/Social bp 收紧高层风险阈值；M32 集中维护 GoalKind—ActionKind 兼容表、`UnsupportedGoalAction` 拒绝原因和 Capability 主账本：`prototype/m2/crates/fasti-core/src/decision.rs` | 候选生成仍不包含自我/关系证据；Social 只做保守阈值，不形成关系放宽；Capability 只是 AdvanceGoal 工程练习分桶，不是技能树或人格成长；Decision 不写 SomaticState，且不阻断 M29 反射 |
+| 决策 | ✅ 代理 | `DecisionEngine` 八账本、受限规划、Pareto/词典序仲裁，读取能量/疲劳/睡眠/完整性 bp 做躯体保护，并在 M31 读取 HPA/Social bp 收紧高层风险阈值；M32 集中维护 GoalKind—ActionKind 兼容表、`UnsupportedGoalAction` 拒绝原因和 Capability 主账本；M33 在能量低于 30% 时让 Sleep 获得维护价值并以 `SomaticProtection` 拒绝高层世界动作：`prototype/m2/crates/fasti-core/src/decision.rs` | 候选生成仍不包含自我/关系证据；Social 只做保守阈值，不形成关系放宽；Capability 只是 AdvanceGoal 工程练习分桶，不是技能树或人格成长；Decision 不直接写 SomaticState，低能量门控不阻断 M29 反射 |
 | 行动门控 | ✅ 代理 | `ActionGate` 风险/可逆性放行：`prototype/m2/crates/fasti-core/src/action.rs:20-27`；Runtime 在沙箱前拒绝非世界动作、校验所有 goal-linked 动作必须指向 Active 目标，沙箱再校验动作—目标配对：`prototype/m2/crates/fasti-core/src/runtime.rs`、`sandbox.rs`；M26 `ActionPort::propose/authorize/execute` 只把执行位保留为 `Unavailable`：`port_contracts.rs:132-146`、`:310-330` | 权限、可逆性、风险等级仍偏简化；真实执行仍归沙箱/运行时二次门控 |
 | 自我模型 | ❌ | 当前代码未发现独立自我模型、能力历史或身份修订结构；M26 `SelfSocialPort` 仅为无操作内存假实现：`port_contracts.rs:148-158`、`:344-363` | 能力、状态、连续性、可修订自我模型缺失 |
 | 他者模型 | ❌ | 当前代码未发现他者信念、意图、声誉或关系历史结构；`SelfSocialPort` 查询返回 `available=false` 占位快照 | 他者心智与社会镜像未落地 |
@@ -115,7 +116,7 @@ M32 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo che
   3. Social 没有关系历史、他者模型、情境门控或长期社会记忆，不能解释成关系亲近度；
   4. Learning/Memory 磁盘 DTO 与 journal 格式未改变，内分泌只影响运行时参数和热记忆初始强度。
 - 测试口径：4 个 endocrine 单元测试覆盖触发/衰减、非法输入、慢性基线有界回稳、HPT 调节/恢复/bp；7 个 M31 集成测试覆盖 Other 信封守卫、HPA 注意/记忆、advance 审计、HPT 疲劳/学习、反射旁路、睡眠恢复和双 Runtime 重放：`prototype/m2/crates/fasti-core/tests/m31_endocrine_tests.rs`。
-- 下一里程碑：M33 资源恢复与自持边界；关系/他者语义仍留 M35/M36，HPG 与完整昼夜轴不在当前版本冒充实物。
+- 下一里程碑：M34 记忆分层与证据引用；关系/他者语义仍留 M35/M36，HPG 与完整昼夜轴不在当前版本冒充实物。
 
 ### 3.6 MemoryHistory｜🟡 代理/部分
 
@@ -140,7 +141,7 @@ M32 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo che
   3. `IdleExploration` 是验收 harness 的非内生空闲来源，不等同于好奇心、兴趣或人格化偏好；M32 的 Exploration/Capability 也只是工程目标和学习分桶。
   4. Capability 复用 AdvanceGoal 外壳，尚未实现技能树、能力迁移、训练课程或真实能力成长模型。
 - 测试口径：11 项动机单元/端口测试覆盖压力释放、四类阈值、依据编解码、零依据拒绝、成功不伪造后续目标和已有 Resource 目标去重；4 项 Runtime/文件存储集成测试覆盖内部驱动依据、IdleExploration、ActionOutcome 后续目标和 code=4 恢复：`prototype/m2/crates/fasti-core/tests/m28_motivation_tests.rs:85-165`。M32 另由 4 项端到端/重放测试、Decision/Sandbox/Learning 单元测试锁定五类目标动作映射、非法配对审计、反射 Safety 绑定和独立学习 bucket：`prototype/m2/crates/fasti-core/tests/m32_semantic_alignment_tests.rs`。autonomy soak 报告单独统计 IdleExploration/InternalDrive 来源并断言空闲兜底不计入内部驱动：`prototype/m2/crates/fasti-autonomy/tests/autonomy_tests.rs:50-72`。
-- 下一里程碑：M33 资源恢复与自持边界；持久价值账本/承诺随后续动机里程碑继续补齐。
+- 下一里程碑：M34 记忆分层与证据引用；持久价值账本/承诺随后续动机里程碑继续补齐。
 
 ### 3.8 Maintenance｜✅ 实物
 
@@ -169,7 +170,7 @@ M32 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo che
 | 2 | 大脑部件角色全部有承载位置，关键角色不被黑箱吞并 | 🟡 | 注意、评价、决策、行动门控有代理 | 自我、他者、语言角色空白；完整脑角色清单需在 M26 端口表逐项复核 |
 | 3 | 神经具备感觉、行动、反射、自主调节、内感受和行动图式闭环 | 🟡 | M29 已有有界神经订阅、四类调质、交感/副交感/唤醒、显著性、8000 bp 保护反射和当前动作反射快照；M30 已把疲劳、睡眠压力、完整性接入注意/决策/行动闭环；反射动作经过 ActionGate/沙箱/WorldBoundary | 肠神经代理、调质对注意/决策/学习/记忆巩固的行为权重、真实传感器和完整行动图式尚未落地 |
 | 4 | HPA、HPT、社会通道具备慢变量、反馈、清除和审计 | ✅（限当前三通道 L3 工程契约） | M31 三通道均有活动值、有界慢性基线、触发/推进报告、确定性衰减、审计和双 Runtime 重放；EndocrinePort 已标 Implemented | 发布/订阅视图、HPG、完整昼夜轴、真实传感和关系语义仍缺失，因此 EndocrinePlane 整体仍为 🟡 |
-| 5 | 躯体/调制状态能改变注意、决策、学习、行动和记忆巩固 | ✅（限当前工程参数） | M30 躯体状态影响注意、决策和行动；M31 HPA 影响威胁注意、风险门和记忆初始强度，HPT 影响学习 EMA、疲劳和睡眠恢复，Social 影响风险门 | M29 四类神经调质本身仍未接消费者；真实热传感器、主观体验和生物物理仿真未落地 |
+| 5 | 躯体/调制状态能改变注意、决策、学习、行动和记忆巩固 | ✅（限当前工程参数） | M30 躯体状态影响注意、决策和行动；M31 HPA 影响威胁注意、风险门和记忆初始强度，HPT 影响学习 EMA、疲劳和睡眠恢复，Social 影响风险门；M33 低能量状态可让世界动作让位于 Sleep，并通过有界睡眠恢复维持长稳闭环 | M29 四类神经调质本身仍未接消费者；真实热传感器、主观体验、食物/代谢和生物物理仿真未落地 |
 | 6 | 跨会话连续记忆、持久目标、可修订自我模型 | 🟡 | 记忆/目标/学习可跨会话恢复；M28 目标提议带依据快照，ActionOutcome 可在同事务修订/续接目标，`IdleExploration=4` 已通过文件存储恢复；M32 五类 Active 目标均有动作和学习 bucket，双 Runtime 重放一致 | 自我模型与可修订身份结构缺失；持久价值账本、长期承诺、记忆/关系证据不足；Capability 尚不是技能树或真实能力模型 |
 | 7 | 能与其他个体形成关系历史，关系历史反过来改变行为 | ❌ | 决策账本有关系字段代理 | 他者模型、关系历史和关系反馈行为链路空白 |
 | 8 | 长期共处中人类逐渐把它当作“一个谁” | 观察项 | 暂无工程可宣称证据 | M44 起长期共处观察；代码里程碑不得提前宣称完成 |

@@ -489,11 +489,11 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 【实读】222 项测试及全量 `verify.sh` 通过；20,000 次沙箱+学习 Release 基准连续 3 轮均执行 20,000 次真实动作与学习更新，p50 为 0.429–0.434 μs、p95 为 0.529–0.629 μs、p99 为 0.656–0.740 μs、吞吐为 1.91–1.99 M 次/秒。详细报告与原始输出见 `benchmarks/2026-12-03-m24-sandbox-learning.md` 和 `benchmarks/2026-12-03-m24-sandbox-bench-runs.txt`。
 
-【工程约束】沙箱是纯内存确定性假实现，不接大模型、自然语言、网络、真实机器人、多智能体或多写者；文件学习端口仍只作为 L5/独立维护进程的持久化边界，不进入 L0/L1 热路径，不宣称父目录 fsync 或断电级持久化。Sandbox Resource 没有自动恢复或 Rest 动作，长时间运行必须由外部 `inject_sandbox_event(Resource, ...)` 回补；当前实现不是资源自持闭环。
+【工程约束】沙箱是纯内存确定性假实现，不接大模型、自然语言、网络、真实机器人、多智能体或多写者；文件学习端口仍只作为 L5/独立维护进程的持久化边界，不进入 L0/L1 热路径，不宣称父目录 fsync 或断电级持久化。M24 当时 Sandbox Resource 没有自动恢复或 Rest 动作，长时间运行需要外部 `inject_sandbox_event(Resource, ...)` 回补；该缺口已由后文 M33 的 Sleep 内部控制窗口收口，但沙箱热状态仍不持久化。
 
 ## M25 自主闭环验收与阶段收口（2026-12-03）
 
-【实读】新增独立 `fasti-autonomy` 验收工位，使用记忆/目标/学习三文件存储与确定性沙箱。驱动只通过 Runtime 公开 API 工作：每 5 秒资源回补、7 秒新证据、19 秒威胁、31 秒维护事件，1 秒周期决策，45 秒目标冷却；每 300 秒从文件恢复目标、学习水位与逻辑时钟。定时器只注入环境事件，不直接生成目标；目标来源仅 `InternalDrive`、`WorldEvent`、`Maintenance`。
+【实读】新增独立 `fasti-autonomy` 验收工位，使用记忆/目标/学习三文件存储与确定性沙箱。M25 当时驱动只通过 Runtime 公开 API 工作：每 5 秒资源回补、7 秒新证据、19 秒威胁、31 秒维护事件，1 秒周期决策，45 秒目标冷却；每 300 秒从文件恢复目标、学习水位与逻辑时钟。M33 已移除其中周期性资源回补，其余环境事件节奏作为历史方案保留。定时器只注入环境事件，不直接生成目标；目标来源仅 `InternalDrive`、`WorldEvent`、`Maintenance`。
 
 【实读】M25 暴露并修复三个跨模块问题：紧凑目标快照后继续追加 `T` 过渡行会导致重开 `Corrupted`；同一 tick 先周期决策再处理世界事件，可能让已完成目标收到第二个动作并触发 `InvalidGoal`；首次 30 分钟 soak 在 60 秒后因躯体能量耗尽导致行动停滞，随后新增慢路径 `Runtime::restore_energy` 并由环境脚本每 5 秒恢复躯体能量。另修复验收 trace hash 只覆盖最后一个事件的问题，改为全审计事件链式哈希。修复与回归测试已纳入 `fasti-core` 和 `fasti-autonomy`。
 
@@ -568,6 +568,18 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】新增 `tests/m32_semantic_alignment_tests.rs` 4 项集成测试，覆盖五类目标端到端闭环、反射 Safety 绑定和双 Runtime 重放；Decision/Sandbox/Learning 另有 7 项新增单元测试锁定语义表、非法配对、收口进度和独立学习 bucket。全量 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace --no-fail-fast -- --test-threads=1` 和 `cargo build --workspace --all-targets` 通过：319 项测试、0 失败、0 跳过。代码提交 `59111cfb7c259574342269f10557eb7091f0361c`，远端 CI run `47160902267` success。
 
 【工程约束】M32 的 Exploration 不是主观好奇心，Capability 不是技能树、能力迁移、训练课程或人格成长；二者都只是有界工程目标和学习分桶。Wait/Sleep/RequestConfirmation/AbandonGoal 仍不是沙箱世界动作，不产生世界学习样本。
+
+## M33 资源恢复与自持边界（2026-12-04）
+
+【实读】M33 工单见 [`docs/M33-WORK-ORDERS.md`](docs/M33-WORK-ORDERS.md)。本里程碑保留 8 个 ActionKind 编码、`ACTION_SLOTS=8`、LearningKey 位宽、journal DTO 和磁盘格式，不新增吃饭、充电、消化或电源管理动作，只把既有 Sleep 控制动作接成内部恢复窗口。每次 Sleep 最多恢复 25 个百分点躯体能量，并向 Sandbox Resource 区有界恢复 1500 bp；两类恢复均饱和、写审计，Wait 不冒充睡眠恢复。
+
+【实读】Decision 在能量低于 30% 或既有疲劳/睡眠压力阻断目标时，让 Sleep 获得 1500 bp 维护价值，并以 `SomaticProtection` 拒绝高层世界动作候选；正常能量下 Sleep 仍为零价值，不抢占有效工作。M29 反射不经过该高层 Decision，ActionGate、沙箱二次门、WorldBoundary 和既有反射安全门保持独立有效。
+
+【实读】Runtime 将 Attention Sleep 和 Decision Sleep 统一到同一条内部恢复路径：Sleep 不经过 WorldBoundary、不创建 `SandboxOutcome`、不推进 action id、不写 LearningLedger。内部 Resource 恢复与外部注入复用 GoalLedger 镜像和原子快照提交纪律，但审计 marker 区分内部恢复与外部事件；GoalStore 失败时候选沙箱回滚、fault 可审计，躯体 energy 恢复可独立落地，后续 Sleep 可重试。无沙箱 Runtime 只做躯体调节，不伪造沙箱事件。
+
+【实读】`fasti-autonomy` 默认 600 tick soak 已删除每 5 秒一次的 Resource 注入和 `restore_energy(40.0)`，保留威胁、证据、维护债等环境输入；测试断言内部 `attention_sleeps > 0`，长稳闭环不再依赖周期燃料兜底。新增 `tests/m33_resource_recovery_tests.rs` 5 项集成测试，并新增 3 个单元测试覆盖能量饱和、沙箱无 outcome 恢复和低能量 Sleep 仲裁。全量 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace --no-fail-fast -- --test-threads=1` 和 `cargo build --workspace --all-targets` 通过：327 项测试、0 失败、0 跳过。代码提交 `45426971c7e71fdd90b6d370479e1e23b1728338`，远端 CI run `47167043385` success。
+
+【工程约束】外部 `restore_energy` 和 Resource 注入 API 仍保留给真实环境适配器/运维慢路径；移除的只是默认验收脚本中的周期性燃料兜底。Sandbox/Somatic 仍是纯内存热状态，重启固定重建，M33 不承诺断电级资源/能量恢复。Sleep 恢复是工程账本调节，不代表主观困意、真实睡眠体验、食物消化、生物代谢或电池电源管理。
 
 ## Rust 工具链策略（2026-12-03）
 

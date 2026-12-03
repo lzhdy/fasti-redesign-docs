@@ -174,4 +174,21 @@ Runtime 侧以候选沙箱 + GoalLedger 快照原子提交的方式镜像 Resour
 
 ## 6. 收口记录
 
-待 M33.2–M33.4 完成后回写代码提交、文档提交、测试数量、远端 CI 和最终 HEAD。
+### 6.1 已完成实现与本地验证
+
+- 工单冻结提交：`4b7e41d`（`M33: freeze resource recovery work order`），远端 GitHub Actions run `47163768293` success。
+- 代码提交：`45426971c7e71fdd90b6d370479e1e23b1728338`（`M33: add bounded sleep resource recovery`）。
+- 代码 CI：GitHub Actions run `47167043385` success。
+- 本地验证：`cargo fmt --all`、`cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace --no-fail-fast -- --test-threads=1`、`cargo build --workspace --all-targets` 全部通过。
+- 测试结果：327 passed / 0 failed / 0 ignored，拆分为 176 fasti-core unit、126 fasti-core integration、6 fasti-autonomy、19 fasti-maintenance、0 doc-tests。
+- 相较 M32 净增 8 项测试：3 项单元测试、5 项 M33 集成测试；autonomy 原外部燃料测试已改为无外部燃料注入的内部 Sleep 长稳测试。
+
+### 6.2 验收断言结论
+
+1. 600 tick autonomy soak 在无周期性 Resource/energy 外部注入下通过，且 `attention_sleeps > 0`，动作与学习持续发生。
+2. Sleep 恢复固定有界、分别写躯体/沙箱审计；内部 Resource 恢复不产生 `SandboxOutcome`、不推进 action id、不写 LearningLedger；GoalStore 失败时 candidate 回滚、fault 可审计并可由后续 Sleep 重试。
+3. Sandbox/Somatic 继续保持纯内存热状态，不新增文件 DTO；重启后固定重建。外部 Resource/energy API 保留给真实环境适配器和运维慢路径。
+
+### 6.3 文档与最终 CI
+
+文档回写提交、文档 CI run 和最终 HEAD 在文档收口与 CI 复核后由后续记录补齐。
