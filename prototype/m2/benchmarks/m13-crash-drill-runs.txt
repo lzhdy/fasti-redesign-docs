@@ -1,0 +1,45 @@
+=== round=1 ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s
+     Running tests/crash_recovery_tests.rs (target/debug/build/fasti-core/bf8cae68ed310bf4/out/crash_recovery_tests-bf8cae68ed310bf4)
+
+running 4 tests
+test crash_drill_child ... ok
+crash_stage=accept killed=true pending_before=2 checkpoint_before=0 applied=2 duplicates=0 strength_after=7000
+test crash_after_accept_resumes_once ... ok
+crash_stage=complete killed=true pending_before=0 checkpoint_before=2 applied=0 duplicates=0 strength_after=7000
+test crash_after_completion_has_no_pending_work ... ok
+crash_stage=commit killed=true pending_before=2 checkpoint_before=2 applied=0 duplicates=2 strength_after=7000
+test crash_after_commit_before_completion_is_idempotent ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+=== round=2 ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s
+     Running tests/crash_recovery_tests.rs (target/debug/build/fasti-core/bf8cae68ed310bf4/out/crash_recovery_tests-bf8cae68ed310bf4)
+
+running 4 tests
+test crash_drill_child ... ok
+crash_stage=commit killed=true pending_before=2 checkpoint_before=2 applied=0 duplicates=2 strength_after=7000
+crash_stage=complete killed=true pending_before=0 checkpoint_before=2 applied=0 duplicates=0 strength_after=7000
+test crash_after_commit_before_completion_is_idempotent ... ok
+test crash_after_completion_has_no_pending_work ... ok
+crash_stage=accept killed=true pending_before=2 checkpoint_before=0 applied=2 duplicates=0 strength_after=7000
+test crash_after_accept_resumes_once ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+=== round=3 ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s
+     Running tests/crash_recovery_tests.rs (target/debug/build/fasti-core/bf8cae68ed310bf4/out/crash_recovery_tests-bf8cae68ed310bf4)
+
+running 4 tests
+test crash_drill_child ... ok
+crash_stage=accept killed=true pending_before=2 checkpoint_before=0 applied=2 duplicates=0 strength_after=7000
+test crash_after_accept_resumes_once ... ok
+crash_stage=commit killed=true pending_before=2 checkpoint_before=2 applied=0 duplicates=2 strength_after=7000
+test crash_after_commit_before_completion_is_idempotent ... ok
+crash_stage=complete killed=true pending_before=0 checkpoint_before=2 applied=0 duplicates=0 strength_after=7000
+test crash_after_completion_has_no_pending_work ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+

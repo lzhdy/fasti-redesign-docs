@@ -58,7 +58,7 @@ prototype/m2/
 │   │   │   ├── action.rs      行动候选与门控
 │   │   │   ├── audit.rs       有界只读审计环
 │   │   │   └── runtime.rs     最小闭环组合根
-│   │   └── tests/             跨模块契约测试（含过载/断连/有界输出）
+│   │   └── tests/             跨模块契约测试（含过载/断连/有界输出/真实进程崩溃）
 │   └── fasti-bench/
 │       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal 十二种基准模式
 ├── benchmarks/                实机基准报告与原始输出
@@ -265,6 +265,16 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】连续 3 轮、每轮 128 批、256 条记录，batch=1/8/32/128 的日志任务吞吐分别为 350–402 / 2,806–3,044 / 5,647–12,174 / 31,481–32,682 任务/秒；batch=128 的日志 p99 为直接批量巩固的 2.26–3.14 倍。最小闭环连续 3 轮、每轮 200,000 次 p99 为 0.529–0.621 μs；端口写穿内存 p99 为 0.034–0.039 μs、文件 p99 为 0.274–0.353 ms。原始输出见 `benchmarks/m12-maintenance-journal-runs.txt`、`benchmarks/m12-micro-runs.txt`、`benchmarks/m12-port-runs.txt` 与 `benchmarks/m12-lifecycle-verify.txt`，报告见 `benchmarks/2026-12-03-m12-maintenance-journal.md`。
 
 【工程约束】文件端口仍不进入 L0/L1，只作为 L5 或独立维护进程的持久化边界。当前不压缩日志，不引入线程或异步 worker，也不宣称父目录 fsync 或断电级持久化；日志压缩与批量回收留待后续里程碑。
+
+## M13 真实进程崩溃演练（2026-12-03）
+
+【实读】新增 `tests/crash_recovery_tests.rs`。父进程启动同一测试二进制的 `crash_drill_child`，子进程到达指定阶段后写 ready 文件并休眠，父进程调用 `Child::kill()`；Linux 下断言退出信号为 `SIGKILL`，随后重新打开 `FileMemoryStore` 核验状态。
+
+【实读】连续 3 轮实测：接受日志后崩溃时 pending `[1,2]`、检查点 0，续跑应用 2 个任务一次；记忆提交后崩溃时 pending `[1,2]`、检查点 2，续跑全部 duplicate，强度保持 7,000；完成标记后崩溃时 pending 为空、检查点 2，无任务可续跑。
+
+【实读】M13 只增加集成测试，不修改生产 API，不引入崩溃钩子、线程或异步 worker。全量 `verify.sh` 通过：51 项单元测试 + 15 项契约测试 + 4 项真实进程崩溃测试 + 5 项过载测试。原始输出见 `benchmarks/m13-crash-drill-runs.txt` 与 `benchmarks/m13-lifecycle-verify.txt`，报告见 `benchmarks/2026-12-03-m13-crash-drill.md`。
+
+【工程约束】M13 验证进程崩溃恢复，不宣称多写者并发、机器断电、父目录 fsync 或断电级持久化。ready 文件仅用于测试同步，不参与持久化语义。
 
 ## 与 M1 的关系
 
