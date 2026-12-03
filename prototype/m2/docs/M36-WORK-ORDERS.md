@@ -339,11 +339,17 @@ Runtime 在处理已通过 WorldBoundary 校验的 Other 世界事件后：
   - `cargo test --workspace --no-fail-fast -- --test-threads=1`
   - `cargo build --workspace --all-targets`
 - 测试基线：345 passed / 0 failed / 0 ignored；本阶段未新增测试。
+- 冻结提交：`80748f4bed2917e22cb991d764df46113d777062`（`M36: freeze other model work order`）。
+- 冻结提交 CI：GitHub Actions run `47200091789` success，URL：<https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47200091789>。
 - 证据日志位于交付目录：
   - `m36.1-baseline-fmt.log`
   - `m36.1-baseline-check.log`
   - `m36.1-baseline-full-test.log`
   - `m36.1-baseline-build.log`
+  - `m36.1-ci-list.json`
+  - `m36.1-ci-run.json`
+  - `m36.1-ci-success.log`
+  - `m36.1-head.txt`
 
 ## 7. 待后续轮次拍板的开放点
 
