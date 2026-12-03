@@ -64,9 +64,11 @@ prototype/m2/
 │   └── fasti-maintenance/
 │       ├── src/main.rs             L5 独立维护进程入口
 │       ├── src/lib.rs              accept/resume/compact/status/health/quit 行协议
-│       ├── src/supervisor.rs      健康探测、重启退避与崩溃循环熔断
-│       └── src/bin/fasti-maintenance-supervisor.rs
-│                                  独立维护进程监督器入口
+│       ├── src/supervisor.rs      健康探测、重启退避、崩溃循环熔断与运行审计
+│       ├── src/bin/fasti-maintenance-supervisor.rs
+│       │                          独立维护进程监督器入口
+│       └── src/bin/fasti-maintenance-status.rs
+│                                  监督器状态只读查询入口
 ├── benchmarks/                实机基准报告与原始输出
 └── scripts/                   Windows/Linux 验证、soak、Python IPC 与维护进程基准脚本
 ```
@@ -159,6 +161,7 @@ cargo build --release -p fasti-maintenance --bins
 python .\scripts\maintenance_client.py --self-test
 python .\scripts\bench-python-maintenance.py --iterations 200 --warmup 20 --batch-size 8
 cargo run --release -p fasti-maintenance --bin fasti-maintenance-supervisor -- --memory-file .\target\release\memory.txt
+cargo run --release -p fasti-maintenance --bin fasti-maintenance-status -- --memory-file .\target\release\memory.txt
 ```
 
 带内存高水位采样的 soak（Windows）：
@@ -326,6 +329,16 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】维护进程测试共 12 项通过，其中 5 项 supervisor 真实子进程集成测试覆盖正常退出、SIGKILL、启动失败、健康超时和连续崩溃；全量 verify 通过。报告见 `benchmarks/2026-12-03-m16-supervisor.md`，原始输出见 `benchmarks/m16-lifecycle-verify.txt`。
 
 【工程约束】文件端口仍不进入 L0/L1；维持单写者和本机可信 IPC，不引入网络、认证、多租户、多写者或断电级持久化承诺。
+
+## M17 可观测性与运行审计（2026-12-03）
+
+【实读】监督器事件升级为带时间戳、事件名、worker 代次和键值字段的 `SupervisorEvent`，继续写 stderr。新增默认 256 条的有界审计环，记录丢弃数；容量为 0 时只丢弃审计，不破坏主循环。
+
+【实读】新增重启、健康失败、启动失败和最近/累计/最大恢复耗时统计。监督器原子维护 `<memory-file>.supervisor.json`，包含最近 16 条结构化事件以查询退避历史；`fasti-maintenance-status --memory-file <path>` 可只读查询状态、恢复统计和最近失败原因。
+
+【实读】真实子进程测试验证 SIGKILL 恢复后 `generation=2`、`restarts=1`、`worker_alive=true` 且状态查询可用；崩溃循环超限后状态为 `failed`。维护进程测试共 16 项通过，全量 verify 通过。报告见 `benchmarks/2026-12-03-m17-observability.md`，原始输出见 `benchmarks/m17-lifecycle-verify.txt`。
+
+【工程约束】状态与审计仅属于 L5 运维面，不是持久化真相源；不进入 L0/L1，不引入网络、认证、多租户或多写者。
 
 ## 与 M1 的关系
 

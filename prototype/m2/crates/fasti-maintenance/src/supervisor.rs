@@ -1,10 +1,12 @@
+use std::cell::{Ref, RefCell};
 use std::collections::VecDeque;
+use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone)]
 pub struct SupervisorConfig {
@@ -85,7 +87,7 @@ impl RestartState {
             .min(config.restart_max);
         self.backoff_step = self.backoff_step.saturating_add(1);
         let jitter_nanos = SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+            .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .subsec_nanos();
         let jitter = exponential.mul_f64(f64::from(jitter_nanos % 250_000) / 1_000_000.0);
@@ -93,15 +95,145 @@ impl RestartState {
     }
 }
 
-use std::time::SystemTime;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SupervisorEvent {
+    pub timestamp_ms: u64,
+    pub event: String,
+    pub generation: u64,
+    pub fields: Vec<(String, String)>,
+}
+
+impl SupervisorEvent {
+    fn new(event: &str, generation: u64, fields: &[(&str, &str)]) -> Self {
+        Self {
+            timestamp_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64,
+            event: event.to_string(),
+            generation,
+            fields: fields
+                .iter()
+                .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                .collect(),
+        }
+    }
+
+    pub fn line(&self) -> String {
+        let mut line = format!(
+            "fasti-supervisor\tts_ms={}\tevent={}\tgeneration={}",
+            self.timestamp_ms, self.event, self.generation
+        );
+        for (key, value) in &self.fields {
+            line.push('\t');
+            line.push_str(key);
+            line.push('=');
+            line.push_str(value);
+        }
+        line
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AuditLog {
+    capacity: usize,
+    events: VecDeque<SupervisorEvent>,
+    dropped: u64,
+}
+
+impl AuditLog {
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            capacity,
+            events: VecDeque::with_capacity(capacity),
+            dropped: 0,
+        }
+    }
+
+    pub fn record(&mut self, event: SupervisorEvent) -> Result<(), &'static str> {
+        if self.capacity == 0 {
+            self.dropped = self.dropped.saturating_add(1);
+            return Err("audit capacity is zero");
+        }
+        if self.events.len() == self.capacity {
+            self.events.pop_front();
+            self.dropped = self.dropped.saturating_add(1);
+        }
+        self.events.push_back(event);
+        Ok(())
+    }
+
+    pub fn snapshot(&self) -> Vec<SupervisorEvent> {
+        self.events.iter().cloned().collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    pub fn last_failure(&self) -> Option<String> {
+        self.events
+            .iter()
+            .rev()
+            .find(|event| {
+                matches!(
+                    event.event.as_str(),
+                    "worker_spawn_error"
+                        | "worker_exited"
+                        | "worker_unhealthy"
+                        | "supervisor_failed"
+                )
+            })
+            .map(SupervisorEvent::line)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RecoveryStats {
+    pub restarts: u64,
+    pub health_failures: u64,
+    pub spawn_failures: u64,
+    pub last_recovery_ms: u64,
+    pub total_recovery_ms: u64,
+    pub max_recovery_ms: u64,
+}
+
+impl RecoveryStats {
+    fn record_recovery(&mut self, started: Instant) {
+        let elapsed = started.elapsed().as_millis() as u64;
+        self.last_recovery_ms = elapsed;
+        self.total_recovery_ms = self.total_recovery_ms.saturating_add(elapsed);
+        self.max_recovery_ms = self.max_recovery_ms.max(elapsed);
+    }
+}
 
 pub struct Supervisor {
     config: SupervisorConfig,
+    audit: RefCell<AuditLog>,
 }
 
 impl Supervisor {
     pub fn new(config: SupervisorConfig) -> Self {
-        Self { config }
+        Self::with_audit_capacity(config, 256)
+    }
+
+    pub fn with_audit_capacity(config: SupervisorConfig, audit_capacity: usize) -> Self {
+        Self {
+            config,
+            audit: RefCell::new(AuditLog::with_capacity(audit_capacity)),
+        }
+    }
+
+    pub fn audit(&self) -> Ref<'_, AuditLog> {
+        self.audit.borrow()
     }
 
     pub fn run(&self) -> Result<(), Box<dyn std::error::Error>> {
@@ -111,6 +243,7 @@ impl Supervisor {
         let stdout = io::stdout();
         let mut stdout = stdout.lock();
         let mut restart = RestartState::new();
+        let mut stats = RecoveryStats::default();
         let mut generation = 0u64;
         let mut child: Option<Child> = None;
         let mut input: Option<ChildStdin> = None;
@@ -121,6 +254,7 @@ impl Supervisor {
         let mut last_health_sent = Instant::now();
         let mut health_in_flight = false;
         let mut input_closed = false;
+        let mut recovery_started: Option<Instant> = None;
 
         loop {
             let now = Instant::now();
@@ -134,7 +268,7 @@ impl Supervisor {
                 Ok(RuntimeEvent::Input(line)) => {
                     if let Some(input) = input.as_mut() {
                         if let Err(error) = write_line(input, &line) {
-                            log_event(
+                            self.emit(
                                 "worker_input_error",
                                 generation,
                                 &[("error", &error.to_string())],
@@ -152,6 +286,13 @@ impl Supervisor {
                     if line == "ok\thealth" {
                         health_in_flight = false;
                         last_health_ok = Instant::now();
+                        self.write_status(
+                            generation,
+                            child.is_some(),
+                            last_health_ok,
+                            &stats,
+                            "running",
+                        );
                     } else {
                         writeln!(stdout, "{line}")?;
                         stdout.flush()?;
@@ -176,13 +317,22 @@ impl Supervisor {
                         last_health_ok = started_at;
                         last_health_sent = started_at;
                         health_in_flight = true;
-                        log_event(
+                        if generation > 1 {
+                            stats.restarts = stats.restarts.saturating_add(1);
+                            if let Some(recovery) = recovery_started.take() {
+                                stats.record_recovery(recovery);
+                            }
+                        }
+                        let pid = child.as_ref().unwrap().id().to_string();
+                        let recovery_ms = stats.last_recovery_ms.to_string();
+                        self.emit(
                             "worker_started",
                             generation,
-                            &[("pid", &child.as_ref().unwrap().id().to_string())],
+                            &[("pid", &pid), ("recovery_ms", &recovery_ms)],
                         );
+                        self.write_status(generation, true, last_health_ok, &stats, "running");
                         if let Err(error) = write_line(input.as_mut().unwrap(), "health") {
-                            log_event(
+                            self.emit(
                                 "worker_health_write_error",
                                 generation,
                                 &[("error", &error.to_string())],
@@ -190,7 +340,7 @@ impl Supervisor {
                         }
                         while let Some(line) = pending_inputs.pop_front() {
                             if let Err(error) = write_line(input.as_mut().unwrap(), &line) {
-                                log_event(
+                                self.emit(
                                     "worker_input_error",
                                     generation,
                                     &[("error", &error.to_string())],
@@ -200,28 +350,33 @@ impl Supervisor {
                         }
                     }
                     Err(error) => {
-                        log_event(
+                        stats.spawn_failures = stats.spawn_failures.saturating_add(1);
+                        recovery_started.get_or_insert(now);
+                        self.emit(
                             "worker_spawn_error",
                             generation,
                             &[("error", &error.to_string())],
                         );
-                        if self.register_failure(&mut restart, now, "spawn_error")? {
+                        if self.register_failure(
+                            &mut restart,
+                            now,
+                            generation,
+                            "spawn_error",
+                            &stats,
+                            last_health_ok,
+                        )? {
                             return Err(
                                 "crash loop: worker spawn failures exhausted restart budget".into(),
                             );
                         }
-                        next_start = now + restart.next_delay(now, &self.config);
-                        log_event(
+                        let delay = restart.next_delay(now, &self.config);
+                        next_start = now + delay;
+                        self.emit(
                             "restart_scheduled",
                             generation,
-                            &[(
-                                "delay_ms",
-                                &next_start
-                                    .saturating_duration_since(now)
-                                    .as_millis()
-                                    .to_string(),
-                            )],
+                            &[("delay_ms", &delay.as_millis().to_string())],
                         );
+                        self.write_status(generation, false, last_health_ok, &stats, "backoff");
                     }
                 }
             }
@@ -231,47 +386,66 @@ impl Supervisor {
                     Some(status) => {
                         let exited_generation = generation;
                         let description = describe_status(status);
-                        log_event(
+                        let runtime_ms = started_at.elapsed().as_millis().to_string();
+                        self.emit(
                             "worker_exited",
                             exited_generation,
-                            &[("status", &description)],
+                            &[("status", &description), ("runtime_ms", &runtime_ms)],
                         );
                         child = None;
                         input = None;
                         health_in_flight = false;
                         if status.success() {
-                            log_event(
+                            self.emit(
                                 "supervisor_stopped",
                                 exited_generation,
                                 &[("reason", "clean_exit")],
                             );
+                            self.write_status(
+                                exited_generation,
+                                false,
+                                last_health_ok,
+                                &stats,
+                                "stopped",
+                            );
                             return Ok(());
                         }
-                        if self.register_failure(&mut restart, now, "worker_exit")? {
+                        recovery_started.get_or_insert(now);
+                        if self.register_failure(
+                            &mut restart,
+                            now,
+                            exited_generation,
+                            "worker_exit",
+                            &stats,
+                            last_health_ok,
+                        )? {
                             return Err("crash loop: worker exits exhausted restart budget".into());
                         }
-                        next_start = now + restart.next_delay(now, &self.config);
-                        log_event(
+                        let delay = restart.next_delay(now, &self.config);
+                        next_start = now + delay;
+                        self.emit(
                             "restart_scheduled",
                             exited_generation,
-                            &[(
-                                "delay_ms",
-                                &next_start
-                                    .saturating_duration_since(now)
-                                    .as_millis()
-                                    .to_string(),
-                            )],
+                            &[("delay_ms", &delay.as_millis().to_string())],
+                        );
+                        self.write_status(
+                            exited_generation,
+                            false,
+                            last_health_ok,
+                            &stats,
+                            "backoff",
                         );
                     }
                     None => {
                         if input_closed {
                             let _ = current.kill();
                             let _ = current.wait();
-                            log_event(
+                            self.emit(
                                 "supervisor_stopped",
                                 generation,
                                 &[("reason", "stdin_closed")],
                             );
+                            self.write_status(generation, false, last_health_ok, &stats, "stopped");
                             return Ok(());
                         }
                         if started_at.elapsed() >= self.config.stable_reset {
@@ -283,7 +457,7 @@ impl Supervisor {
                             last_health_sent = Instant::now();
                             health_in_flight = true;
                             if let Err(error) = write_line(input.as_mut().unwrap(), "health") {
-                                log_event(
+                                self.emit(
                                     "worker_health_write_error",
                                     generation,
                                     &[("error", &error.to_string())],
@@ -298,7 +472,9 @@ impl Supervisor {
                         if Instant::now() >= health_deadline {
                             let _ = current.kill();
                             let status = current.wait()?;
-                            log_event(
+                            stats.health_failures = stats.health_failures.saturating_add(1);
+                            recovery_started.get_or_insert(now);
+                            self.emit(
                                 "worker_unhealthy",
                                 generation,
                                 &[("status", &describe_status(status))],
@@ -306,24 +482,27 @@ impl Supervisor {
                             child = None;
                             input = None;
                             health_in_flight = false;
-                            if self.register_failure(&mut restart, now, "health_timeout")? {
+                            if self.register_failure(
+                                &mut restart,
+                                now,
+                                generation,
+                                "health_timeout",
+                                &stats,
+                                last_health_ok,
+                            )? {
                                 return Err(
                                     "crash loop: worker health failures exhausted restart budget"
                                         .into(),
                                 );
                             }
-                            next_start = now + restart.next_delay(now, &self.config);
-                            log_event(
+                            let delay = restart.next_delay(now, &self.config);
+                            next_start = now + delay;
+                            self.emit(
                                 "restart_scheduled",
                                 generation,
-                                &[(
-                                    "delay_ms",
-                                    &next_start
-                                        .saturating_duration_since(now)
-                                        .as_millis()
-                                        .to_string(),
-                                )],
+                                &[("delay_ms", &delay.as_millis().to_string())],
                             );
+                            self.write_status(generation, false, last_health_ok, &stats, "backoff");
                         }
                     }
                 }
@@ -348,13 +527,16 @@ impl Supervisor {
         &self,
         restart: &mut RestartState,
         now: Instant,
+        generation: u64,
         reason: &str,
+        stats: &RecoveryStats,
+        last_health_ok: Instant,
     ) -> Result<bool, Box<dyn std::error::Error>> {
         restart.prune(now, self.config.restart_window);
         if restart.failures.len() >= self.config.max_restarts {
-            log_event(
+            self.emit(
                 "supervisor_failed",
-                0,
+                generation,
                 &[
                     ("reason", reason),
                     ("max_restarts", &self.config.max_restarts.to_string()),
@@ -364,10 +546,53 @@ impl Supervisor {
                     ),
                 ],
             );
+            self.write_status(generation, false, last_health_ok, stats, "failed");
             return Ok(true);
         }
         restart.failures.push_back(now);
         Ok(false)
+    }
+
+    fn emit(&self, event: &str, generation: u64, fields: &[(&str, &str)]) {
+        let event = SupervisorEvent::new(event, generation, fields);
+        if self.audit.borrow_mut().record(event.clone()).is_err() {
+            eprintln!("fasti-supervisor-audit-dropped\tcapacity=0");
+        }
+        let _ = writeln!(io::stderr().lock(), "{}", event.line());
+    }
+
+    fn write_status(
+        &self,
+        generation: u64,
+        worker_alive: bool,
+        last_health_ok: Instant,
+        stats: &RecoveryStats,
+        state: &str,
+    ) {
+        let audit = self.audit.borrow();
+        let dropped = audit.dropped().to_string();
+        let restarts = stats.restarts.to_string();
+        let health_failures = stats.health_failures.to_string();
+        let spawn_failures = stats.spawn_failures.to_string();
+        let last_recovery_ms = stats.last_recovery_ms.to_string();
+        let total_recovery_ms = stats.total_recovery_ms.to_string();
+        let max_recovery_ms = stats.max_recovery_ms.to_string();
+        let last_health_age_ms = last_health_ok.elapsed().as_millis().to_string();
+        let last_failure = audit.last_failure().unwrap_or_default();
+        let mut recent = audit.snapshot();
+        let keep_from = recent.len().saturating_sub(16);
+        let recent_events = recent
+            .drain(keep_from..)
+            .map(|event| format!("\"{}\"", escape_json(&event.line())))
+            .collect::<Vec<_>>()
+            .join(",");
+        let status = format!(
+            "{{\"state\":\"{state}\",\"generation\":{generation},\"worker_alive\":{worker_alive},\"restarts\":{restarts},\"health_failures\":{health_failures},\"spawn_failures\":{spawn_failures},\"last_recovery_ms\":{last_recovery_ms},\"total_recovery_ms\":{total_recovery_ms},\"max_recovery_ms\":{max_recovery_ms},\"last_health_age_ms\":{last_health_age_ms},\"audit_dropped\":{dropped},\"last_failure\":\"{}\",\"recent_events\":[{recent_events}]}}",
+            escape_json(&last_failure)
+        );
+        if let Err(error) = write_status_file(&self.config.memory_file, &status) {
+            eprintln!("fasti-supervisor-status-write-error\t{error}");
+        }
     }
 }
 
@@ -420,15 +645,37 @@ fn describe_status(status: std::process::ExitStatus) -> String {
     format!("code={}", status.code().unwrap_or(-1))
 }
 
-fn log_event(event: &str, generation: u64, fields: &[(&str, &str)]) {
-    let mut line = format!("fasti-supervisor\tevent={event}\tgeneration={generation}");
-    for (key, value) in fields {
-        line.push('\t');
-        line.push_str(key);
-        line.push('=');
-        line.push_str(value);
+pub fn status_path(memory_file: &Path) -> PathBuf {
+    let mut name = memory_file.as_os_str().to_os_string();
+    name.push(".supervisor.json");
+    PathBuf::from(name)
+}
+
+pub fn write_status_file(memory_file: &Path, status: &str) -> io::Result<()> {
+    let path = status_path(memory_file);
+    let temporary: PathBuf = format!("{}.tmp-{}", path.display(), std::process::id()).into();
+    fs::write(&temporary, status)?;
+    fs::rename(&temporary, &path)?;
+    Ok(())
+}
+
+pub fn read_status_file(memory_file: &Path) -> io::Result<String> {
+    fs::read_to_string(status_path(memory_file))
+}
+
+fn escape_json(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            _ => escaped.push(character),
+        }
     }
-    eprintln!("{line}");
+    escaped
 }
 
 #[cfg(test)]
@@ -467,5 +714,50 @@ mod tests {
         restart.failures.push_back(now);
         restart.prune(now, config.restart_window);
         assert_eq!(restart.failures.len(), 1);
+    }
+
+    #[test]
+    fn audit_log_is_bounded_and_counts_dropped_events() {
+        let mut audit = AuditLog::with_capacity(2);
+        audit.record(SupervisorEvent::new("one", 1, &[])).unwrap();
+        audit.record(SupervisorEvent::new("two", 1, &[])).unwrap();
+        audit.record(SupervisorEvent::new("three", 1, &[])).unwrap();
+        let snapshot = audit.snapshot();
+        assert_eq!(snapshot.len(), 2);
+        assert_eq!(snapshot[0].event, "two");
+        assert_eq!(snapshot[1].event, "three");
+        assert_eq!(audit.dropped(), 1);
+    }
+
+    #[test]
+    fn audit_zero_capacity_drops_without_panicking() {
+        let mut audit = AuditLog::with_capacity(0);
+        assert!(audit.record(SupervisorEvent::new("one", 1, &[])).is_err());
+        assert_eq!(audit.dropped(), 1);
+    }
+
+    #[test]
+    fn event_line_contains_structured_fields() {
+        let event = SupervisorEvent::new("worker_started", 3, &[("pid", "42")]);
+        let line = event.line();
+        assert!(line.starts_with("fasti-supervisor\tts_ms="));
+        assert!(line.contains("\tevent=worker_started\tgeneration=3\tpid=42"));
+    }
+
+    #[test]
+    fn status_file_round_trips_and_escapes_failure_text() {
+        let path = std::env::temp_dir().join(format!(
+            "fasti-supervisor-status-{}-{}.mem",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let status = "{\"last_failure\":\"line\\nquote\\\"\"}";
+        write_status_file(&path, status).unwrap();
+        assert_eq!(read_status_file(&path).unwrap(), status);
+        assert_eq!(escape_json("a\\b\"c\n"), "a\\\\b\\\"c\\n");
+        let _ = fs::remove_file(status_path(&path));
     }
 }

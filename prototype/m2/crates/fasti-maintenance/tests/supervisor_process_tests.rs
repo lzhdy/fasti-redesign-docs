@@ -6,6 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use fasti_core::{FileMemoryStore, MemoryRecord, MemoryStorePort};
+use fasti_maintenance::supervisor::{read_status_file, status_path};
 
 static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -245,6 +246,20 @@ fn supervisor_restarts_after_sigkill_and_resumes_pending_tasks() {
     supervisor.wait_for_log("event=worker_started\tgeneration=2", Duration::from_secs(5));
     let response = supervisor.request("status");
     assert!(response.starts_with("ok\tlast_task_id=2\tpending=0\tjournal_bytes="));
+    let status_json = read_status_file(&path).unwrap();
+    assert!(status_json.contains("\"state\":\"running\""));
+    assert!(status_json.contains("\"generation\":2"));
+    assert!(status_json.contains("\"worker_alive\":true"));
+    assert!(status_json.contains("\"restarts\":1"));
+    assert!(status_json.contains("restart_scheduled"));
+    assert!(status_json.contains("\"last_recovery_ms\":"));
+    let status_output = Command::new(env!("CARGO_BIN_EXE_fasti-maintenance-status"))
+        .arg("--memory-file")
+        .arg(&path)
+        .output()
+        .expect("query supervisor status");
+    assert!(status_output.status.success());
+    assert!(String::from_utf8_lossy(&status_output.stdout).contains("\"generation\":2"));
     supervisor.quit();
 
     assert!(supervisor
@@ -258,6 +273,7 @@ fn supervisor_restarts_after_sigkill_and_resumes_pending_tasks() {
     assert_eq!(store.replay(0).unwrap()[0].strength_bp, 7_000);
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(sidecar(&path));
+    let _ = std::fs::remove_file(status_path(&path));
 }
 
 #[cfg(unix)]
@@ -362,5 +378,10 @@ fn supervisor_escalates_repeated_startup_crashes_without_tight_loop() {
     );
     assert_eq!(supervisor.log_count("event=worker_started"), 3);
     assert_eq!(supervisor.log_count("event=supervisor_failed"), 1);
+    let status_json = read_status_file(&path).unwrap();
+    assert!(status_json.contains("\"state\":\"failed\""));
+    assert!(status_json.contains("\"restarts\":2"));
+    assert!(status_json.contains("\"last_failure\":\"fasti-supervisor"));
     let _ = std::fs::remove_file(&fake_worker);
+    let _ = std::fs::remove_file(status_path(&path));
 }
