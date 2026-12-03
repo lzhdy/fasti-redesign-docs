@@ -174,8 +174,13 @@ fn runtime_rejects_zero_maintenance_task_ids() {
         Runtime::<FaultingStore>::with_store(16, 128, 32, FaultingStore::new(FaultMode::None));
     assert_eq!(runtime.replay_memory(0, 0), Err(PortError::InvalidTask));
     assert_eq!(runtime.consolidate_memory(0), Err(PortError::InvalidTask));
+    assert_eq!(
+        runtime.consolidate_memory_batch(&[1, 0, 2]),
+        Err(PortError::InvalidTask)
+    );
     assert_eq!(runtime.stats().memory_replay_failures, 1);
-    assert_eq!(runtime.stats().memory_consolidation_failures, 1);
+    assert_eq!(runtime.stats().memory_consolidation_failures, 4);
+    assert_eq!(runtime.stats().memory_consolidation_batch_failures, 1);
     assert_eq!(runtime.snapshot().memory_len, 0);
 }
 
@@ -308,6 +313,66 @@ fn runtime_consolidates_port_before_hot_memory() {
     let reopened = FileMemoryStore::new(&path).unwrap();
     assert_eq!(reopened.replay(0).unwrap()[0].strength_bp, 6_000);
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn runtime_batch_consolidation_updates_hot_memory_by_applied_tasks() {
+    let path = std::env::temp_dir().join(format!(
+        "fasti-runtime-consolidate-batch-{}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    {
+        let mut runtime = Runtime::<FileMemoryStore>::with_store(
+            16,
+            128,
+            32,
+            FileMemoryStore::new(&path).unwrap(),
+        );
+        runtime.inject_world_event(0.0, 88);
+        runtime.pump();
+        let outcomes = runtime.consolidate_memory_batch(&[9, 9, 8, 10]).unwrap();
+        assert_eq!(
+            outcomes
+                .iter()
+                .map(|outcome| outcome.duplicate)
+                .collect::<Vec<_>>(),
+            vec![false, true, true, false]
+        );
+        assert_eq!(runtime.stats().memory_consolidation_batches, 1);
+        assert_eq!(runtime.stats().memory_consolidations, 4);
+        assert_eq!(runtime.stats().memory_consolidation_duplicates, 2);
+        assert_eq!(
+            runtime.recall_memory(KIND_MEMORY_WRITTEN, 0, 1)[0].strength_bp,
+            7_000
+        );
+    }
+    let reopened = FileMemoryStore::new(&path).unwrap();
+    assert_eq!(reopened.replay(0).unwrap()[0].strength_bp, 7_000);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn runtime_batch_failure_does_not_change_hot_memory() {
+    let mut runtime = Runtime::<FaultingStore>::with_store(
+        16,
+        128,
+        32,
+        FaultingStore::new(FaultMode::Unavailable),
+    );
+    runtime.inject_world_event(0.0, 99);
+    runtime.pump();
+    assert_eq!(
+        runtime.consolidate_memory_batch(&[1, 2]),
+        Err(PortError::Unavailable)
+    );
+    assert_eq!(runtime.stats().memory_consolidation_batch_failures, 1);
+    assert_eq!(runtime.stats().memory_consolidation_failures, 2);
+    assert_eq!(
+        runtime.recall_memory(KIND_MEMORY_WRITTEN, 0, 1)[0].strength_bp,
+        5_000
+    );
+    assert_eq!(runtime.snapshot().output_len, 1);
 }
 
 #[test]

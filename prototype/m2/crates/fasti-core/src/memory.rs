@@ -124,8 +124,13 @@ impl MemoryHistory {
     }
 
     pub fn consolidate(&mut self) {
+        self.consolidate_by(1);
+    }
+
+    pub fn consolidate_by(&mut self, steps: usize) {
+        let increment = (steps.min(10) as u16) * 1_000;
         for record in self.records.values_mut() {
-            record.strength_bp = (record.strength_bp + 1000).min(10000);
+            record.strength_bp = record.strength_bp.saturating_add(increment).min(10_000);
         }
     }
 }
@@ -194,6 +199,16 @@ mod tests {
         memory.consolidate();
         let after = memory.replay(0).next().unwrap();
         assert!(after.strength_bp > before.strength_bp);
+    }
+
+    #[test]
+    fn batch_consolidation_is_capped() {
+        let mut memory = MemoryHistory::new(1);
+        memory.write(0, 1, 10);
+        memory.consolidate_by(3);
+        assert_eq!(memory.replay(0).next().unwrap().strength_bp, 8_000);
+        memory.consolidate_by(100);
+        assert_eq!(memory.replay(0).next().unwrap().strength_bp, 10_000);
     }
 
     #[test]

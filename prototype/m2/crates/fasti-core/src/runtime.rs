@@ -64,6 +64,8 @@ pub struct RuntimeStats {
     pub memory_consolidations: u64,
     pub memory_consolidation_failures: u64,
     pub memory_consolidation_duplicates: u64,
+    pub memory_consolidation_batches: u64,
+    pub memory_consolidation_batch_failures: u64,
 }
 
 #[derive(Debug)]
@@ -249,6 +251,49 @@ impl<S: MemoryStorePort> Runtime<S> {
             }
             Err(error) => {
                 self.stats.memory_consolidation_failures += 1;
+                self.record_memory_fault(error, 0, task_id, 0);
+                Err(error)
+            }
+        }
+    }
+
+    pub fn consolidate_memory_batch(
+        &mut self,
+        task_ids: &[u64],
+    ) -> Result<Vec<MaintenanceOutcome>, PortError> {
+        if task_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.stats.memory_consolidation_batches += 1;
+        self.stats.memory_consolidations += task_ids.len() as u64;
+        match self.memory_store.consolidate_batch(task_ids) {
+            Ok(outcomes) => {
+                let applied = outcomes.iter().filter(|outcome| !outcome.duplicate).count();
+                let duplicates = outcomes.len() - applied;
+                if applied > 0 {
+                    self.memory.consolidate_by(applied);
+                }
+                self.stats.memory_consolidation_duplicates += duplicates as u64;
+                for outcome in &outcomes {
+                    let event = self.clock.make_event(
+                        MODULE_MEMORY,
+                        MODULE_AUDIT,
+                        KIND_MEMORY_CONSOLIDATED,
+                        Payload::new(
+                            outcome.task_id,
+                            outcome.records as u64,
+                            self.memory.len() as u64,
+                            outcome.duplicate as u64,
+                        ),
+                    );
+                    self.audit.push(event);
+                }
+                Ok(outcomes)
+            }
+            Err(error) => {
+                self.stats.memory_consolidation_batch_failures += 1;
+                self.stats.memory_consolidation_failures += task_ids.len() as u64;
+                let task_id = task_ids.iter().copied().max().unwrap_or(0);
                 self.record_memory_fault(error, 0, task_id, 0);
                 Err(error)
             }

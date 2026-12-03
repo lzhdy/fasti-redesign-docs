@@ -54,6 +54,14 @@ pub struct MaintenanceOutcome {
     pub records: usize,
 }
 
+const MAX_STRENGTH_BP: u16 = 10_000;
+const CONSOLIDATION_STEP_BP: u16 = 1_000;
+
+fn consolidate_strength(strength_bp: u16, steps: usize) -> u16 {
+    let increment = (steps.min(10) as u16) * CONSOLIDATION_STEP_BP;
+    strength_bp.saturating_add(increment).min(MAX_STRENGTH_BP)
+}
+
 pub trait MemoryStorePort {
     fn write(&mut self, record: MemoryRecord) -> Result<(), PortError>;
     fn recall(
@@ -64,6 +72,18 @@ pub trait MemoryStorePort {
     ) -> Result<Vec<MemoryRecord>, PortError>;
     fn replay(&self, since_ns: u64) -> Result<Vec<MemoryRecord>, PortError>;
     fn consolidate(&mut self, task_id: u64) -> Result<MaintenanceOutcome, PortError>;
+    fn consolidate_batch(
+        &mut self,
+        task_ids: &[u64],
+    ) -> Result<Vec<MaintenanceOutcome>, PortError> {
+        if task_ids.iter().any(|task_id| *task_id == 0) {
+            return Err(PortError::InvalidTask);
+        }
+        task_ids
+            .iter()
+            .map(|task_id| self.consolidate(*task_id))
+            .collect()
+    }
     fn len(&self) -> usize;
 
     fn is_empty(&self) -> bool {
@@ -137,7 +157,7 @@ impl MemoryStorePort for InMemoryStore {
             });
         }
         for record in &mut self.records {
-            record.strength_bp = (record.strength_bp + 1_000).min(10_000);
+            record.strength_bp = consolidate_strength(record.strength_bp, 1);
         }
         self.last_task_id = task_id;
         Ok(MaintenanceOutcome {
@@ -145,6 +165,37 @@ impl MemoryStorePort for InMemoryStore {
             duplicate: false,
             records: self.records.len(),
         })
+    }
+
+    fn consolidate_batch(
+        &mut self,
+        task_ids: &[u64],
+    ) -> Result<Vec<MaintenanceOutcome>, PortError> {
+        if task_ids.iter().any(|task_id| *task_id == 0) {
+            return Err(PortError::InvalidTask);
+        }
+        let mut last_task_id = self.last_task_id;
+        let mut applied = 0_usize;
+        let mut outcomes = Vec::with_capacity(task_ids.len());
+        for task_id in task_ids {
+            let duplicate = *task_id <= last_task_id;
+            if !duplicate {
+                last_task_id = *task_id;
+                applied += 1;
+            }
+            outcomes.push(MaintenanceOutcome {
+                task_id: *task_id,
+                duplicate,
+                records: self.records.len(),
+            });
+        }
+        if applied > 0 {
+            for record in &mut self.records {
+                record.strength_bp = consolidate_strength(record.strength_bp, applied);
+            }
+            self.last_task_id = last_task_id;
+        }
+        Ok(outcomes)
     }
 
     fn len(&self) -> usize {
@@ -343,7 +394,7 @@ impl MemoryStorePort for FileMemoryStore {
         }
         let mut updated = self.records.clone();
         for record in &mut updated {
-            record.strength_bp = (record.strength_bp + 1_000).min(10_000);
+            record.strength_bp = consolidate_strength(record.strength_bp, 1);
         }
         self.rewrite_all_atomic(&updated, task_id)?;
         self.records = updated;
@@ -353,6 +404,41 @@ impl MemoryStorePort for FileMemoryStore {
             duplicate: false,
             records: self.records.len(),
         })
+    }
+
+    fn consolidate_batch(
+        &mut self,
+        task_ids: &[u64],
+    ) -> Result<Vec<MaintenanceOutcome>, PortError> {
+        self.ensure_available()?;
+        if task_ids.iter().any(|task_id| *task_id == 0) {
+            return Err(PortError::InvalidTask);
+        }
+        let mut updated = self.records.clone();
+        let mut last_task_id = self.last_task_id;
+        let mut applied = 0_usize;
+        let mut outcomes = Vec::with_capacity(task_ids.len());
+        for task_id in task_ids {
+            let duplicate = *task_id <= last_task_id;
+            if !duplicate {
+                last_task_id = *task_id;
+                applied += 1;
+            }
+            outcomes.push(MaintenanceOutcome {
+                task_id: *task_id,
+                duplicate,
+                records: updated.len(),
+            });
+        }
+        if applied > 0 {
+            for record in &mut updated {
+                record.strength_bp = consolidate_strength(record.strength_bp, applied);
+            }
+            self.rewrite_all_atomic(&updated, last_task_id)?;
+            self.records = updated;
+            self.last_task_id = last_task_id;
+        }
+        Ok(outcomes)
     }
 
     fn len(&self) -> usize {
@@ -557,6 +643,83 @@ mod tests {
         let mut faulting = FaultingStore::new(FaultMode::None);
         assert!(!faulting.consolidate(1).unwrap().duplicate);
         assert!(faulting.consolidate(1).unwrap().duplicate);
+    }
+
+    #[test]
+    fn batch_consolidation_matches_sequential_semantics() {
+        let mut memory = InMemoryStore::new(4);
+        let path = temp_path();
+        let mut file = FileMemoryStore::new(&path).unwrap();
+        memory.write(record(1, 0, 10)).unwrap();
+        file.write(record(1, 0, 10)).unwrap();
+        let task_ids = [2_u64, 2, 1, 3];
+        let memory_outcomes = memory.consolidate_batch(&task_ids).unwrap();
+        let file_outcomes = file.consolidate_batch(&task_ids).unwrap();
+        assert_eq!(memory_outcomes, file_outcomes);
+        assert_eq!(
+            memory_outcomes
+                .iter()
+                .map(|outcome| outcome.duplicate)
+                .collect::<Vec<_>>(),
+            vec![false, true, true, false]
+        );
+        assert_eq!(memory.replay(0).unwrap()[0].strength_bp, 7_000);
+        assert_eq!(file.replay(0).unwrap()[0].strength_bp, 7_000);
+        assert_eq!(file.last_task_id(), 3);
+        drop(file);
+        let reopened = FileMemoryStore::new(&path).unwrap();
+        assert_eq!(reopened.last_task_id(), 3);
+        assert_eq!(reopened.replay(0).unwrap()[0].strength_bp, 7_000);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn batch_consolidation_rejects_zero_without_partial_apply() {
+        let mut memory = InMemoryStore::new(4);
+        let path = temp_path();
+        let mut file = FileMemoryStore::new(&path).unwrap();
+        memory.write(record(1, 0, 10)).unwrap();
+        file.write(record(1, 0, 10)).unwrap();
+        assert_eq!(
+            memory.consolidate_batch(&[1, 0, 2]),
+            Err(PortError::InvalidTask)
+        );
+        assert_eq!(
+            file.consolidate_batch(&[1, 0, 2]),
+            Err(PortError::InvalidTask)
+        );
+        assert_eq!(memory.replay(0).unwrap()[0].strength_bp, 5_000);
+        assert_eq!(file.replay(0).unwrap()[0].strength_bp, 5_000);
+        assert_eq!(file.last_task_id(), 0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_batch_failure_rolls_back_and_retries() {
+        let path = temp_path();
+        {
+            let mut store = FileMemoryStore::new(&path).unwrap();
+            store.write(record(1, 0, 10)).unwrap();
+            store.consolidate(1).unwrap();
+        }
+        let before = std::fs::read_to_string(&path).unwrap();
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        store.fail_atomic_replace = true;
+        assert_eq!(store.consolidate_batch(&[2, 3]), Err(PortError::Io));
+        assert_eq!(store.last_task_id(), 1);
+        assert_eq!(store.replay(0).unwrap()[0].strength_bp, 6_000);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+        store.fail_atomic_replace = false;
+        let outcomes = store.consolidate_batch(&[2, 3]).unwrap();
+        assert!(outcomes.iter().all(|outcome| !outcome.duplicate));
+        assert_eq!(store.last_task_id(), 3);
+        assert_eq!(store.replay(0).unwrap()[0].strength_bp, 8_000);
+        drop(store);
+        let reopened = FileMemoryStore::new(&path).unwrap();
+        assert_eq!(reopened.last_task_id(), 3);
+        assert_eq!(reopened.replay(0).unwrap()[0].strength_bp, 8_000);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
