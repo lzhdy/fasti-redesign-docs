@@ -26,7 +26,8 @@ pub use action::{ActionCandidate, ActionGate};
 pub use attention::{
     Appraisal, AttentionCandidate, AttentionConfig, AttentionDecision, AttentionDecisionKind,
     AttentionDisposition, AttentionManager, AttentionReason, AttentionSource, AttentionStats,
-    InteroceptiveLoad, ProgressWitness, DEFAULT_FOCUS_CAPACITY, DEFAULT_QUEUE_CAPACITY,
+    EndocrineLoad, InteroceptiveLoad, ProgressWitness, DEFAULT_FOCUS_CAPACITY,
+    DEFAULT_QUEUE_CAPACITY,
 };
 pub use audit::AuditRing;
 pub use bus::{bounded_channel, PublishError, Publisher, Subscriber};
@@ -41,14 +42,17 @@ pub use decision::{
     DEFAULT_SWITCH_COST_BP,
 };
 pub use drive::{DriveError, DriveKind, DriveState};
-pub use endocrine::{EndocrineChannel, EndocrineSnapshot, EndocrineState};
+pub use endocrine::{
+    EndocrineAdvanceReport, EndocrineBaselineSnapshot, EndocrineChannel, EndocrineSnapshot,
+    EndocrineState, EndocrineTriggerReport,
+};
 pub use event::{
     Event, Payload, KIND_ACTION_AUTHORIZATION, KIND_ACTION_OUTCOME, KIND_ATTENTION_DECISION,
     KIND_ATTENTION_SLEEP, KIND_AUDIT_FAULT, KIND_CLARIFICATION_REQUESTED, KIND_COMMITMENT_SWITCH,
-    KIND_DECISION_DENIED, KIND_DECISION_MADE, KIND_DRIVE_CHANGED, KIND_ENDOCRINE_TRIGGERED,
-    KIND_EXPLORATION, KIND_GOAL_PROPOSED, KIND_GOAL_RESTORED, KIND_GOAL_TRANSITION,
-    KIND_LEARNING_UPDATED, KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED, KIND_MEMORY_REPLAYED,
-    KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT,
+    KIND_DECISION_DENIED, KIND_DECISION_MADE, KIND_DRIVE_CHANGED, KIND_ENDOCRINE_ADVANCED,
+    KIND_ENDOCRINE_TRIGGERED, KIND_EXPLORATION, KIND_GOAL_PROPOSED, KIND_GOAL_RESTORED,
+    KIND_GOAL_TRANSITION, KIND_LEARNING_UPDATED, KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED,
+    KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT,
     KIND_MOTIVATION_PRESSURE_RELEASED, KIND_NEURAL_AUTONOMIC_CHANGED, KIND_NEURAL_HANDLER_FAULT,
     KIND_NEURAL_MODE_BROADCAST, KIND_NEURAL_REFLEX, KIND_NEURAL_SALIENCE, KIND_PLAN_SELECTED,
     KIND_PLAN_STEP, KIND_PLAN_TRUNCATED, KIND_PROGRESS_WITNESS, KIND_SANDBOX_EVENT,
@@ -64,8 +68,8 @@ pub use goal::{
 pub use goal_store::{FileGoalStore, GoalStorePort, InMemoryGoalStore};
 pub use learning::{
     pack_key, LearningApplication, LearningEntryState, LearningError, LearningFallback,
-    LearningFeedback, LearningHint, LearningLedger, LearningSnapshot, LearningUpdate,
-    DEFAULT_LEARNING_CAPACITY,
+    LearningFeedback, LearningHint, LearningLedger, LearningRateProfile, LearningSnapshot,
+    LearningUpdate, DEFAULT_LEARNING_CAPACITY,
 };
 pub use learning_store::{
     FileLearningStore, InMemoryLearningStore, LearningStorePort, COMPACT_JOURNAL_LINES,

@@ -44,7 +44,7 @@ fn goal_candidate(id: u64, now_ns: u64) -> AttentionCandidate {
 fn action_load_failure_damage_and_maintenance_repair_close_the_somatic_loop() {
     let mut runtime = reflex_runtime();
     trigger_reflex(&mut runtime, 501);
-    assert_eq!(runtime.snapshot().somatic.fatigue, 6.0);
+    assert!((runtime.snapshot().somatic.fatigue - 5.94).abs() < 0.000_1);
     assert_eq!(runtime.snapshot().somatic.integrity, 1.0);
 
     republish_first_action(&mut runtime);
@@ -70,7 +70,7 @@ fn action_load_failure_damage_and_maintenance_repair_close_the_somatic_loop() {
 fn repeated_no_progress_triggers_sleep_and_recovers_fatigue() {
     let mut runtime = reflex_runtime();
     trigger_reflex(&mut runtime, 502);
-    assert_eq!(runtime.snapshot().somatic.fatigue, 6.0);
+    assert!((runtime.snapshot().somatic.fatigue - 5.94).abs() < 0.000_1);
 
     for _ in 0..2 {
         assert_eq!(

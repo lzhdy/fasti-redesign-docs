@@ -1,6 +1,8 @@
 use crate::action::{ActionCandidate, ActionGate};
 use crate::audit::AuditRing;
-use crate::endocrine::{EndocrineChannel, EndocrineSnapshot, EndocrineState};
+use crate::endocrine::{
+    EndocrineChannel, EndocrineSnapshot, EndocrineState, EndocrineTriggerReport,
+};
 use crate::event::{Event, Payload};
 use crate::motivation::{
     MotivationGoalRequest, MotivationGoalRevision, MotivationOutcomeRequest, MotivationPlanner,
@@ -102,13 +104,14 @@ pub fn all_port_contracts() -> &'static [PortContract] {
             name: "EndocrinePort",
             version: 1,
             owner: "EndocrinePlane",
-            inputs: &["威胁", "冲突", "恢复", "社会事件", "稳态偏离"],
-            outputs: &["慢变量快照", "基线偏移事件"],
+            inputs: &["世界威胁事件", "WorldBoundary 校验的 Other 信封", "稳态偏离"],
+            outputs: &["三通道活动值快照", "慢性基线快照", "触发与推进报告"],
             time_scale: TimeScale::L3,
             side_effects: &[PortSideEffect::SlowState, PortSideEffect::RequestChange],
-            failure_semantics: "非有限或负强度返回 InvalidInput；慢变量只能经触发和时间推进变化。",
-            audit_event: "endocrine.triggered",
-            status: PortStatus::Partial,
+            failure_semantics:
+                "非有限或负强度返回 InvalidInput；外部端口只允许非负 trigger 和时间推进，HPT 内部调节不对外部暴露，EndocrineState 是唯一写者。",
+            audit_event: "endocrine.triggered/endocrine.advanced",
+            status: PortStatus::Implemented,
         },
         PortContract {
             name: "MemoryPort",
@@ -254,7 +257,11 @@ impl SomaticPort for SomaticState {
 
 pub trait EndocrinePort {
     fn snapshot(&self) -> EndocrineSnapshot;
-    fn trigger(&mut self, channel: EndocrineChannel, intensity: f64) -> Result<(), PortError>;
+    fn trigger(
+        &mut self,
+        channel: EndocrineChannel,
+        intensity: f64,
+    ) -> Result<EndocrineTriggerReport, PortError>;
     fn advance(&mut self, ticks: u64);
 }
 
@@ -263,7 +270,11 @@ impl EndocrinePort for EndocrineState {
         EndocrineState::snapshot(self)
     }
 
-    fn trigger(&mut self, channel: EndocrineChannel, intensity: f64) -> Result<(), PortError> {
+    fn trigger(
+        &mut self,
+        channel: EndocrineChannel,
+        intensity: f64,
+    ) -> Result<EndocrineTriggerReport, PortError> {
         EndocrineState::trigger(self, channel, intensity).map_err(|_| PortError::InvalidInput)
     }
 
@@ -407,9 +418,20 @@ mod tests {
     fn endocrine_port_triggers_and_advances() {
         let mut state = EndocrineState::default();
         let baseline = state.snapshot().hpa;
-        assert!(EndocrinePort::trigger(&mut state, EndocrineChannel::Hpa, 0.5).is_ok());
+        let report = EndocrinePort::trigger(&mut state, EndocrineChannel::Hpa, 0.5)
+            .expect("valid endocrine trigger");
+        assert_eq!(report.channel, EndocrineChannel::Hpa);
+        assert_eq!(report.intensity, 0.5);
+        assert_eq!(report.before, baseline);
+        assert_eq!(report.after, state.snapshot().hpa);
+        assert!(report.after > baseline);
+        assert!(report.baseline_after > report.baseline_before);
+        assert_eq!(
+            EndocrinePort::trigger(&mut state, EndocrineChannel::Hpa, -0.1),
+            Err(PortError::InvalidInput)
+        );
+
         let peak = state.snapshot().hpa;
-        assert!(peak > baseline);
         EndocrinePort::advance(&mut state, 10);
         let recovered = state.snapshot().hpa;
         assert!(recovered < peak);

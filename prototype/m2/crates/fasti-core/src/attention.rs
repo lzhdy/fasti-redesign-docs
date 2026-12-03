@@ -14,6 +14,11 @@ pub const DEFAULT_SLEEP_NS: u64 = 100_000_000;
 pub const INTEROCEPTIVE_SLEEP_TRIGGER_BP: u16 = 8_000;
 pub const FATIGUE_SALIENCE_DIVISOR: u16 = 4;
 pub const MAX_FATIGUE_SALIENCE_PENALTY_BP: u16 = 2_500;
+pub const ENDOCRINE_HPA_HOME_BP: u16 = 1_000;
+pub const ENDOCRINE_HPT_HOME_BP: u16 = 5_000;
+pub const ENDOCRINE_SOCIAL_HOME_BP: u16 = 5_000;
+pub const MAX_HPA_THREAT_BIAS_BP: u16 = 1_500;
+pub const MAX_HPT_AROUSAL_BIAS_BP: u16 = 1_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Appraisal {
@@ -271,6 +276,23 @@ pub struct InteroceptiveLoad {
     pub integrity_bp: u16,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EndocrineLoad {
+    pub hpa_bp: u16,
+    pub hpt_bp: u16,
+    pub social_bp: u16,
+}
+
+impl Default for EndocrineLoad {
+    fn default() -> Self {
+        Self {
+            hpa_bp: ENDOCRINE_HPA_HOME_BP,
+            hpt_bp: ENDOCRINE_HPT_HOME_BP,
+            social_bp: ENDOCRINE_SOCIAL_HOME_BP,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AttentionStats {
     pub submitted: u64,
@@ -289,7 +311,7 @@ pub struct AttentionStats {
 #[derive(Clone, Copy, Debug)]
 struct FocusEntry {
     candidate: AttentionCandidate,
-    salience_bp: u16,
+    raw_salience_bp: u16,
     admitted_at_ns: u64,
     last_touch_ns: u64,
 }
@@ -303,6 +325,7 @@ pub struct AttentionManager {
     sleep_until_ns: u64,
     no_progress_cycles: u32,
     interoception: InteroceptiveLoad,
+    endocrine: EndocrineLoad,
     stats: AttentionStats,
 }
 
@@ -322,6 +345,7 @@ impl AttentionManager {
             sleep_until_ns: 0,
             no_progress_cycles: 0,
             interoception: InteroceptiveLoad::default(),
+            endocrine: EndocrineLoad::default(),
             stats: AttentionStats::default(),
         }
     }
@@ -349,10 +373,27 @@ impl AttentionManager {
         }
     }
 
-    fn regulated_salience(&self, raw_salience_bp: u16) -> u16 {
+    pub fn endocrine(&self) -> EndocrineLoad {
+        self.endocrine
+    }
+
+    pub fn apply_endocrine_load(&mut self, load: EndocrineLoad) {
+        self.endocrine = load;
+    }
+
+    fn regulated_salience(&self, candidate: &AttentionCandidate, raw_salience_bp: u16) -> u16 {
         let fatigue_penalty = (self.interoception.fatigue_bp / FATIGUE_SALIENCE_DIVISOR)
             .min(MAX_FATIGUE_SALIENCE_PENALTY_BP);
-        raw_salience_bp.saturating_sub(fatigue_penalty)
+        let mut salience = raw_salience_bp.saturating_sub(fatigue_penalty) as i32;
+        if candidate.appraisal.threat_bp > 0 {
+            let hpa_excess = self.endocrine.hpa_bp.saturating_sub(ENDOCRINE_HPA_HOME_BP);
+            salience += (u32::from(hpa_excess) * u32::from(MAX_HPA_THREAT_BIAS_BP) / 9_000) as i32;
+        }
+        let hpt_bias = ((i32::from(self.endocrine.hpt_bp) - i32::from(ENDOCRINE_HPT_HOME_BP)) / 5)
+            .min(i32::from(MAX_HPT_AROUSAL_BIAS_BP))
+            .max(-i32::from(MAX_HPT_AROUSAL_BIAS_BP));
+        salience += hpt_bias;
+        salience.clamp(0, 10_000) as u16
     }
 
     pub fn focus_len(&self) -> usize {
@@ -419,7 +460,7 @@ impl AttentionManager {
             );
         }
 
-        let salience = self.regulated_salience(candidate.appraisal.salience_bp());
+        let salience = self.regulated_salience(&candidate, candidate.appraisal.salience_bp());
         if self.config.focus_capacity == 0 {
             return self.enqueue(candidate, AttentionDecisionKind::Degrade);
         }
@@ -565,9 +606,10 @@ impl AttentionManager {
         reason: AttentionReason,
         displaced_id: Option<u64>,
     ) -> AttentionDecision {
+        let raw_salience_bp = candidate.appraisal.salience_bp();
         self.focus.push(FocusEntry {
             candidate,
-            salience_bp: candidate.appraisal.salience_bp(),
+            raw_salience_bp,
             admitted_at_ns: now_ns,
             last_touch_ns: now_ns,
         });
@@ -633,8 +675,9 @@ impl AttentionManager {
         let decay = (self.config.decay_bp_per_second as u32)
             .saturating_mul(elapsed_seconds.min(u32::MAX as u64) as u32);
         self.regulated_salience(
+            &entry.candidate,
             entry
-                .salience_bp
+                .raw_salience_bp
                 .saturating_sub(decay.min(u16::MAX as u32) as u16),
         )
     }
@@ -646,11 +689,12 @@ impl AttentionManager {
         reason: AttentionReason,
         displaced_id: Option<u64>,
     ) -> AttentionDecision {
+        let salience_bp = self.regulated_salience(&candidate, candidate.appraisal.salience_bp());
         AttentionDecision {
             candidate_id: candidate.id,
             kind,
             reason,
-            salience_bp: candidate.appraisal.salience_bp(),
+            salience_bp,
             confidence_bp: candidate.appraisal.reliability_bp,
             displaced_id,
         }
@@ -833,7 +877,7 @@ mod tests {
         let decision = fatigued.submit(goal_salience(2, 0), 0);
         assert_eq!(decision.kind, AttentionDecisionKind::Degrade);
         assert_eq!(decision.reason, AttentionReason::LowSalience);
-        assert_eq!(decision.salience_bp, 3_000);
+        assert_eq!(decision.salience_bp, 500);
     }
 
     #[test]
@@ -857,6 +901,34 @@ mod tests {
             manager.submit(goal_salience(2, 0), 0).reason,
             AttentionReason::Sleeping
         );
+    }
+
+    #[test]
+    fn endocrine_load_biases_threat_and_arousal_but_keeps_non_threat_goals_neutral() {
+        let mut manager = AttentionManager::default();
+        manager.apply_endocrine_load(EndocrineLoad {
+            hpa_bp: 10_000,
+            hpt_bp: 5_000,
+            social_bp: 5_000,
+        });
+        assert_eq!(manager.submit(threat_salience(1, 0), 0).salience_bp, 6_000);
+        assert_eq!(manager.submit(goal_salience(2, 0), 0).salience_bp, 3_000);
+
+        let mut high_tone = AttentionManager::default();
+        high_tone.apply_endocrine_load(EndocrineLoad {
+            hpa_bp: 1_000,
+            hpt_bp: 10_000,
+            social_bp: 5_000,
+        });
+        assert_eq!(high_tone.submit(goal_salience(3, 0), 0).salience_bp, 4_000);
+
+        let mut low_tone = AttentionManager::default();
+        low_tone.apply_endocrine_load(EndocrineLoad {
+            hpa_bp: 1_000,
+            hpt_bp: 0,
+            social_bp: 5_000,
+        });
+        assert_eq!(low_tone.submit(goal_salience(4, 0), 0).salience_bp, 2_000);
     }
 
     #[test]

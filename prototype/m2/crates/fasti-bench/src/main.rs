@@ -240,6 +240,8 @@ fn bench_decision(iterations: usize) {
                 fatigue_bp: 0,
                 sleep_pressure_bp: 0,
                 integrity_bp: 10_000,
+                hpa_bp: 1_000,
+                social_bp: 5_000,
                 evidence: index as u64,
             },
             active_goal: Some(fasti_core::GoalContext {

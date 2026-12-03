@@ -57,7 +57,27 @@ fn world_event_appraisal_is_audited_without_goal_privilege() {
 }
 
 #[test]
-fn repeated_content_reduces_novelty_and_salience() {
+fn repeated_non_threat_content_reduces_novelty_and_salience() {
+    let mut runtime = Runtime::new(16, 256, 16);
+    runtime.inject_world_event(0.0, 42);
+    runtime.pump();
+    runtime.inject_world_event(0.0, 42);
+    runtime.pump();
+
+    let saliences = runtime
+        .audit()
+        .iter()
+        .filter(|audit| audit.kind == KIND_ATTENTION_DECISION)
+        .map(|audit| audit.payload.word(2))
+        .collect::<Vec<_>>();
+    assert_eq!(saliences.len(), 2);
+    assert_eq!(saliences[0], 0);
+    assert_eq!(saliences[1], 0);
+    assert_eq!(runtime.stats().attention_degraded, 2);
+}
+
+#[test]
+fn repeated_threat_content_keeps_deterministic_endocrine_attention_bias() {
     let mut runtime = Runtime::new(16, 256, 16);
     runtime.inject_world_event(0.6, 42);
     runtime.pump();
@@ -71,9 +91,9 @@ fn repeated_content_reduces_novelty_and_salience() {
         .map(|audit| audit.payload.word(2))
         .collect::<Vec<_>>();
     assert_eq!(saliences.len(), 2);
-    assert_eq!(saliences[0], 2_700);
-    assert_eq!(saliences[1], 1_700);
-    assert_eq!(runtime.stats().attention_degraded, 1);
+    assert_eq!(saliences[0], 3_740);
+    assert_eq!(saliences[1], 3_280);
+    assert_eq!(runtime.stats().attention_degraded, 0);
 }
 
 #[test]

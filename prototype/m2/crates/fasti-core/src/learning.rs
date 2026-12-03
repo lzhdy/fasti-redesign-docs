@@ -35,6 +35,21 @@ const GOAL_NONE_CODE: u16 = 7;
 /// 动作槽位数（与 [`ActionKind`] 一一对应）。
 pub const ACTION_SLOTS: usize = 8;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LearningRateProfile {
+    pub fast_alpha_bp: u16,
+    pub slow_alpha_bp: u16,
+}
+
+impl Default for LearningRateProfile {
+    fn default() -> Self {
+        Self {
+            fast_alpha_bp: FAST_ALPHA_BP,
+            slow_alpha_bp: SLOW_ALPHA_BP,
+        }
+    }
+}
+
 /// 一条已完成动作的反馈，由 Runtime 组装后送入学习账本。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LearningFeedback {
@@ -203,6 +218,11 @@ pub enum LearningError {
     Capacity(usize),
     /// 快照损坏。
     CorruptedSnapshot,
+    /// EMA 速率非法。
+    InvalidRate {
+        fast_alpha_bp: u16,
+        slow_alpha_bp: u16,
+    },
 }
 
 const NEUTRAL_VALUE_BP: u16 = 5_000;
@@ -287,13 +307,24 @@ impl Entry {
 
     /// 在条目上应用一次反馈，返回产生的更新记录（不改动账本归属）。
     fn apply(&mut self, feedback: &LearningFeedback, reward: i32) -> LearningUpdate {
+        self.apply_with_rate(feedback, reward, LearningRateProfile::default())
+    }
+
+    fn apply_with_rate(
+        &mut self,
+        feedback: &LearningFeedback,
+        reward: i32,
+        rate: LearningRateProfile,
+    ) -> LearningUpdate {
         let sample_error = (reward - self.state.expected_reward_bp)
             .abs()
             .clamp(0, REWARD_MAX) as u16;
         self.state.expected_reward_bp =
-            ema_i32(self.state.expected_reward_bp, reward, FAST_ALPHA_BP);
-        self.state.fast_error_bp = ema_u16(self.state.fast_error_bp, sample_error, FAST_ALPHA_BP);
-        self.state.slow_error_bp = ema_u16(self.state.slow_error_bp, sample_error, SLOW_ALPHA_BP);
+            ema_i32(self.state.expected_reward_bp, reward, rate.fast_alpha_bp);
+        self.state.fast_error_bp =
+            ema_u16(self.state.fast_error_bp, sample_error, rate.fast_alpha_bp);
+        self.state.slow_error_bp =
+            ema_u16(self.state.slow_error_bp, sample_error, rate.slow_alpha_bp);
         self.state.attempts = self.state.attempts.saturating_add(1);
         self.state.updated_at_ns = feedback.time_ns;
         LearningUpdate {
@@ -546,6 +577,25 @@ impl LearningLedger {
         &mut self,
         feedback: &LearningFeedback,
     ) -> Result<LearningApplication, LearningError> {
+        self.apply_with_rate(feedback, LearningRateProfile::default())
+    }
+
+    /// 使用调用方提供的确定性 EMA 速率应用反馈；不改变持久化 DTO。
+    pub fn apply_with_rate(
+        &mut self,
+        feedback: &LearningFeedback,
+        rate: LearningRateProfile,
+    ) -> Result<LearningApplication, LearningError> {
+        if rate.fast_alpha_bp == 0
+            || rate.slow_alpha_bp == 0
+            || rate.fast_alpha_bp > BP_MAX
+            || rate.slow_alpha_bp > BP_MAX
+        {
+            return Err(LearningError::InvalidRate {
+                fast_alpha_bp: rate.fast_alpha_bp,
+                slow_alpha_bp: rate.slow_alpha_bp,
+            });
+        }
         validate_feedback(feedback)?;
         if feedback.outcome_id == 0 || feedback.outcome_id == u64::MAX {
             return Err(LearningError::InvalidOutcome(feedback.outcome_id));
@@ -580,7 +630,7 @@ impl LearningLedger {
             Some(existing) => existing,
             None => Entry::initial(key, feedback),
         };
-        let update = entry.apply(feedback, reward);
+        let update = entry.apply_with_rate(feedback, reward, rate);
         self.entries.insert(key, entry);
         self.push_recent(update.clone());
         self.updates_count = self.updates_count.saturating_add(1);
@@ -812,6 +862,43 @@ mod tests {
         assert_eq!(ledger.len(), 1);
         assert_eq!(ledger.updates_count(), 1);
         assert_eq!(ledger.updates().len(), 1);
+    }
+
+    #[test]
+    fn hpt_rate_profile_scales_ema_without_changing_default() {
+        let feedback = feedback(1, AdvanceGoal, 10_000, true);
+
+        let mut default_ledger = LearningLedger::new();
+        let default_update = default_ledger.apply(&feedback).unwrap().update.unwrap();
+        assert_eq!(default_update.expected_reward_bp, 500);
+
+        let mut fast_ledger = LearningLedger::new();
+        let fast_update = fast_ledger
+            .apply_with_rate(
+                &feedback,
+                LearningRateProfile {
+                    fast_alpha_bp: 750,
+                    slow_alpha_bp: 150,
+                },
+            )
+            .unwrap()
+            .update
+            .unwrap();
+        assert_eq!(fast_update.expected_reward_bp, 750);
+
+        let mut slow_ledger = LearningLedger::new();
+        let slow_update = slow_ledger
+            .apply_with_rate(
+                &feedback,
+                LearningRateProfile {
+                    fast_alpha_bp: 250,
+                    slow_alpha_bp: 50,
+                },
+            )
+            .unwrap()
+            .update
+            .unwrap();
+        assert_eq!(slow_update.expected_reward_bp, 250);
     }
 
     #[test]

@@ -39,12 +39,22 @@ impl MemoryHistory {
     }
 
     pub fn write(&mut self, time_ns: u64, kind: u16, content: u64) -> MemoryRecord {
+        self.write_with_strength(time_ns, kind, content, 5_000)
+    }
+
+    pub fn write_with_strength(
+        &mut self,
+        time_ns: u64,
+        kind: u16,
+        content: u64,
+        strength_bp: u16,
+    ) -> MemoryRecord {
         let record = MemoryRecord {
             id: self.next_id,
             time_ns,
             kind,
             content,
-            strength_bp: 5000,
+            strength_bp: strength_bp.min(10_000),
         };
         self.next_id = self.next_id.wrapping_add(1);
         if self.capacity == 0 {
@@ -231,6 +241,17 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![3]
         );
+    }
+
+    #[test]
+    fn explicit_strength_is_bounded_and_default_write_remains_neutral() {
+        let mut memory = MemoryHistory::new(4);
+        let default_record = memory.write(0, 1, 10);
+        assert_eq!(default_record.strength_bp, 5_000);
+        let boosted = memory.write_with_strength(1, 1, 11, 7_500);
+        assert_eq!(boosted.strength_bp, 7_500);
+        let capped = memory.write_with_strength(2, 1, 12, 12_000);
+        assert_eq!(capped.strength_bp, 10_000);
     }
 
     #[test]

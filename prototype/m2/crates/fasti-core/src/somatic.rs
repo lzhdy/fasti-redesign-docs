@@ -11,6 +11,8 @@ pub const SOMATIC_FATIGUE_GOAL_BLOCK: f32 = 70.0;
 pub const SOMATIC_INTEGRITY_MAINTAIN_TRIGGER: f32 = 0.8;
 pub const SOMATIC_INTEGRITY_RISK_BLOCK: f32 = 0.8;
 pub const SOMATIC_HIGH_RISK_THRESHOLD: f32 = 0.2;
+pub const SOMATIC_RATE_SCALE_BP: u16 = 10_000;
+pub const SOMATIC_MAX_RATE_BP: u16 = 20_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SomaticSnapshot {
@@ -136,9 +138,21 @@ impl SomaticState {
     }
 
     pub fn record_action_load(&mut self, energy_cost_bp: u16) -> Result<f32, SomaticError> {
+        self.record_action_load_with_rate(energy_cost_bp, SOMATIC_RATE_SCALE_BP)
+    }
+
+    pub fn record_action_load_with_rate(
+        &mut self,
+        energy_cost_bp: u16,
+        rate_bp: u16,
+    ) -> Result<f32, SomaticError> {
+        if rate_bp == 0 || rate_bp > SOMATIC_MAX_RATE_BP {
+            return Err(SomaticError::InvalidInput);
+        }
         let energy_percent = energy_cost_bp as f32 / 100.0;
-        let increment = (SOMATIC_FATIGUE_ACTION_BASE
-            + energy_percent * SOMATIC_FATIGUE_ENERGY_NUMERATOR)
+        let base_increment =
+            SOMATIC_FATIGUE_ACTION_BASE + energy_percent * SOMATIC_FATIGUE_ENERGY_NUMERATOR;
+        let increment = (base_increment * rate_bp as f32 / SOMATIC_RATE_SCALE_BP as f32)
             .min(SOMATIC_FATIGUE_ACTION_CAP);
         self.fatigue = (self.fatigue + increment).min(100.0);
         Ok(increment)
@@ -171,7 +185,16 @@ impl SomaticState {
     }
 
     pub fn regulate_sleep(&mut self) -> Result<(f32, f32), SomaticError> {
-        let recovered_fatigue = self.fatigue.min(SOMATIC_FATIGUE_RECOVERY);
+        self.regulate_sleep_with_rate(SOMATIC_RATE_SCALE_BP)
+    }
+
+    pub fn regulate_sleep_with_rate(&mut self, rate_bp: u16) -> Result<(f32, f32), SomaticError> {
+        if rate_bp == 0 || rate_bp > SOMATIC_MAX_RATE_BP {
+            return Err(SomaticError::InvalidInput);
+        }
+        let recovery_budget =
+            SOMATIC_FATIGUE_RECOVERY * rate_bp as f32 / SOMATIC_RATE_SCALE_BP as f32;
+        let recovered_fatigue = self.fatigue.min(recovery_budget);
         self.fatigue = (self.fatigue - recovered_fatigue).max(0.0);
         let cleared_pressure = self.sleep_pressure;
         self.sleep_pressure = 0.0;
@@ -292,6 +315,28 @@ mod tests {
         assert_eq!(load.fatigue_bp, 7_000);
         assert_eq!(load.sleep_pressure_bp, 8_000);
         assert_eq!(load.integrity_bp, 7_500);
+    }
+
+    #[test]
+    fn metabolic_rate_scales_fatigue_and_sleep_recovery() {
+        let mut slow = SomaticState::default();
+        let increment = slow
+            .record_action_load_with_rate(1_000, 12_500)
+            .expect("action load");
+        assert_eq!(increment, 7.5);
+        slow.request_change(SomaticField::Fatigue, 100.0)
+            .expect("fatigue");
+        let (recovered, _) = slow
+            .regulate_sleep_with_rate(7_500)
+            .expect("sleep recovery");
+        assert_eq!(recovered, 18.75);
+
+        let mut fast = SomaticState::default();
+        let increment = fast
+            .record_action_load_with_rate(1_000, 7_500)
+            .expect("action load");
+        assert_eq!(increment, 4.5);
+        assert!(slow.record_action_load_with_rate(1_000, 0).is_err());
     }
 
     #[test]

@@ -3,14 +3,14 @@
 //! 边界：纯内存/确定性沙箱，不接大模型、自然语言、网络、真实机器人或多智能体。
 
 use fasti_core::{
-    ActionKind, DecisionContext, DecisionEngine, DecisionPolicy, DeterministicSandbox, DriveKind,
-    DriveState, Event, FileLearningStore, Goal, GoalContext, GoalDraft, GoalKind,
-    GoalLedgerSnapshot, GoalOrigin, GoalStatus, GoalStorePort, GoalTransition, InMemoryGoalStore,
-    InMemoryLearningStore, InMemoryStore, LearningHint, LearningSnapshot, LearningStorePort,
-    LearningUpdate, MemoryStorePort, Payload, PlanState, PortError, Runtime, SandboxEventKind,
-    SandboxZoneKind, KIND_ACTION_OUTCOME, KIND_DRIVE_CHANGED, KIND_GOAL_TRANSITION,
-    KIND_LEARNING_UPDATED, KIND_PROGRESS_WITNESS, KIND_SANDBOX_EVENT, KIND_WORLD_ACTION,
-    MODULE_ACTION, MODULE_WORLD,
+    ActionKind, DecisionContext, DecisionEngine, DecisionPolicy, DeniedReason,
+    DeterministicSandbox, DriveKind, DriveState, Event, FileLearningStore, Goal, GoalContext,
+    GoalDraft, GoalKind, GoalLedgerSnapshot, GoalOrigin, GoalStatus, GoalStorePort, GoalTransition,
+    InMemoryGoalStore, InMemoryLearningStore, InMemoryStore, LearningHint, LearningSnapshot,
+    LearningStorePort, LearningUpdate, MemoryStorePort, Payload, PlanState, PortError, Runtime,
+    SandboxEventKind, SandboxZoneKind, KIND_ACTION_OUTCOME, KIND_DECISION_DENIED,
+    KIND_DRIVE_CHANGED, KIND_GOAL_TRANSITION, KIND_LEARNING_UPDATED, KIND_PROGRESS_WITNESS,
+    KIND_SANDBOX_EVENT, KIND_WORLD_ACTION, MODULE_ACTION, MODULE_WORLD,
 };
 
 fn draft(target_bp: u16) -> GoalDraft {
@@ -371,6 +371,8 @@ fn default_hint_keeps_m23_decision_baseline() {
             fatigue_bp: 0,
             sleep_pressure_bp: 0,
             integrity_bp: 10_000,
+            hpa_bp: 1_000,
+            social_bp: 5_000,
             evidence: 0,
         },
         active_goal: Some(GoalContext {
@@ -484,6 +486,8 @@ fn learned_hint_raises_advance_goal_goal_ledger() {
             fatigue_bp: 0,
             sleep_pressure_bp: 0,
             integrity_bp: 10_000,
+            hpa_bp: 1_000,
+            social_bp: 5_000,
             evidence: 0,
         },
         active_goal: Some(GoalContext {
@@ -758,10 +762,10 @@ fn completed_goal_action_is_rejected_without_learning_placement() {
 }
 
 #[test]
-fn world_threat_event_injects_threat_zone_and_mitigate_has_delta() {
+fn world_threat_event_injects_zone_but_endocrine_gate_holds_mitigation() {
     let mut runtime = runtime_with_sandbox();
 
-    // threat=0.5 -> 5_000 bp，世界事件先镜像进沙箱 Threat 区域；闭环决策执行 MitigateThreat。
+    // threat=0.5 -> 5_000 bp，世界事件先镜像进沙箱 Threat 区域；M31 高层风险门拦截 MitigateThreat。
     runtime.inject_world_event(0.5, 7_001);
     runtime.pump();
 
@@ -770,14 +774,18 @@ fn world_threat_event_injects_threat_zone_and_mitigate_has_delta() {
         .unwrap()
         .zone(SandboxZoneKind::Threat)
         .level_bp;
-    // MitigateThreat 实际 delta=-3_000：5_000 -> 2_000。
-    assert_eq!(threat, 2_000);
-    let outcome = runtime
+    assert_eq!(threat, 5_000);
+    assert!(runtime
         .audit()
         .iter()
-        .find(|event| event.kind == KIND_ACTION_OUTCOME)
-        .expect("sandbox outcome audited");
-    assert_ne!(outcome.payload.word(2) & 1, 0);
+        .any(|event| event.kind == KIND_DECISION_DENIED
+            && event.payload.word(1) == ActionKind::MitigateThreat.code() as u64
+            && event.payload.word(2) == DeniedReason::EndocrineProtection.code() as u64));
+    assert!(runtime
+        .audit()
+        .iter()
+        .filter(|event| event.kind == KIND_ACTION_OUTCOME)
+        .all(|event| (event.payload.word(2) >> 16) != ActionKind::MitigateThreat.code() as u64));
     assert_eq!(runtime.stats().sandbox_actions, 1);
 }
 

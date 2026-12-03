@@ -1,7 +1,8 @@
 use crate::action::{ActionCandidate, ActionGate};
 use crate::attention::{
     Appraisal, AttentionCandidate, AttentionConfig, AttentionDecision, AttentionDecisionKind,
-    AttentionDisposition, AttentionManager, AttentionSource, InteroceptiveLoad, ProgressWitness,
+    AttentionDisposition, AttentionManager, AttentionSource, EndocrineLoad, InteroceptiveLoad,
+    ProgressWitness,
 };
 use crate::audit::AuditRing;
 use crate::bus::{bounded_channel, PublishError, Publisher, Subscriber};
@@ -11,14 +12,17 @@ use crate::decision::{
     DecisionPolicy, GoalContext, PlanState,
 };
 use crate::drive::{DriveError, DriveKind, DriveState};
-use crate::endocrine::{EndocrineChannel, EndocrineState};
+use crate::endocrine::{
+    EndocrineAdvanceReport, EndocrineChannel, EndocrineSnapshot, EndocrineState,
+    EndocrineTriggerReport,
+};
 use crate::event::{
     Event, Payload, KIND_ACTION_AUTHORIZATION, KIND_ACTION_OUTCOME, KIND_ATTENTION_DECISION,
     KIND_ATTENTION_SLEEP, KIND_AUDIT_FAULT, KIND_CLARIFICATION_REQUESTED, KIND_COMMITMENT_SWITCH,
-    KIND_DECISION_DENIED, KIND_DECISION_MADE, KIND_DRIVE_CHANGED, KIND_ENDOCRINE_TRIGGERED,
-    KIND_EXPLORATION, KIND_GOAL_PROPOSED, KIND_GOAL_RESTORED, KIND_GOAL_TRANSITION,
-    KIND_LEARNING_UPDATED, KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED, KIND_MEMORY_REPLAYED,
-    KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT,
+    KIND_DECISION_DENIED, KIND_DECISION_MADE, KIND_DRIVE_CHANGED, KIND_ENDOCRINE_ADVANCED,
+    KIND_ENDOCRINE_TRIGGERED, KIND_EXPLORATION, KIND_GOAL_PROPOSED, KIND_GOAL_RESTORED,
+    KIND_GOAL_TRANSITION, KIND_LEARNING_UPDATED, KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED,
+    KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT,
     KIND_MOTIVATION_PRESSURE_RELEASED, KIND_NEURAL_AUTONOMIC_CHANGED, KIND_NEURAL_HANDLER_FAULT,
     KIND_NEURAL_MODE_BROADCAST, KIND_NEURAL_REFLEX, KIND_NEURAL_SALIENCE, KIND_PLAN_SELECTED,
     KIND_PLAN_STEP, KIND_PLAN_TRUNCATED, KIND_PROGRESS_WITNESS, KIND_SANDBOX_EVENT,
@@ -32,7 +36,10 @@ use crate::goal::{
     GoalTransition, GoalTransitionKind,
 };
 use crate::goal_store::{GoalStorePort, InMemoryGoalStore};
-use crate::learning::{LearningFeedback, LearningLedger, LearningUpdate};
+use crate::learning::{
+    LearningFeedback, LearningLedger, LearningRateProfile, LearningUpdate, FAST_ALPHA_BP,
+    SLOW_ALPHA_BP,
+};
 use crate::learning_store::{InMemoryLearningStore, LearningStorePort};
 use crate::memory::{MemoryHistory, MemoryRecord};
 use crate::motivation::{
@@ -55,7 +62,9 @@ use crate::somatic::{
     SomaticError, SomaticField, SomaticSnapshot, SomaticState, SOMATIC_DAMAGE_STEP,
     SOMATIC_MAINTENANCE_PRESSURE_STEP, SOMATIC_REPAIR_STEP, SOMATIC_SLEEP_PRESSURE_STEP,
 };
-use crate::world_boundary::{WorldBoundary, WorldInputRequest};
+use crate::world_boundary::{
+    decode_world_envelope, WorldBoundary, WorldInputRequest, WorldObserverRole,
+};
 
 #[derive(Debug)]
 pub enum WorldEventError {
@@ -63,11 +72,18 @@ pub enum WorldEventError {
     Bus(PublishError),
 }
 
+const M31_HPT_ACUTE_STEP: f64 = 0.02;
+const M31_HPT_FATIGUE_STEP: f64 = -0.05;
+const M31_HPT_SLEEP_RESTORE_STEP: f64 = 0.1;
+const M31_SOCIAL_TRIGGER_STEP: f64 = 0.05;
+const M31_HIGH_THREAT_HPT_TRIGGER_BP: u16 = 5_000;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RuntimeSnapshot {
     pub time_ns: u64,
     pub somatic: SomaticSnapshot,
     pub neural: NeuralPlaneSnapshot,
+    pub endocrine: EndocrineSnapshot,
     pub hpa: f64,
     pub motivation_pressure: f32,
     pub memory_len: usize,
@@ -522,6 +538,10 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
 
     pub fn attention(&self) -> &AttentionManager {
         &self.attention
+    }
+
+    pub fn memory(&self) -> &MemoryHistory {
+        &self.memory
     }
 
     pub fn submit_attention_candidate(
@@ -1068,6 +1088,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             time_ns: self.clock.now_ns(),
             somatic: self.somatic.snapshot(),
             neural: self.neural.snapshot(),
+            endocrine: self.endocrine.snapshot(),
             hpa: self.endocrine.snapshot().hpa,
             motivation_pressure: self.motivation.pressure(),
             memory_len: self.memory.len(),
@@ -1167,7 +1188,8 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
                 result,
             );
         }
-        self.endocrine.advance_ticks(ticks);
+        let endocrine_report = self.endocrine.advance_ticks(ticks);
+        self.record_endocrine_advance(endocrine_report);
         self.neural.advance(ticks);
     }
 
@@ -1218,8 +1240,45 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         }
     }
 
+    fn endocrine_load(&self) -> EndocrineLoad {
+        let endocrine = self.endocrine.snapshot();
+        EndocrineLoad {
+            hpa_bp: EndocrineState::value_bp(endocrine.hpa),
+            hpt_bp: EndocrineState::value_bp(endocrine.hpt),
+            social_bp: EndocrineState::value_bp(endocrine.social),
+        }
+    }
+
+    fn hpt_fatigue_rate_bp(&self) -> u16 {
+        let hpt_bp = EndocrineState::value_bp(self.endocrine.snapshot().hpt);
+        12_500u16.saturating_sub(hpt_bp / 2)
+    }
+
+    fn hpt_sleep_recovery_rate_bp(&self) -> u16 {
+        let hpt_bp = EndocrineState::value_bp(self.endocrine.snapshot().hpt);
+        7_500u16.saturating_add(hpt_bp / 2)
+    }
+
+    fn learning_rate_profile(&self) -> LearningRateProfile {
+        let hpt_bp = EndocrineState::value_bp(self.endocrine.snapshot().hpt);
+        let factor_bp = 5_000u16.saturating_add(hpt_bp);
+        LearningRateProfile {
+            fast_alpha_bp: ((u32::from(FAST_ALPHA_BP) * u32::from(factor_bp)) / 10_000)
+                .clamp(1, 10_000) as u16,
+            slow_alpha_bp: ((u32::from(SLOW_ALPHA_BP) * u32::from(factor_bp)) / 10_000)
+                .clamp(1, 10_000) as u16,
+        }
+    }
+
+    fn threat_memory_strength_bp(&self) -> u16 {
+        let hpa_bp = EndocrineState::value_bp(self.endocrine.snapshot().hpa);
+        let excess = hpa_bp.saturating_sub(1_000);
+        5_000u16.saturating_add((u32::from(excess) * 2_500 / 9_000) as u16)
+    }
+
     fn sync_interoception(&mut self, now_ns: u64) {
         let load = self.interoceptive_load();
+        self.attention.apply_endocrine_load(self.endocrine_load());
         if self.attention.apply_interoceptive_load(now_ns, load) {
             self.stats.attention_sleeps += 1;
             let sleep = self.clock.make_event(
@@ -1230,6 +1289,45 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             );
             self.audit.push(sleep);
         }
+    }
+
+    fn record_endocrine_trigger(&mut self, report: EndocrineTriggerReport, parent_event_id: u32) {
+        let event = self
+            .clock
+            .make_event(
+                MODULE_BRAIN,
+                MODULE_ENDOCRINE,
+                KIND_ENDOCRINE_TRIGGERED,
+                Payload::new(
+                    report.channel as u64,
+                    report.intensity.to_bits(),
+                    report.after.to_bits(),
+                    report.baseline_after.to_bits(),
+                ),
+            )
+            .with_parent(parent_event_id);
+        self.audit.push(event);
+    }
+
+    fn record_endocrine_advance(&mut self, report: EndocrineAdvanceReport) {
+        let event = self.clock.make_event(
+            MODULE_BRAIN,
+            MODULE_ENDOCRINE,
+            KIND_ENDOCRINE_ADVANCED,
+            Payload::new(
+                pack_two_f32(report.after.hpa as f32, report.after.hpt as f32),
+                pack_two_f32(
+                    report.after.social as f32,
+                    report.baselines_after.hpa as f32,
+                ),
+                pack_two_f32(
+                    report.baselines_after.hpt as f32,
+                    report.baselines_after.social as f32,
+                ),
+                report.ticks,
+            ),
+        );
+        self.audit.push(event);
     }
 
     fn push_somatic_change(&mut self, field: SomaticField, amount: f32, extra: u64) {
@@ -1259,7 +1357,8 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
     }
 
     fn regulate_sleep_if_needed(&mut self) {
-        let result = self.somatic.regulate_sleep();
+        let recovery_rate_bp = self.hpt_sleep_recovery_rate_bp();
+        let result = self.somatic.regulate_sleep_with_rate(recovery_rate_bp);
         if let Ok((recovered_fatigue, cleared_pressure)) = result {
             let event = self.clock.make_event(
                 MODULE_SOMATIC,
@@ -1274,6 +1373,12 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
                 ),
             );
             self.audit.push(event);
+            if let Ok(report) = self
+                .endocrine
+                .restore_toward_home(EndocrineChannel::Hpt, M31_HPT_SLEEP_RESTORE_STEP)
+            {
+                self.record_endocrine_trigger(report, event.id);
+            }
         }
     }
 
@@ -1638,6 +1743,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         let somatic_energy =
             ((self.somatic.snapshot().energy.clamp(0.0, 100.0) / 100.0) * 10_000.0).round() as u16;
         let somatic_regulation = self.somatic.regulation_snapshot();
+        let endocrine_load = self.endocrine_load();
         let threat_bp = drives.get(DriveKind::Threat).max(world_threat_bp);
         let uncertainty_bp = drives.get(DriveKind::Uncertainty);
         let maintenance_bp = drives.get(DriveKind::Maintenance);
@@ -1661,6 +1767,8 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             fatigue_bp: somatic_regulation.fatigue_bp,
             sleep_pressure_bp: somatic_regulation.sleep_pressure_bp,
             integrity_bp: somatic_regulation.integrity_bp,
+            hpa_bp: endocrine_load.hpa_bp,
+            social_bp: endocrine_load.social_bp,
             evidence: self.memory.len() as u64,
         };
         let learning = self.learning.hint(
@@ -2079,6 +2187,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
     fn handle_world_event(&mut self, event: Event) {
         let threat = f64::from_bits(event.payload.word(0));
         let content = event.payload.word(1);
+        let world_meta = decode_world_envelope(event.payload).ok();
         let now_ns = self.clock.now_ns();
         let threat_bp = if threat.is_finite() {
             (threat.clamp(0.0, 1.0) * 10_000.0).round() as u16
@@ -2086,6 +2195,29 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             0
         };
         self.record_neural_salience(event, threat_bp);
+        if threat > 0.0 {
+            if let Ok(report) = self.endocrine.trigger(EndocrineChannel::Hpa, threat) {
+                self.record_endocrine_trigger(report, event.id);
+            }
+            if threat_bp >= M31_HIGH_THREAT_HPT_TRIGGER_BP {
+                if let Ok(report) = self
+                    .endocrine
+                    .adjust(EndocrineChannel::Hpt, M31_HPT_ACUTE_STEP)
+                {
+                    self.record_endocrine_trigger(report, event.id);
+                }
+            }
+        }
+        if world_meta
+            .is_some_and(|meta| meta.observer_role == WorldObserverRole::Other && content != 0)
+        {
+            if let Ok(report) = self
+                .endocrine
+                .trigger(EndocrineChannel::Social, M31_SOCIAL_TRIGGER_STEP)
+            {
+                self.record_endocrine_trigger(report, event.id);
+            }
+        }
         if let Some(decision) = self.neural.trigger_reflex(NeuralReflexRequest {
             parent_event_id: event.id,
             threat_bp,
@@ -2098,6 +2230,8 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             self.enqueue_protective_reflex_action(event, &decision);
             return;
         }
+
+        self.attention.apply_endocrine_load(self.endocrine_load());
 
         let novelty_bp = if self.memory.contains_content(content) {
             0
@@ -2134,9 +2268,12 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
                 Payload::new(content, 0, 0, 0),
             )
             .with_parent(event.id);
-        let record = self
-            .memory
-            .write(self.clock.now_ns(), memory_event.kind as u16, content);
+        let record = self.memory.write_with_strength(
+            self.clock.now_ns(),
+            memory_event.kind as u16,
+            content,
+            self.threat_memory_strength_bp(),
+        );
         self.stats.memory_writes += 1;
         self.audit.push(memory_event);
         if let Err(error) = self.memory_store.write(record) {
@@ -2145,18 +2282,6 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
 
         if threat > 0.0 {
             witness = witness.union(ProgressWitness::STATE_CHANGE);
-            let _ = self.endocrine.trigger(EndocrineChannel::Hpa, threat);
-            let endocrine_event = self
-                .clock
-                .make_event(
-                    MODULE_BRAIN,
-                    MODULE_ENDOCRINE,
-                    KIND_ENDOCRINE_TRIGGERED,
-                    Payload::new(EndocrineChannel::Hpa as u64, threat.to_bits(), 0, 0),
-                )
-                .with_parent(event.id);
-            self.audit.push(endocrine_event);
-
             let _ = self.motivation.add_pressure(threat as f32);
             if self
                 .motivation
@@ -2337,7 +2462,8 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             return true;
         }
 
-        let applied = match self.learning.apply(&feedback) {
+        let rate_profile = self.learning_rate_profile();
+        let applied = match self.learning.apply_with_rate(&feedback, rate_profile) {
             Ok(applied) => applied,
             Err(_) => {
                 self.stats.learning_store_failures += 1;
@@ -2510,10 +2636,17 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         if energy_percent > 0.0 {
             self.consume_energy(energy_percent);
         }
+        let fatigue_rate_bp = self.hpt_fatigue_rate_bp();
+        let mut down_regulate_hpt = false;
         if outcome.success {
-            let load = self.somatic.record_action_load(outcome.energy_cost_bp);
+            let load = self
+                .somatic
+                .record_action_load_with_rate(outcome.energy_cost_bp, fatigue_rate_bp);
             if let Ok(amount) = load {
                 self.push_somatic_change(SomaticField::Fatigue, amount, 0);
+                let regulation = self.somatic.regulation_snapshot();
+                down_regulate_hpt =
+                    regulation.fatigue_bp >= 7_000 || regulation.sleep_pressure_bp >= 8_000;
             }
             if outcome.action_kind == ActionKind::Maintain {
                 let repair = self.somatic.repair_integrity(SOMATIC_REPAIR_STEP);
@@ -2544,8 +2677,16 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             ),
         );
         self.audit.push(outcome_event);
+        if down_regulate_hpt {
+            if let Ok(report) = self
+                .endocrine
+                .adjust(EndocrineChannel::Hpt, M31_HPT_FATIGUE_STEP)
+            {
+                self.record_endocrine_trigger(report, outcome_event.id);
+            }
+        }
 
-        // 有效见证要求成功且至少有一类状态水位发生实际变化；零水位外部动作不产生有效见证。
+        // 有效见证要求成功且至少有一类状态水位发生实际变化；
         let has_effect = outcome.success
             && (outcome.goal_progress_delta_bp > 0
                 || outcome.threat_delta_bp != 0
@@ -2625,6 +2766,10 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         );
         self.audit.push(event);
     }
+}
+
+fn pack_two_f32(first: f32, second: f32) -> u64 {
+    u64::from(first.to_bits()) | (u64::from(second.to_bits()) << 32)
 }
 
 #[cfg(test)]

@@ -43,7 +43,7 @@ fn option(id: u32, kind: ActionKind, ledgers: ValueLedgers) -> ActionOption {
 #[test]
 fn world_event_decision_is_audited_and_executes_safe_action() {
     let mut runtime = Runtime::new(16, 256, 16);
-    let world = runtime.inject_world_event(0.6, 42);
+    let world = runtime.inject_world_event(0.0, 42);
     runtime.pump();
 
     let decision = runtime
@@ -56,10 +56,7 @@ fn world_event_decision_is_audited_and_executes_safe_action() {
         decision.payload.word(0),
         DecisionDisposition::Execute.code() as u64
     );
-    assert_eq!(
-        decision.payload.word(1),
-        ActionKind::MitigateThreat.code() as u64
-    );
+    assert_eq!(decision.payload.word(1), ActionKind::Observe.code() as u64);
     assert!(decision.payload.word(3) > 0);
     assert_eq!(runtime.stats().decisions, 1);
     assert_eq!(runtime.stats().decisions_executed, 1);
@@ -71,11 +68,36 @@ fn world_event_decision_is_audited_and_executes_safe_action() {
         .iter()
         .find(|event| event.kind == KIND_WORLD_ACTION)
         .unwrap();
-    assert_eq!(
-        action.payload.word(2),
-        ActionKind::MitigateThreat.code() as u64
-    );
+    assert_eq!(action.payload.word(2), ActionKind::Observe.code() as u64);
     assert_eq!(action.parents[0], world.id);
+}
+
+#[test]
+fn elevated_hpa_denies_high_level_risky_world_action() {
+    let mut runtime = Runtime::new(16, 256, 16);
+    let world = runtime.inject_world_event(0.6, 42);
+    runtime.pump();
+
+    let denied = runtime
+        .audit()
+        .iter()
+        .find(|event| {
+            event.kind == KIND_DECISION_DENIED
+                && event.parents.first() == Some(&world.id)
+                && event.payload.word(1) == ActionKind::MitigateThreat.code() as u64
+        })
+        .unwrap();
+    assert_eq!(
+        denied.payload.word(2),
+        DeniedReason::EndocrineProtection.code() as u64
+    );
+    assert_eq!(runtime.stats().actions_enqueued, 1);
+    assert!(runtime
+        .audit()
+        .iter()
+        .filter(|event| event.kind == KIND_WORLD_ACTION)
+        .all(|event| event.payload.word(2) != ActionKind::MitigateThreat.code() as u64));
+    assert_eq!(runtime.drain_outputs().count(), 1);
 }
 
 #[test]

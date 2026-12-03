@@ -16,6 +16,10 @@ pub const SOMATIC_SLEEP_GOAL_BLOCK_BP: u16 = 8_000;
 pub const SOMATIC_INTEGRITY_MAINTAIN_TRIGGER_BP: u16 = 8_000;
 pub const SOMATIC_INTEGRITY_RISK_BLOCK_BP: u16 = 8_000;
 pub const SOMATIC_HIGH_RISK_THRESHOLD: f32 = 0.2;
+pub const ENDOCRINE_HPA_HOME_BP: u16 = 1_000;
+pub const ENDOCRINE_SOCIAL_HOME_BP: u16 = 5_000;
+pub const MIN_HPA_RISK_THRESHOLD: f32 = 0.1;
+pub const MIN_SOCIAL_RISK_THRESHOLD: f32 = 0.15;
 pub const SOMATIC_INTEGRITY_MAINTAIN_BONUS_BP: u16 = 3_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -252,10 +256,26 @@ pub struct PlanState {
     pub fatigue_bp: u16,
     pub sleep_pressure_bp: u16,
     pub integrity_bp: u16,
+    pub hpa_bp: u16,
+    pub social_bp: u16,
     pub evidence: u64,
 }
 
 impl PlanState {
+    pub fn endocrine_risk_threshold(&self) -> f32 {
+        let hpa_excess = self.hpa_bp.saturating_sub(ENDOCRINE_HPA_HOME_BP).min(9_000);
+        let hpa_threshold = SOMATIC_HIGH_RISK_THRESHOLD
+            - hpa_excess as f32 / 9_000.0 * (SOMATIC_HIGH_RISK_THRESHOLD - MIN_HPA_RISK_THRESHOLD);
+        let social_excess = self
+            .social_bp
+            .saturating_sub(ENDOCRINE_SOCIAL_HOME_BP)
+            .min(5_000);
+        let social_threshold = SOMATIC_HIGH_RISK_THRESHOLD
+            - social_excess as f32 / 5_000.0
+                * (SOMATIC_HIGH_RISK_THRESHOLD - MIN_SOCIAL_RISK_THRESHOLD);
+        hpa_threshold.min(social_threshold)
+    }
+
     pub const fn with_energy(energy_bp: u16) -> Self {
         Self {
             goal_progress_bp: 0,
@@ -266,6 +286,8 @@ impl PlanState {
             fatigue_bp: 0,
             sleep_pressure_bp: 0,
             integrity_bp: 10_000,
+            hpa_bp: ENDOCRINE_HPA_HOME_BP,
+            social_bp: ENDOCRINE_SOCIAL_HOME_BP,
             evidence: 0,
         }
     }
@@ -292,6 +314,8 @@ impl StateEffect {
             fatigue_bp: state.fatigue_bp,
             sleep_pressure_bp: state.sleep_pressure_bp,
             integrity_bp: state.integrity_bp,
+            hpa_bp: state.hpa_bp,
+            social_bp: state.social_bp,
             evidence: state.evidence.saturating_add(self.evidence_delta),
         }
     }
@@ -508,6 +532,7 @@ pub enum DeniedReason {
     CommitmentReviewHold = 3,
     AmbiguityConfirmationRequired = 4,
     SomaticProtection = 5,
+    EndocrineProtection = 6,
 }
 
 impl DeniedReason {
@@ -940,6 +965,12 @@ impl DecisionEngine {
             let somatic_goal_blocked = context.state.fatigue_bp >= SOMATIC_FATIGUE_GOAL_BLOCK_BP
                 || context.state.sleep_pressure_bp >= SOMATIC_SLEEP_GOAL_BLOCK_BP;
             let integrity_low = context.state.integrity_bp <= SOMATIC_INTEGRITY_RISK_BLOCK_BP;
+            let endocrine_risk_threshold = context.state.endocrine_risk_threshold();
+            let endocrine_risk_active = context.state.hpa_bp > ENDOCRINE_HPA_HOME_BP
+                || context.state.social_bp > ENDOCRINE_SOCIAL_HOME_BP;
+            let endocrine_risk_blocked = endocrine_risk_active
+                && option.kind != ActionKind::Maintain
+                && option.risk >= endocrine_risk_threshold;
             let integrity_risk_blocked =
                 integrity_low && option.risk >= SOMATIC_HIGH_RISK_THRESHOLD;
             if (option.kind == ActionKind::AdvanceGoal && somatic_goal_blocked)
@@ -949,6 +980,14 @@ impl DecisionEngine {
                     id: option.id,
                     kind: option.kind,
                     reason: DeniedReason::SomaticProtection,
+                });
+                continue;
+            }
+            if endocrine_risk_blocked {
+                denied.push(DeniedCandidate {
+                    id: option.id,
+                    kind: option.kind,
+                    reason: DeniedReason::EndocrineProtection,
                 });
                 continue;
             }
@@ -1646,6 +1685,57 @@ mod tests {
             .find(|option| option.kind == ActionKind::Maintain)
             .expect("maintenance candidate");
         assert!(maintenance.ledgers.maintenance_bp >= 3_000);
+    }
+
+    #[test]
+    fn endocrine_load_tightens_high_level_risk_threshold_without_relaxing_it() {
+        let baseline = PlanState::with_energy(10_000);
+        assert_eq!(
+            baseline.endocrine_risk_threshold(),
+            SOMATIC_HIGH_RISK_THRESHOLD
+        );
+
+        let mut hpa_state = PlanState::with_energy(10_000);
+        hpa_state.hpa_bp = 10_000;
+        assert_eq!(hpa_state.endocrine_risk_threshold(), MIN_HPA_RISK_THRESHOLD);
+
+        let mut social_state = PlanState::with_energy(10_000);
+        social_state.social_bp = 10_000;
+        assert_eq!(
+            social_state.endocrine_risk_threshold(),
+            MIN_SOCIAL_RISK_THRESHOLD
+        );
+
+        let engine = DecisionEngine::default();
+        let mut risky = option(
+            1,
+            ActionKind::MitigateThreat,
+            ValueLedgers::new(0, 0, 0, 0, 0, 0, 0, 0),
+        );
+        risky.risk = 0.15;
+        let outcome = engine.decide_options(vec![risky], context(hpa_state));
+        assert_eq!(outcome.denied[0].reason, DeniedReason::EndocrineProtection);
+
+        let mut social_risky = option(
+            3,
+            ActionKind::MitigateThreat,
+            ValueLedgers::new(0, 0, 0, 0, 0, 0, 0, 0),
+        );
+        social_risky.risk = 0.15;
+        let social_outcome = engine.decide_options(vec![social_risky], context(social_state));
+        assert_eq!(
+            social_outcome.denied[0].reason,
+            DeniedReason::EndocrineProtection
+        );
+
+        let mut maintenance = option(
+            2,
+            ActionKind::Maintain,
+            ValueLedgers::new(0, 0, 0, 10_000, 0, 0, 0, 0),
+        );
+        maintenance.risk = 0.15;
+        let maintenance_outcome = engine.decide_options(vec![maintenance], context(hpa_state));
+        assert!(maintenance_outcome.denied.is_empty());
     }
 
     #[test]
