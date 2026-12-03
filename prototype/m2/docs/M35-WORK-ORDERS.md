@@ -1,7 +1,9 @@
 # M35 工单：最小自我模型
 
 - 冻结时间：2026-12-04
+- 收口时间：2026-12-04
 - 开工基线：`9f39b838df3a0ff6d57473ac95ad10c72171183f`
+- 收口状态：已完成；代码提交 `c9401773e859a653871db236c2f7f4cb636af900`，测试提交 `9b110b5fb4be3559b8c29929a25a02e8c29a9f0a`，CI run `47191345205` success
 - 主线位置：M34「记忆分层与证据引用」完成后，进入阶段 C 的最小自我快照收口
 - 主要落点：`self_model.rs`、`port_contracts.rs`、`runtime.rs`、`decision.rs` 只读上下文、审计事件码、M35 集成测试、运维与阶段文档
 
@@ -289,4 +291,26 @@ GoalTransition 提交后：
 
 ## 7. 收口记录
 
-本段落由 M35.4 收口时回填：代码提交、测试结果、CI run、文档提交、最终 HEAD 和遗留边界。
+### 7.1 代码与测试
+
+- 生产代码提交：`c9401773e859a653871db236c2f7f4cb636af900`（`M35: wire minimal self model snapshot`），CI run `47190241278` success。
+- 测试提交：`9b110b5fb4be3559b8c29929a25a02e8c29a9f0a`（`M35: add self model recovery and replay tests`），CI run `47191345205` success。
+- 本地最终验证（Rust 1.100.1）：
+  - `cargo fmt --all -- --check`：通过；
+  - `cargo check --workspace`：通过；
+  - `cargo test --workspace --no-fail-fast -- --test-threads=1`：345 passed / 0 failed / 0 ignored；
+  - `cargo build --workspace --all-targets`：通过。
+- 测试拆分：180 fasti-core unit、140 fasti-core integration、6 fasti-autonomy、19 fasti-maintenance、0 doc-tests。
+
+### 7.2 工程决策与利弊
+
+- **DecisionContext 不携带自我快照**：工单允许“携带快照或必要引用”，本轮选择由 Runtime 单独暴露 `self_model_snapshot()` 和 `query_self_model(query_key)`。大白话利弊：决策上下文保持轻量，避免把自我引用复制进每个候选估值；代价是 Decision 需要后续在明确消费场景下再经 Runtime 查询，当前不把自我快照接进价值账本。
+- **不新增自我磁盘 DTO**：重启后从 Goal/Learning/Memory 既有账本高水位重建。大白话利弊：避免另造一套可能冲突的自我事实文件；代价是内存修订日志和在途动作不跨进程保留，重启后 `current_action=None`。
+- **非 duplicate 学习结果仍归 ActionOutcome 修订路径**：`SelfRevisionReason::LearningOutcome=4` 已保留枚举位，当前沙箱结果接线统一使用动作结果原因码。大白话利弊：修订入口少而稳，证据链直接回链动作 outcome；后续若需要区分“动作结果”和“学习账本更新”两类自我修订，可在 M37 自我校准阶段再细化原因码。
+
+### 7.3 遗留边界
+
+- 自传离线汇编、身份核心保护、跨进程修订版本链、自我校准权重和持久长期承诺仍未实现。
+- 他者信念、意图猜测、反例/衰减、关系权重、信任/亲近和声誉模型留 M36。
+- 自我快照不进入 Decision 价值账本，不产生 self/relationship benefit 权重；不接 LLM、向量库、embedding、自然语言自传或姓名生成。
+- 文档提交哈希、最终 HEAD 和最终 CI run 在本节回填。

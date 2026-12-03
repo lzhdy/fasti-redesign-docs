@@ -63,6 +63,7 @@ prototype/m2/
 │   │   │   ├── goal.rs        持久目标账本与生命周期
 │   │   │   ├── goal_store.rs  目标存储端口、文件 journal 与快照
 │   │   │   ├── memory.rs      有界内存四类记忆、证据/父事件/关系键索引
+│   │   │   ├── self_model.rs  M35 最小自我快照引用、版本/原因/证据/父事件与重建
 │   │   │   ├── ports.rs       内存/文件/故障注入端口适配
 │   │   │   ├── port_contracts.rs  九类端口元数据、trait、测试适配器与现有状态适配器
 │   │   │   ├── action.rs      行动候选与门控
@@ -92,7 +93,7 @@ prototype/m2/
 │       └── tests/autonomy_tests.rs 确定性重放、恢复、故障注入、学习有效性与预算测试
 ├── benchmarks/                实机基准报告与原始输出
 ├── deploy/systemd/            内置监督器与 systemd 外部监督部署样例
-├── docs/                      运维手册、M26 起路线图、M26–M34 工单与阶段收口记录
+├── docs/                      运维手册、M26 起路线图、M26–M35 工单与阶段收口记录
 └── scripts/                   Windows/Linux 验证、soak、Python IPC、维护进程基准与 M19 故障演练脚本
 ```
 
@@ -590,6 +591,16 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】文件记忆 DTO 升级为 `FASTI-MEMORY-V3` 八字段：`id,time_ns,kind,content,strength_bp,evidence_id,parent_event_id,relation_key`；旧 V2/V1 五字段行允许以零证据 legacy Episodic 迁移。新生产记录必须有非零证据和父事件，Relational 必须有非零关系键；非法 V3 记录在解析层映射为 `PortError::Corrupted`。新增 6 项 `tests/m34_memory_tests.rs` 集成测试，覆盖重复内容双写、Other 关系守卫、学习 Procedural 引用与 duplicate 不重复、文件重启恢复、legacy 迁移/非法证据拒绝和确定性重放。全量验证通过：335 项测试、0 失败、0 跳过；代码提交 `ae7e7749993bdf23e224a3ac69d1fcdf3594c8c5`，远端 CI run `47175947649` success。
 
 【工程约束】content 仍是 `u64` 工程 token/packed key，不引入字符串正文、自然语言事实或大对象。Semantic 只是重复 token 索引，不表示词义理解、真相判断或抽象概念；Procedural 只引用 LearningLedger outcome，EMA、奖励、置信度和回退层级仍以学习账本为权威；Relational 只保存边界校验后的互动键与证据，不形成信任、亲近、他者信念、意图猜测或全局人格标签。M34 不接 LLM、向量数据库、embedding、全文检索、自我模型或他者模型；遗忘策略、读后写版本链、语义冲突仲裁和完整离线巩固留后续阶段。
+
+## M35 最小自我模型（2026-12-04）
+
+【实读】M35 工单见 [`docs/M35-WORK-ORDERS.md`](docs/M35-WORK-ORDERS.md)。新增 `self_model.rs`：`SelfModel` 为 Runtime 内部写持有结构，外部只能拿到只读 `SelfModelSnapshot` 克隆；快照保存 Active/Suspended goal ID、当前动作引用、LearningLedger 能力情境引用、Episodic/Procedural 经验引用、连续性/修订版本、最后原因码、证据 ID 和父事件。
+
+【实读】Runtime 在决策动作、沙箱结果、目标过渡和进度见证四条既有事实路径后刷新自我引用；有效活修订写入 `KIND_SELF_MODEL_UPDATED=42`，查询写入 `KIND_SELF_MODEL_QUERIED=43`，非法零证据或零父事件修订进入 `KIND_AUDIT_FAULT` 并累加 `self_model_faults`。重启后不新增自我磁盘 DTO，而是从 GoalLedger、LearningSnapshot 和 MemoryRecord 高水位重建；当前动作置空，内存修订日志不跨进程保留。
+
+【实读】新增 2 项单元测试和 8 项 `tests/m35_self_model_tests.rs` 集成测试，覆盖活修订版本/因果、非法修订拒绝、目标引用刷新、能力引用不另造冲突账、动作 outcome 补齐、文件重启重建、查询不改事实账本、叶子模块静态写者隔离、双 Runtime 确定性重放和空账本不补造记忆。全量验证通过：345 项测试（180 fasti-core unit + 140 fasti-core integration + 6 autonomy + 19 maintenance）、0 失败、0 跳过；代码提交 `c9401773e859a653871db236c2f7f4cb636af900`，测试提交 `9b110b5fb4be3559b8c29929a25a02e8c29a9f0a`，远端 CI run `47191345205` success。
+
+【工程约束】能力引用不复制学习 EMA/奖励账本，经验引用不复制记忆正文或强度；自我快照不进入 Decision 价值账本，不增加 self/relationship benefit 权重。M35 不接 LLM、向量库、embedding、自然语言自传、姓名生成或自我叙事；不输出意识、主观体验、自由意志、人格、情绪、性格、自尊或身份核心结论。他者信念、意图猜测、信任、亲近、关系权重和声誉模型留 M36。
 
 ## Rust 工具链策略（2026-12-03）
 

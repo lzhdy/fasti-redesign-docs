@@ -238,6 +238,14 @@ M23 将世界事件路径从固定 observe 改为决策引擎选行动。建议�
 
 【工程约束】M34 content 仍是 `u64` 工程 token/packed key，不保存自然语言正文、大对象或向量。Semantic 不是词义理解，Procedural 不复制 LearningLedger 的奖励/EMA/置信度，Relational 不是信任、亲近、他者信念或关系评价。当前没有遗忘策略、读后写版本链、语义冲突仲裁或完整离线巩固；记忆文件继续遵守单写者、确定性逻辑时钟和审计重放边界。
 
+### 13.6 M35 最小自我快照
+
+`SelfModel` 是 Runtime 内部结构，外部运维或其他叶子模块只能通过 `Runtime::self_model_snapshot()` 拿只读克隆，或通过 `Runtime::query_self_model(query_key)` 走审计查询；不存在外部直写自我状态的端口。快照包含 Active/Suspended goal ID、当前动作引用、LearningLedger 情境能力引用、Episodic/Procedural 经验引用、连续性版本、修订版本、最后原因码、证据 ID 和父事件。能力引用上限 8、经验引用上限 16、内存修订日志上限 32。
+
+活修订入口只来自决策动作、沙箱动作结果、目标过渡和进度见证四类既有事实路径。新增事件 `KIND_SELF_MODEL_UPDATED=42`、`KIND_SELF_MODEL_QUERIED=43`，模块码 `MODULE_SELF=15`；证据或父事件为零的修订被拒绝，累加 `self_model_faults` 并写 `KIND_AUDIT_FAULT`。重启后不读取自我磁盘文件，而是从 GoalLedger、LearningSnapshot 和 MemoryRecord 高水位重建；当前动作置空，内存修订窗口清空，不伪造在途动作。
+
+【工程约束】自我快照只保存引用编号和有界摘要，不复制记忆正文、学习 EMA/奖励账本或目标全文；它不进入 Decision 价值账本，不产生 self/relationship benefit 权重。运维排查时应先核对快照引用是否能回链到目标过渡、学习 outcome 或记忆 evidence，再看 `self_model_faults` 和自我更新/查询事件；不要把引用视图误读为人格、情绪、自尊、身份核心、主观体验或自我意识。他者信念、意图猜测、信任、亲近、关系权重和声誉模型留 M36，当前不得在自我快照中新增关系评价字段。
+
 ## 14. M25 自主闭环 soak 运维
 
 ### 14.1 运行入口
