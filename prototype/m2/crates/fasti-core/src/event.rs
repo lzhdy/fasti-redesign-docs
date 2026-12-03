@@ -59,7 +59,7 @@ impl Payload {
         self.0[index]
     }
 
-    pub const fn f64_at(&self, index: usize) -> f64 {
+    pub fn f64_at(&self, index: usize) -> f64 {
         f64::from_bits(self.0[index])
     }
 }

@@ -21,7 +21,7 @@ impl ActionCandidate {
 pub struct ActionGate;
 
 impl ActionGate {
-    pub const fn authorize(&self, candidate: ActionCandidate) -> bool {
+    pub fn authorize(&self, candidate: ActionCandidate) -> bool {
         candidate.risk <= 0.8 || candidate.reversible
     }
 }
