@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 
 use crate::action::{ActionCandidate, ActionGate};
+use crate::goal::GoalKind;
 use crate::learning::LearningHint;
 
 pub const DEFAULT_MAX_DEPTH: usize = 3;
@@ -332,6 +333,7 @@ fn apply_delta(value: u16, delta: i16) -> u16 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GoalContext {
     pub id: u64,
+    pub kind: GoalKind,
     pub priority_bp: u16,
     pub progress_bp: u16,
     pub review_at_ns: u64,
@@ -379,6 +381,35 @@ impl ActionKind {
             Self::Sleep => "sleep",
             Self::AbandonGoal => "abandon_goal",
         }
+    }
+
+    pub const fn primary_action_for_goal(goal_kind: GoalKind) -> Self {
+        match goal_kind {
+            GoalKind::Resource | GoalKind::Capability => Self::AdvanceGoal,
+            GoalKind::Safety => Self::MitigateThreat,
+            GoalKind::Exploration => Self::Observe,
+            GoalKind::Maintenance => Self::Maintain,
+        }
+    }
+
+    pub const fn supports_goal(self, goal_kind: Option<GoalKind>) -> bool {
+        match (self, goal_kind) {
+            (Self::Observe, None | Some(GoalKind::Exploration)) => true,
+            (
+                Self::AdvanceGoal,
+                Some(GoalKind::Resource | GoalKind::Exploration | GoalKind::Capability),
+            ) => true,
+            (Self::MitigateThreat, None | Some(GoalKind::Safety)) => true,
+            (Self::Maintain, None | Some(GoalKind::Maintenance)) => true,
+            _ => false,
+        }
+    }
+
+    pub const fn is_world_action(self) -> bool {
+        matches!(
+            self,
+            Self::Observe | Self::AdvanceGoal | Self::MitigateThreat | Self::Maintain
+        )
     }
 
     pub const fn is_terminal(self) -> bool {
@@ -533,6 +564,7 @@ pub enum DeniedReason {
     AmbiguityConfirmationRequired = 4,
     SomaticProtection = 5,
     EndocrineProtection = 6,
+    UnsupportedGoalAction = 7,
 }
 
 impl DeniedReason {
@@ -704,12 +736,19 @@ impl DecisionEngine {
                 .unwrap_or(0);
             let deviation = learned_value as i32 - 5_000;
             let scaled = deviation.saturating_mul(learned_confidence as i32) / 10_000;
-            let primary = match kind {
-                ActionKind::AdvanceGoal | ActionKind::MitigateThreat => Some(LedgerKind::Goal),
-                ActionKind::Observe | ActionKind::RequestConfirmation => {
+            let active_goal_kind = context
+                .active_goal
+                .filter(|goal| Some(goal.id) == goal_id)
+                .map(|goal| goal.kind);
+            let primary = match (kind, active_goal_kind) {
+                (ActionKind::AdvanceGoal, Some(GoalKind::Capability)) => {
+                    Some(LedgerKind::Capability)
+                }
+                (ActionKind::AdvanceGoal | ActionKind::MitigateThreat, _) => Some(LedgerKind::Goal),
+                (ActionKind::Observe | ActionKind::RequestConfirmation, _) => {
                     Some(LedgerKind::Information)
                 }
-                ActionKind::Maintain => Some(LedgerKind::Maintenance),
+                (ActionKind::Maintain, _) => Some(LedgerKind::Maintenance),
                 _ => None,
             };
             if let Some(primary) = primary {
@@ -722,6 +761,7 @@ impl DecisionEngine {
                 match primary {
                     LedgerKind::Goal => ledgers.goal_bp = next,
                     LedgerKind::Information => ledgers.information_bp = next,
+                    LedgerKind::Capability => ledgers.capability_bp = next,
                     LedgerKind::Maintenance => ledgers.maintenance_bp = next,
                     _ => {}
                 }
@@ -747,7 +787,30 @@ impl DecisionEngine {
 
         if let Some(goal) = context.active_goal {
             let remaining = 10_000u16.saturating_sub(goal.progress_bp).min(2_000);
-            if remaining > 0 && context.state.energy_bp >= 500 && !somatic_goal_blocked {
+            let can_advance =
+                remaining > 0 && context.state.energy_bp >= 500 && !somatic_goal_blocked;
+            let uses_advance = can_advance
+                && match goal.kind {
+                    GoalKind::Resource | GoalKind::Capability => true,
+                    GoalKind::Exploration => context.state.uncertainty_bp < 2_000,
+                    GoalKind::Safety | GoalKind::Maintenance => false,
+                };
+            if uses_advance {
+                let progress_value = ((goal.priority_bp as u32 * remaining as u32) / 10_000) as u16;
+                let ledgers = if goal.kind == GoalKind::Capability {
+                    ValueLedgers::new(
+                        0,
+                        0,
+                        progress_value.saturating_add(250),
+                        0,
+                        0,
+                        500,
+                        100,
+                        500,
+                    )
+                } else {
+                    ValueLedgers::new(progress_value, 0, 250, 0, 0, 500, 100, 500)
+                };
                 push(
                     ActionKind::AdvanceGoal,
                     Some(goal.id),
@@ -756,16 +819,7 @@ impl DecisionEngine {
                     context.state.uncertainty_bp,
                     6_000,
                     None,
-                    ValueLedgers::new(
-                        ((goal.priority_bp as u32 * remaining as u32) / 10_000) as u16,
-                        0,
-                        250,
-                        0,
-                        0,
-                        500,
-                        100,
-                        500,
-                    ),
+                    ledgers,
                     StateEffect {
                         goal_progress_delta: remaining as i16,
                         energy_delta: -500,
@@ -775,10 +829,14 @@ impl DecisionEngine {
                 );
             }
         }
+        let safety_goal_id = context
+            .active_goal
+            .filter(|goal| goal.kind == GoalKind::Safety)
+            .map(|goal| goal.id);
         if context.state.threat_bp >= 2_000 && context.state.energy_bp >= 1_000 {
             push(
                 ActionKind::MitigateThreat,
-                None,
+                safety_goal_id,
                 0.2,
                 true,
                 context.state.uncertainty_bp,
@@ -792,6 +850,10 @@ impl DecisionEngine {
                 },
             );
         }
+        let exploration_goal_id = context
+            .active_goal
+            .filter(|goal| goal.kind == GoalKind::Exploration)
+            .map(|goal| goal.id);
         if context.state.uncertainty_bp >= 2_000 && context.state.energy_bp >= 300 {
             let information_bp = 3_000u16
                 .saturating_sub((context.memory_evidence.min(100) as u16) * 10)
@@ -799,7 +861,7 @@ impl DecisionEngine {
                 .min(10_000);
             push(
                 ActionKind::Observe,
-                None,
+                exploration_goal_id,
                 0.05,
                 true,
                 0,
@@ -814,13 +876,17 @@ impl DecisionEngine {
                 },
             );
         }
+        let maintenance_goal_id = context
+            .active_goal
+            .filter(|goal| goal.kind == GoalKind::Maintenance)
+            .map(|goal| goal.id);
         if maintenance_needed
             && context.state.energy_bp >= 800
             && context.state.sleep_pressure_bp < SOMATIC_SLEEP_GOAL_BLOCK_BP
         {
             push(
                 ActionKind::Maintain,
-                None,
+                maintenance_goal_id,
                 0.15,
                 true,
                 context.state.uncertainty_bp,
@@ -962,14 +1028,41 @@ impl DecisionEngine {
                 });
                 continue;
             }
+            let goal_link_valid = match option.goal_id {
+                None => true,
+                Some(goal_id) => match context.active_goal {
+                    Some(active_goal) if active_goal.id == goal_id => {
+                        matches!(
+                            option.kind,
+                            ActionKind::RequestConfirmation | ActionKind::AbandonGoal
+                        ) || option.kind.supports_goal(Some(active_goal.kind))
+                    }
+                    // 其他 Active 目标可能通过承诺切换改选；种类兼容性交给 Runtime 查真实目标账本二次裁决。
+                    Some(_) => true,
+                    None => false,
+                },
+            };
+            if !goal_link_valid {
+                denied.push(DeniedCandidate {
+                    id: option.id,
+                    kind: option.kind,
+                    reason: DeniedReason::UnsupportedGoalAction,
+                });
+                continue;
+            }
             let somatic_goal_blocked = context.state.fatigue_bp >= SOMATIC_FATIGUE_GOAL_BLOCK_BP
                 || context.state.sleep_pressure_bp >= SOMATIC_SLEEP_GOAL_BLOCK_BP;
             let integrity_low = context.state.integrity_bp <= SOMATIC_INTEGRITY_RISK_BLOCK_BP;
             let endocrine_risk_threshold = context.state.endocrine_risk_threshold();
             let endocrine_risk_active = context.state.hpa_bp > ENDOCRINE_HPA_HOME_BP
                 || context.state.social_bp > ENDOCRINE_SOCIAL_HOME_BP;
+            let safety_remediation_exempt = option.kind == ActionKind::MitigateThreat
+                && context.active_goal.is_some_and(|goal| {
+                    Some(goal.id) == option.goal_id && goal.kind == GoalKind::Safety
+                });
             let endocrine_risk_blocked = endocrine_risk_active
                 && option.kind != ActionKind::Maintain
+                && !safety_remediation_exempt
                 && option.risk >= endocrine_risk_threshold;
             let integrity_risk_blocked =
                 integrity_low && option.risk >= SOMATIC_HIGH_RISK_THRESHOLD;
@@ -1487,6 +1580,7 @@ mod tests {
         let mut ctx = context(PlanState::with_energy(10_000));
         ctx.active_goal = Some(GoalContext {
             id: 2,
+            kind: GoalKind::Resource,
             priority_bp: 8_000,
             progress_bp: 0,
             review_at_ns: 100,
@@ -1628,6 +1722,7 @@ mod tests {
         });
         ctx.active_goal = Some(GoalContext {
             id: 1,
+            kind: GoalKind::Resource,
             priority_bp: 5_000,
             progress_bp: 0,
             review_at_ns: 0,
@@ -1757,5 +1852,135 @@ mod tests {
         let outcome =
             engine.decide_options(vec![left, right], context(PlanState::with_energy(10_000)));
         assert_eq!(outcome.plan.steps[0].option.id, 3);
+    }
+
+    #[test]
+    fn active_goal_kinds_have_matching_executable_actions() {
+        let engine = DecisionEngine::default();
+        let cases = [
+            (
+                GoalKind::Resource,
+                PlanState::with_energy(10_000),
+                ActionKind::AdvanceGoal,
+            ),
+            (
+                GoalKind::Safety,
+                PlanState {
+                    threat_bp: 3_000,
+                    ..PlanState::with_energy(10_000)
+                },
+                ActionKind::MitigateThreat,
+            ),
+            (
+                GoalKind::Exploration,
+                PlanState {
+                    uncertainty_bp: 3_000,
+                    ..PlanState::with_energy(10_000)
+                },
+                ActionKind::Observe,
+            ),
+            (
+                GoalKind::Maintenance,
+                PlanState {
+                    maintenance_bp: 3_000,
+                    ..PlanState::with_energy(10_000)
+                },
+                ActionKind::Maintain,
+            ),
+            (
+                GoalKind::Capability,
+                PlanState::with_energy(10_000),
+                ActionKind::AdvanceGoal,
+            ),
+        ];
+        for (goal_kind, state, expected) in cases {
+            assert_eq!(ActionKind::primary_action_for_goal(goal_kind), expected);
+            let mut ctx = context(state);
+            ctx.active_goal = Some(GoalContext {
+                id: 1,
+                kind: goal_kind,
+                priority_bp: 7_000,
+                progress_bp: 0,
+                review_at_ns: 1_000,
+            });
+            let options = engine.generate(ctx, 1);
+            assert!(options
+                .iter()
+                .any(|candidate| candidate.goal_id == Some(1) && candidate.kind == expected));
+            assert!(
+                !(matches!(goal_kind, GoalKind::Safety | GoalKind::Maintenance)
+                    && options.iter().any(|candidate| candidate.goal_id == Some(1)
+                        && candidate.kind == ActionKind::AdvanceGoal))
+            );
+        }
+    }
+
+    #[test]
+    fn capability_practice_uses_capability_ledger() {
+        let engine = DecisionEngine::default();
+        let mut ctx = context(PlanState::with_energy(10_000));
+        ctx.active_goal = Some(GoalContext {
+            id: 1,
+            kind: GoalKind::Capability,
+            priority_bp: 7_000,
+            progress_bp: 0,
+            review_at_ns: 1_000,
+        });
+        let practice = engine
+            .generate(ctx, 1)
+            .into_iter()
+            .find(|candidate| candidate.kind == ActionKind::AdvanceGoal)
+            .expect("capability practice action");
+        assert!(practice.ledgers.capability_bp > 0);
+        assert_eq!(practice.ledgers.goal_bp, 0);
+    }
+
+    #[test]
+    fn mismatched_goal_action_is_explicitly_denied() {
+        let engine = DecisionEngine::default();
+        let mut ctx = context(PlanState {
+            threat_bp: 3_000,
+            ..PlanState::with_energy(10_000)
+        });
+        ctx.active_goal = Some(GoalContext {
+            id: 1,
+            kind: GoalKind::Safety,
+            priority_bp: 9_000,
+            progress_bp: 0,
+            review_at_ns: 1_000,
+        });
+        let mut invalid = option(
+            1,
+            ActionKind::AdvanceGoal,
+            ValueLedgers::new(5_000, 0, 0, 0, 0, 0, 0, 0),
+        );
+        invalid.goal_id = Some(1);
+        let outcome = engine.decide_options(vec![invalid], ctx);
+        assert_eq!(outcome.disposition, DecisionDisposition::Drop);
+        assert_eq!(
+            outcome.denied[0].reason,
+            DeniedReason::UnsupportedGoalAction
+        );
+    }
+
+    #[test]
+    fn goal_linked_safety_remediation_is_not_blocked_by_hpa() {
+        let engine = DecisionEngine::default();
+        let mut ctx = context(PlanState {
+            threat_bp: 3_000,
+            hpa_bp: 10_000,
+            ..PlanState::with_energy(10_000)
+        });
+        ctx.active_goal = Some(GoalContext {
+            id: 1,
+            kind: GoalKind::Safety,
+            priority_bp: 9_000,
+            progress_bp: 0,
+            review_at_ns: 1_000,
+        });
+        let outcome = engine.decide(ctx);
+        assert_eq!(outcome.disposition, DecisionDisposition::Execute);
+        assert_eq!(outcome.plan.first_kind(), Some(ActionKind::MitigateThreat));
+        assert_eq!(outcome.plan.steps[0].option.goal_id, Some(1));
     }
 }

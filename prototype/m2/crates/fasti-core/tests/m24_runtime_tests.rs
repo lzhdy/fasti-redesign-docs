@@ -377,6 +377,7 @@ fn default_hint_keeps_m23_decision_baseline() {
         },
         active_goal: Some(GoalContext {
             id: 1,
+            kind: GoalKind::Resource,
             priority_bp: 8_000,
             progress_bp: 0,
             review_at_ns: 1_000,
@@ -492,6 +493,7 @@ fn learned_hint_raises_advance_goal_goal_ledger() {
         },
         active_goal: Some(GoalContext {
             id: 1,
+            kind: GoalKind::Resource,
             priority_bp: 8_000,
             progress_bp: 0,
             review_at_ns: 1_000,

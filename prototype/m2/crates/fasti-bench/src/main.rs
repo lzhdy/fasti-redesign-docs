@@ -246,6 +246,7 @@ fn bench_decision(iterations: usize) {
             },
             active_goal: Some(fasti_core::GoalContext {
                 id: 1,
+                kind: fasti_core::GoalKind::Resource,
                 priority_bp: 8_000,
                 progress_bp: (index % 100) as u16 * 100,
                 review_at_ns: index as u64 * 1_000_000 + 1_000_000,

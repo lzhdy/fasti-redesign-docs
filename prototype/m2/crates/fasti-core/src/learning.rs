@@ -1065,6 +1065,64 @@ mod tests {
     }
 
     #[test]
+    fn m32_semantic_pairs_have_distinct_learning_buckets() {
+        let levels = (1_000, 2_000, 8_000, 1_000);
+        let pairs = [
+            pack_key(
+                Observe,
+                Some(Exploration),
+                levels.0,
+                levels.1,
+                levels.2,
+                levels.3,
+            ),
+            pack_key(
+                AdvanceGoal,
+                Some(Resource),
+                levels.0,
+                levels.1,
+                levels.2,
+                levels.3,
+            ),
+            pack_key(
+                AdvanceGoal,
+                Some(Capability),
+                levels.0,
+                levels.1,
+                levels.2,
+                levels.3,
+            ),
+            pack_key(
+                MitigateThreat,
+                Some(Safety),
+                levels.0,
+                levels.1,
+                levels.2,
+                levels.3,
+            ),
+            pack_key(
+                Maintain,
+                Some(Maintenance),
+                levels.0,
+                levels.1,
+                levels.2,
+                levels.3,
+            ),
+        ];
+        for (index, key) in pairs.iter().enumerate() {
+            assert!(pairs[..index].iter().all(|previous| previous != key));
+        }
+        assert_ne!(
+            pairs[0],
+            pack_key(Observe, None, levels.0, levels.1, levels.2, levels.3)
+        );
+        assert_ne!(
+            pairs[3],
+            pack_key(MitigateThreat, None, levels.0, levels.1, levels.2, levels.3)
+        );
+    }
+
+    #[test]
     fn full_capacity_evicts_deterministically_by_attempts_tiebreak() {
         let mut ledger = LearningLedger::with_capacity(2).unwrap();
         // 情境 A：Observe/Resource，两次尝试；情境 B：Wait/Exploration，一次尝试。

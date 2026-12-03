@@ -10,6 +10,7 @@ use crate::goal::GoalKind;
 pub const SANDBOX_ZONE_COUNT: usize = 4;
 
 const MAX_ZONE_LEVEL_BP: u16 = 10_000;
+const GOAL_RESOLUTION_BONUS_BP: u16 = 2_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SandboxZoneKind {
@@ -175,15 +176,15 @@ impl DeterministicSandbox {
             | ActionKind::AbandonGoal => return Err(SandboxError::UnsupportedAction),
         }
 
-        if kind == ActionKind::AdvanceGoal && (goal_id.is_none() || goal_kind.is_none()) {
+        if !kind.supports_goal(goal_kind) {
             return Err(SandboxError::InvalidGoal);
         }
 
         let outcome_id = self.next_outcome_id;
+        let mut goal_progress_delta_bp = 0;
         let (
             success,
             reward_bp,
-            goal_progress_delta_bp,
             threat_delta_bp,
             uncertainty_delta_bp,
             maintenance_delta_bp,
@@ -195,15 +196,23 @@ impl DeterministicSandbox {
                     &mut self.zones[SandboxZoneKind::Uncertainty.index()].level_bp,
                     -2_500,
                 );
-                (true, 600, 0, 0, actual_delta, 0, 0, 300)
+                if goal_kind == Some(GoalKind::Exploration) {
+                    goal_progress_delta_bp = actual_delta.unsigned_abs();
+                    if self.zone(SandboxZoneKind::Uncertainty).level_bp == 0 {
+                        goal_progress_delta_bp =
+                            goal_progress_delta_bp.saturating_add(GOAL_RESOLUTION_BONUS_BP);
+                    }
+                }
+                (true, 600, 0, actual_delta, 0, 0, 300)
             }
             ActionKind::AdvanceGoal => {
                 let resource_bp = &mut self.zones[SandboxZoneKind::Resource.index()].level_bp;
                 if *resource_bp >= 1_000 {
                     *resource_bp -= 1_000;
-                    (true, 800, 2_500, 0, 0, 0, -1_000, 500)
+                    goal_progress_delta_bp = 2_500;
+                    (true, 800, 0, 0, 0, -1_000, 500)
                 } else {
-                    (false, -500, 0, 0, 0, 0, 0, 500)
+                    (false, -500, 0, 0, 0, 0, 500)
                 }
             }
             ActionKind::MitigateThreat => {
@@ -211,14 +220,28 @@ impl DeterministicSandbox {
                     &mut self.zones[SandboxZoneKind::Threat.index()].level_bp,
                     -3_000,
                 );
-                (true, 900, 0, actual_delta, 0, 0, 0, 1_000)
+                if goal_kind == Some(GoalKind::Safety) {
+                    goal_progress_delta_bp = actual_delta.unsigned_abs();
+                    if self.zone(SandboxZoneKind::Threat).level_bp == 0 {
+                        goal_progress_delta_bp =
+                            goal_progress_delta_bp.saturating_add(GOAL_RESOLUTION_BONUS_BP);
+                    }
+                }
+                (true, 900, actual_delta, 0, 0, 0, 1_000)
             }
             ActionKind::Maintain => {
                 let actual_delta = apply_signed_delta(
                     &mut self.zones[SandboxZoneKind::Maintenance.index()].level_bp,
                     -3_000,
                 );
-                (true, 700, 0, 0, 0, actual_delta, 0, 800)
+                if goal_kind == Some(GoalKind::Maintenance) {
+                    goal_progress_delta_bp = actual_delta.unsigned_abs();
+                    if self.zone(SandboxZoneKind::Maintenance).level_bp == 0 {
+                        goal_progress_delta_bp =
+                            goal_progress_delta_bp.saturating_add(GOAL_RESOLUTION_BONUS_BP);
+                    }
+                }
+                (true, 700, 0, 0, actual_delta, 0, 800)
             }
             ActionKind::Wait
             | ActionKind::Sleep
@@ -540,5 +563,87 @@ mod tests {
         );
         assert_eq!(sandbox.next_outcome_id(), 1);
         assert_eq!(sandbox.last_action_id(), None);
+    }
+
+    #[test]
+    fn mismatched_goal_kinds_are_rejected_without_state_changes() {
+        let mut sandbox = DeterministicSandbox::with_levels(10_000, 3_000, 3_000, 3_000);
+        let cases = [
+            (1, ActionKind::Observe, Some(1), Some(GoalKind::Safety)),
+            (
+                2,
+                ActionKind::MitigateThreat,
+                Some(2),
+                Some(GoalKind::Resource),
+            ),
+            (
+                3,
+                ActionKind::Maintain,
+                Some(3),
+                Some(GoalKind::Exploration),
+            ),
+            (
+                4,
+                ActionKind::AdvanceGoal,
+                Some(4),
+                Some(GoalKind::Maintenance),
+            ),
+        ];
+        for (action_id, kind, goal_id, goal_kind) in cases {
+            assert_eq!(
+                sandbox.execute(action_id, kind, goal_id, goal_kind, action_id as u64 * 10),
+                Err(SandboxError::InvalidGoal)
+            );
+        }
+        assert_eq!(sandbox.next_outcome_id(), 1);
+        assert_eq!(sandbox.last_action_id(), None);
+        assert_eq!(sandbox.zone(SandboxZoneKind::Threat).level_bp, 3_000);
+        assert_eq!(sandbox.zone(SandboxZoneKind::Uncertainty).level_bp, 3_000);
+        assert_eq!(sandbox.zone(SandboxZoneKind::Maintenance).level_bp, 3_000);
+    }
+
+    #[test]
+    fn linked_safety_maintenance_and_exploration_close_their_goals() {
+        let mut safety = DeterministicSandbox::with_levels(10_000, 3_000, 0, 0);
+        let safety_outcome = safety
+            .execute(
+                1,
+                ActionKind::MitigateThreat,
+                Some(1),
+                Some(GoalKind::Safety),
+                100,
+            )
+            .expect("safety action executes");
+        assert_eq!(safety_outcome.threat_delta_bp, -3_000);
+        assert_eq!(safety_outcome.goal_progress_delta_bp, 5_000);
+        assert_eq!(safety.zone(SandboxZoneKind::Threat).level_bp, 0);
+
+        let mut maintenance = DeterministicSandbox::with_levels(10_000, 0, 0, 3_000);
+        let maintenance_outcome = maintenance
+            .execute(
+                1,
+                ActionKind::Maintain,
+                Some(2),
+                Some(GoalKind::Maintenance),
+                200,
+            )
+            .expect("maintenance action executes");
+        assert_eq!(maintenance_outcome.maintenance_delta_bp, -3_000);
+        assert_eq!(maintenance_outcome.goal_progress_delta_bp, 5_000);
+        assert_eq!(maintenance.zone(SandboxZoneKind::Maintenance).level_bp, 0);
+
+        let mut exploration = DeterministicSandbox::with_levels(10_000, 0, 2_500, 0);
+        let exploration_outcome = exploration
+            .execute(
+                1,
+                ActionKind::Observe,
+                Some(3),
+                Some(GoalKind::Exploration),
+                300,
+            )
+            .expect("exploration action executes");
+        assert_eq!(exploration_outcome.uncertainty_delta_bp, -2_500);
+        assert_eq!(exploration_outcome.goal_progress_delta_bp, 4_500);
+        assert_eq!(exploration.zone(SandboxZoneKind::Uncertainty).level_bp, 0);
     }
 }

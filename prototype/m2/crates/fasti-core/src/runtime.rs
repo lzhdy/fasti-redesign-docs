@@ -1733,6 +1733,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         }
         let active_goal = active_goal.map(|goal| GoalContext {
             id: goal.id,
+            kind: goal.kind,
             priority_bp: goal.priority_bp,
             progress_bp: goal.progress_bp,
             review_at_ns: goal.review_at_ns,
@@ -2139,6 +2140,17 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         parent_event: Event,
         decision: &NeuralReflexDecision,
     ) {
+        let reflex_goal_id = self
+            .goals
+            .goals()
+            .filter(|goal| goal.status == GoalStatus::Active && goal.kind == GoalKind::Safety)
+            .max_by(|left, right| {
+                left.priority_bp
+                    .cmp(&right.priority_bp)
+                    .then_with(|| right.id.cmp(&left.id))
+            })
+            .map(|goal| goal.id)
+            .unwrap_or(0);
         let action_id = self.next_action_id;
         self.next_action_id = self.next_action_id.wrapping_add(1);
         let candidate = ActionCandidate::new(action_id, "protective_reflex", 0.1, true);
@@ -2173,7 +2185,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
                     u64::from(action_id),
                     (1u64 << 32) | (0.1f32.to_bits() as u64),
                     u64::from(decision.action_kind_code),
-                    0,
+                    reflex_goal_id,
                 ),
             )
             .with_parent(parent_event.id);
@@ -2350,8 +2362,8 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         // bit32 携带 reversible；旧事件无该位，按不可逆安全默认。
         let reversible = (encoded_risk >> 32) & 1 == 1;
         let kind = match ActionKind::from_code(event.payload.word(2) as u16) {
-            Some(kind) => kind,
-            None => {
+            Some(kind) if kind.is_world_action() => kind,
+            _ => {
                 self.stats.sandbox_action_failures += 1;
                 self.record_sandbox_fault(action_id as u64, event.payload.word(2));
                 return false;
@@ -2369,9 +2381,9 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             return false;
         }
         let goal = goal_id.and_then(|id| self.goals.goal(id));
-        // AdvanceGoal 必须指向存在且 Active 的目标；Proposed/Suspended/Completed/
-        // Abandoned 一律拒绝，且绝不写学习存储，避免候选反馈永久占位造成后续 mismatch。
-        if kind == ActionKind::AdvanceGoal
+        // 任何绑定目标的世界动作都必须指向存在且 Active 的目标；Proposed/Suspended/
+        // Completed/Abandoned 一律拒绝，且绝不写学习存储，避免候选反馈永久占位造成后续 mismatch。
+        if goal_id.is_some()
             && !goal.is_some_and(|candidate_goal| candidate_goal.status == GoalStatus::Active)
         {
             self.stats.sandbox_action_failures += 1;
