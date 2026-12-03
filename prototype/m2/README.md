@@ -64,6 +64,7 @@ prototype/m2/
 │   │   │   ├── goal_store.rs  目标存储端口、文件 journal 与快照
 │   │   │   ├── memory.rs      有界内存四类记忆、证据/父事件/关系键索引
 │   │   │   ├── self_model.rs  M35 最小自我快照引用、版本/原因/证据/父事件与重建
+│   │   │   ├── other_model.rs M36 他者身份引用、行为证据、有界假设/反例/关系权重与重建
 │   │   │   ├── ports.rs       内存/文件/故障注入端口适配
 │   │   │   ├── port_contracts.rs  九类端口元数据、trait、测试适配器与现有状态适配器
 │   │   │   ├── action.rs      行动候选与门控
@@ -93,7 +94,7 @@ prototype/m2/
 │       └── tests/autonomy_tests.rs 确定性重放、恢复、故障注入、学习有效性与预算测试
 ├── benchmarks/                实机基准报告与原始输出
 ├── deploy/systemd/            内置监督器与 systemd 外部监督部署样例
-├── docs/                      运维手册、M26 起路线图、M26–M35 工单与阶段收口记录
+├── docs/                      运维手册、M26 起路线图、M26–M36 工单与阶段收口记录
 └── scripts/                   Windows/Linux 验证、soak、Python IPC、维护进程基准与 M19 故障演练脚本
 ```
 
@@ -601,6 +602,16 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】新增 2 项单元测试和 8 项 `tests/m35_self_model_tests.rs` 集成测试，覆盖活修订版本/因果、非法修订拒绝、目标引用刷新、能力引用不另造冲突账、动作 outcome 补齐、文件重启重建、查询不改事实账本、叶子模块静态写者隔离、双 Runtime 确定性重放和空账本不补造记忆。全量验证通过：345 项测试（180 fasti-core unit + 140 fasti-core integration + 6 autonomy + 19 maintenance）、0 失败、0 跳过；代码提交 `c9401773e859a653871db236c2f7f4cb636af900`，测试提交 `9b110b5fb4be3559b8c29929a25a02e8c29a9f0a`，远端 CI run `47191345205` success。
 
 【工程约束】能力引用不复制学习 EMA/奖励账本，经验引用不复制记忆正文或强度；自我快照不进入 Decision 价值账本，不增加 self/relationship benefit 权重。M35 不接 LLM、向量库、embedding、自然语言自传、姓名生成或自我叙事；不输出意识、主观体验、自由意志、人格、情绪、性格、自尊或身份核心结论。他者信念、意图猜测、信任、亲近、关系权重和声誉模型留 M36。
+
+## M36 他者模型与关系历史（2026-12-04）
+
+【实读】M36 工单见 [`docs/M36-WORK-ORDERS.md`](docs/M36-WORK-ORDERS.md)。新增 `other_model.rs`：`OtherModel` 为 Runtime 内部写持有结构，外部只能拿到只读 `OtherModelSnapshot` 克隆；快照保存身份引用、行为证据引用、Observation 假设、支持/反例计数、置信度、关系权重和最近证据引用。身份键沿用 M34 公式 `(observer_id as u64) << 16 | role.code() as u64`，只接受 `WorldObserverRole::Other`；Observer/Environment 不建账。
+
+【实读】Runtime 在有效 Other 世界事件后归并行为证据并刷新关系引用；`DecisionContext` 携带有界 `OtherRelationshipRef`，关系权重只进入 `Observe` / `RequestConfirmation` 澄清或信息类候选。反例入口记录 `counter_count` 和 `counter_evidence_id`，保留原始支持证据；长期未互动按固定步长衰减并可置 `Stale`，已 `Countered` 的假设不被覆盖成 `Stale`。重启后不读取他者磁盘文件，而是从 Relational 记忆重建身份、证据引用和 Observation 假设；零证据、零父事件、零关系键或非法 role 计 fault。
+
+【实读】新增 6 项 `other_model.rs` 单元测试和 10 项 `tests/m36_other_model_tests.rs` 集成测试，覆盖同键归并、反例保留、非法输入拒绝、Stale/衰减、文件重启重建、只读查询不改事实账本、双 Runtime 重放、叶子模块静态写者隔离、Observer/Environment 排除和标签词静态检查。全量验证通过：362 项测试（187 fasti-core unit + 160 fasti-core integration + 6 autonomy + 9 maintenance）、0 失败、0 跳过；M36.2 提交 `b92aaaa982eec2386b6e3f9a817a99c362f503fc`，CI run `47211569168` success；M36.3 提交 `37a5fbea1a69c4af017a462832374f3a8555840e`，CI run `47221891028` success。
+
+【工程约束】M36 是确定性派生视图，不接 LLM、向量库、embedding、自然语言话语解析、姓名生成、关系传记或全文检索；Belief/Desire/Intention/Emotion 只保留枚举槽位，不从单条行为证据推断内心事实；不新增他者磁盘 DTO/文件家族，反例修订不跨进程持久化。关系权重不是信任、亲近、好感、声誉分或人格评价，也不放宽威胁处置、ActionGate、WorldBoundary、沙箱二次门或 M30 躯体保护；社会镜映、评价来源分级、冲突仲裁和自我校准留 M37。
 
 ## Rust 工具链策略（2026-12-03）
 

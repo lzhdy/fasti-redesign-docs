@@ -351,8 +351,38 @@ Runtime 在处理已通过 WorldBoundary 校验的 Other 世界事件后：
   - `m36.1-ci-success.log`
   - `m36.1-head.txt`
 
-## 7. 待后续轮次拍板的开放点
+## 7. 已收口决策与后续开放点
 
-- DecisionContext 具体携带 `OtherRelationshipRef` 还是更窄的只读数值引用，在 M36.2 接线时按候选生成复杂度复核；默认优先窄引用，避免把整套他者快照复制进每个决策候选。
-- Belief/Desire/Intention/Emotion 假设是否在 M36 保留空槽，还是等 M37/语言控制阶段再引入编码事件；当前冻结为“保留枚举槽位，不从单条 world content 推断内心状态”。
-- 时间衰减步长和 stale 阈值可在测试稳定后按既有逻辑时钟刻度微调，但必须保持确定性和有界。
+### 7.1 M36 已拍板口径
+
+- `DecisionContext` 采用完整有界 `OtherRelationshipRef`；当前未收敛为更窄裸数值引用。理由：候选生成只需要关系键、权重、置信度、证据/反例计数和最后证据链，复制面仍有界；若后续基准证明上下文复制成为热点，再单独做窄引用收敛。
+- Belief/Desire/Intention/Emotion 在 M36 保留枚举槽位，不从单条 world content 推断内心事实；显式编码事件留后续动作结果/语言协议阶段复核。
+- 时间衰减步长 `OTHER_DECAY_STEP_BP=500` 与陈旧阈值 `OTHER_STALE_AFTER_NS=100_000` 保持确定性、有界、可重放；后续如微调必须沿用逻辑时钟刻度。
+
+### 7.2 仍未落地的开放点
+
+- `record_other_counter` 是 Runtime 内部受控入口；live 动作结果如何编码“反例”仍需在后续动作结果链路复核，不能从单条 world content 自然语言推断。
+- 反例证据与反例计数属于进程内派生视图，未写入 Relational 持久记忆；重启重建只能从既有 Relational 支持证据恢复，不新增他者磁盘 DTO/文件家族。
+- 社会镜映、评价来源分级、冲突仲裁、自我校准权重和外部 `SelfSocialPort` 适配器留 M37 及后续阶段。
+
+## 8. M36.2–M36.4 收口证据
+
+### 8.1 M36.2 结构与 Runtime 接线
+
+- 代码提交：`b92aaaa982eec2386b6e3f9a817a99c362f503fc`（`M36: wire other model references`）。
+- CI run：`47211569168` success，URL：<https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47211569168>。
+- 本地基线：351 passed / 0 failed / 0 ignored。
+- 落地内容：`other_model.rs` 身份/证据/假设/关系引用结构；Runtime 内部 `OtherModel` 写持有、快照/查询入口、Other 世界事件归并；`DecisionContext.other_relationship`；关系权重只进入 `Observe` / `RequestConfirmation`；模块码 `MODULE_OTHER=16` 与事件码 `KIND_OTHER_MODEL_UPDATED=44`、`KIND_OTHER_MODEL_QUERIED=45`。
+
+### 8.2 M36.3 持久恢复、只读边界与重放契约
+
+- 代码提交：`37a5fbea1a69c4af017a462832374f3a8555840e`（`M36: add other model recovery and replay contracts`）。
+- CI run：`47221891028` success，URL：<https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47221891028>。
+- 本地全量验证：362 passed / 0 failed / 0 ignored；`other_model.rs` 6 个单元测试，M36 集成测试 10 项。
+- 落地内容：输入校验 helper；支持/反例计数、置信度与关系权重确定性派生；`Countered`/`Stale` 状态与衰减保护；Relational 重建返回无效记录数；Runtime 对无效重建记录记 fault；只读查询不改 Goal/Learning/Memory/Self/Other 事实账本；双 Runtime 重放一致；叶子模块静态写者隔离；Observer/Environment 排除；他者模块不回写自我模型且不含 trust/personality/affinity 等标签词。
+- CI 备注：run `47221891028` 首次作业曾在 autonomy 基准 `tick_benchmarks_remain_within_l2_l3_budgets` 因 regulation tick p99 超过 100ms 失败；未改生产代码，重跑作业后 success。首跑失败日志与重跑成功日志均保存在交付目录。
+
+### 8.3 M36.4 文档回写与收口
+
+- 回写范围：M26 路线图、架构总纲、组件注册表、根 README、M2 README、运维手册和本工单。
+- 最终文档提交、最终 HEAD、最终 CI run 与 M36 总交接件路径以本轮收口时生成的 `M36-HANDOFF-2026-12-04.md` 为准。

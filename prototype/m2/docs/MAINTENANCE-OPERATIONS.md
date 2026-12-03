@@ -246,6 +246,14 @@ M23 将世界事件路径从固定 observe 改为决策引擎选行动。建议�
 
 【工程约束】自我快照只保存引用编号和有界摘要，不复制记忆正文、学习 EMA/奖励账本或目标全文；它不进入 Decision 价值账本，不产生 self/relationship benefit 权重。运维排查时应先核对快照引用是否能回链到目标过渡、学习 outcome 或记忆 evidence，再看 `self_model_faults` 和自我更新/查询事件；不要把引用视图误读为人格、情绪、自尊、身份核心、主观体验或自我意识。他者信念、意图猜测、信任、亲近、关系权重和声誉模型留 M36，当前不得在自我快照中新增关系评价字段。
 
+### 13.7 M36 他者派生视图
+
+`OtherModel` 是 Runtime 内部结构，外部运维或叶子模块只能通过 `Runtime::other_model_snapshot()` 拿只读克隆，或通过 `Runtime::query_other_model(query_key)` 走审计查询；不存在外部直写他者状态的端口。快照包含身份引用、行为证据引用、Observation 假设、支持/反例计数、置信度、关系权重、最后证据 ID 和父事件。身份上限 16、每身份假设上限 8、每身份证据引用上限 16、最近证据上限 32；陈旧阈值 100,000 ns，每次衰减步长 500 bp。
+
+活行为证据入口只来自已通过 WorldBoundary 校验的 Other 世界事件；`record_other_counter` 是 Runtime 内部受控反例入口，当前尚未接到 live 动作结果链路。新增事件 `KIND_OTHER_MODEL_UPDATED=44`、`KIND_OTHER_MODEL_QUERIED=45`，模块码 `MODULE_OTHER=16`；零 observer、零证据、零父事件、零关系键或非法 role 被拒绝，累加 `other_model_faults` 并写 `KIND_AUDIT_FAULT`。重启后不读取他者磁盘文件，而是从 Relational 记忆按关系键重建身份与证据引用；无效 Relational 记录不计入身份，但计入 fault 统计。
+
+【工程约束】他者快照只保存引用编号、有界计数和 bp 纯值，不复制记忆正文、不调整记忆强度，也不回写 `SelfModel`。运维排查时应先核对 `relation_key`、evidence_id、parent_event_id 是否能回链到 Relational 记忆或世界事件，再看 `other_model_faults` 与他者更新/查询事件；不要把快照误读为读心结论、必然信念/意图、情绪定性、信任度、亲近度、好感度、声誉排名或人格标签。Belief/Desire/Intention/Emotion 是空假设槽位，不从单条行为证据推断；反例修订属于进程内派生视图，不新增他者磁盘家族，重启只从已持久化 Relational 支持证据重建。关系权重只进入 `Observe` / `RequestConfirmation`，不放宽 ActionGate、WorldBoundary、沙箱二次门、M30 躯体保护或威胁处置；社会镜映、评价来源分级、冲突仲裁和自我校准留 M37。
+
 ## 14. M25 自主闭环 soak 运维
 
 ### 14.1 运行入口
