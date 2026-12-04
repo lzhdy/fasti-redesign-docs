@@ -84,10 +84,11 @@ pub use growth_registry::{
     CapabilityDomain, CapabilityRegistrationRequest, CapabilityStatus, ContextAuditClass,
     CorrectionChannel, CorrectionImpact, CorrectionStage, CorrectionTrigger, GrowthCapabilityEntry,
     GrowthCorrectionEvent, GrowthCorrectionProposalRequest, GrowthObservationRequest,
-    GrowthObservationSample, GrowthRegistry, GrowthRegistryError, ObservationResult,
-    PlasticityProfile, PlasticityWindowState, ProvenanceVersionBundle, GROWTH_AUDIT_CLASS_COUNT,
-    GROWTH_DOMAIN_COUNT, GROWTH_TRIGGER_COUNT, MAX_GROWTH_CAPABILITIES, MAX_GROWTH_EVIDENCE_REFS,
-    MAX_GROWTH_OBSERVATION_SAMPLES, MIN_SLOW_VALIDATION_SAMPLES, MIN_SLOW_WINDOWED_SAMPLES,
+    GrowthObservationSample, GrowthRegistrationRecord, GrowthRegistry, GrowthRegistryError,
+    ObservationResult, PlasticityProfile, PlasticityWindowState, ProvenanceVersionBundle,
+    GROWTH_AUDIT_CLASS_COUNT, GROWTH_DOMAIN_COUNT, GROWTH_TRIGGER_COUNT, MAX_GROWTH_CAPABILITIES,
+    MAX_GROWTH_EVIDENCE_REFS, MAX_GROWTH_OBSERVATION_SAMPLES, MIN_SLOW_VALIDATION_SAMPLES,
+    MIN_SLOW_WINDOWED_SAMPLES,
 };
 pub use l6_coordinator::{
     L6CallBudget, L6CallDecision, L6CallReport, L6CircuitState, L6DegradationPosture,

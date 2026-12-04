@@ -710,7 +710,7 @@ impl MemoryStorePort for InvalidRestoreStore {
 
 #[test]
 fn failed_restore_keeps_hot_memory_and_social_mirror_revision_layer() {
-    let mut runtime = Runtime::with_store(32, 256, 32, InvalidRestoreStore);
+    let mut runtime = Runtime::with_plain_store(32, 256, 32, InvalidRestoreStore);
     let event = runtime
         .inject_world_envelope(WorldInputRequest::other(23, 0.0, 602, 77))
         .unwrap();

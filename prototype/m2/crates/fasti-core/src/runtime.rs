@@ -43,7 +43,9 @@ use crate::goal::{
 };
 use crate::goal_store::{GoalStorePort, InMemoryGoalStore};
 use crate::growth_registry::{
-    CapabilityRegistrationRequest, GrowthCapabilityEntry, GrowthRegistry, GrowthRegistryError,
+    CapabilityDomain, CapabilityRegistrationRequest, GrowthCapabilityEntry, GrowthCorrectionEvent,
+    GrowthCorrectionProposalRequest, GrowthObservationRequest, GrowthObservationSample,
+    GrowthRegistry, GrowthRegistryError,
 };
 use crate::l6_coordinator::{
     L6CallBudget, L6CallDecision, L6CallReport, L6CircuitState, L6DegradationPosture,
@@ -389,7 +391,10 @@ impl Runtime {
     }
 }
 
-impl<S: MemoryStorePort> Runtime<S, InMemoryGoalStore, InMemoryLearningStore> {
+#[allow(private_bounds)]
+impl<S: MemoryStorePort + RuntimeStableMemoryPort>
+    Runtime<S, InMemoryGoalStore, InMemoryLearningStore>
+{
     pub fn with_store(
         bus_capacity: usize,
         audit_capacity: usize,
@@ -406,7 +411,8 @@ impl<S: MemoryStorePort> Runtime<S, InMemoryGoalStore, InMemoryLearningStore> {
     }
 }
 
-impl<S: MemoryStorePort, G: GoalStorePort>
+#[allow(private_bounds)]
+impl<S: MemoryStorePort + RuntimeStableMemoryPort, G: GoalStorePort>
     Runtime<S, G, InMemoryLearningStore, PlaceholderL6ModelPort>
 {
     pub fn with_stores(
@@ -427,7 +433,8 @@ impl<S: MemoryStorePort, G: GoalStorePort>
     }
 }
 
-impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort>
+#[allow(private_bounds)]
+impl<S: MemoryStorePort + RuntimeStableMemoryPort, G: GoalStorePort, L: LearningStorePort>
     Runtime<S, G, L, PlaceholderL6ModelPort>
 {
     pub fn with_all_stores(
@@ -437,6 +444,31 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort>
         memory_store: S,
         goal_store: G,
         learning_store: L,
+    ) -> Self {
+        let restored_growth = memory_store.runtime_growth_registry().clone();
+        Self::new_with_growth(
+            bus_capacity,
+            audit_capacity,
+            memory_capacity,
+            memory_store,
+            goal_store,
+            learning_store,
+            restored_growth,
+        )
+    }
+}
+
+impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort>
+    Runtime<S, G, L, PlaceholderL6ModelPort>
+{
+    pub(crate) fn new_with_growth(
+        bus_capacity: usize,
+        audit_capacity: usize,
+        memory_capacity: usize,
+        memory_store: S,
+        goal_store: G,
+        learning_store: L,
+        growth: GrowthRegistry,
     ) -> Self {
         let (publisher, subscriber) = bounded_channel(bus_capacity);
         Runtime {
@@ -477,8 +509,29 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort>
             l6: L6RuntimeCoordinator::new(),
             promotion_event_seqs: BTreeMap::new(),
             language: LanguageRuntimeSession::new(),
-            growth: GrowthRegistry::new(),
+            growth,
         }
+    }
+}
+
+impl<S: MemoryStorePort>
+    Runtime<S, InMemoryGoalStore, InMemoryLearningStore, PlaceholderL6ModelPort>
+{
+    pub fn with_plain_store(
+        bus_capacity: usize,
+        audit_capacity: usize,
+        memory_capacity: usize,
+        memory_store: S,
+    ) -> Self {
+        Runtime::new_with_growth(
+            bus_capacity,
+            audit_capacity,
+            memory_capacity,
+            memory_store,
+            InMemoryGoalStore::new(DEFAULT_GOAL_HISTORY_CAPACITY),
+            InMemoryLearningStore::new(),
+            GrowthRegistry::new(),
+        )
     }
 }
 
@@ -625,17 +678,6 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
 
     pub fn growth_registry(&self) -> &GrowthRegistry {
         &self.growth
-    }
-
-    /// Runtime-only authoritative registration entry. Public callers and leaf
-    /// modules cannot hold a writable growth registry handle. The production
-    /// Runtime loop does not call this narrow gate until later M42b wiring.
-    #[allow(dead_code)]
-    pub(crate) fn register_growth_candidate(
-        &mut self,
-        request: CapabilityRegistrationRequest,
-    ) -> Result<GrowthCapabilityEntry, GrowthRegistryError> {
-        self.growth.register_capability(request)
     }
 
     pub fn self_model_snapshot(&self) -> SelfModelSnapshot {
@@ -1049,7 +1091,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
     }
 }
 
-#[allow(private_bounds)]
+#[allow(private_bounds, dead_code)]
 impl<
         S: MemoryStorePort + RuntimeStableMemoryPort,
         G: GoalStorePort,
@@ -1057,6 +1099,125 @@ impl<
         M: L6ModelPort,
     > Runtime<S, G, L, M>
 {
+    fn commit_growth<T>(
+        &mut self,
+        mutate: impl FnOnce(&mut GrowthRegistry) -> Result<T, GrowthRegistryError>,
+    ) -> Result<T, GrowthRegistryError> {
+        let snapshot = self.growth.clone();
+        let result = mutate(&mut self.growth);
+        match result {
+            Ok(value) => match self
+                .memory_store
+                .replace_runtime_growth_registry(&self.growth)
+            {
+                Ok(()) => Ok(value),
+                Err(_) => {
+                    self.growth = snapshot;
+                    Err(GrowthRegistryError::PersistenceFailed)
+                }
+            },
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn register_growth_candidate(
+        &mut self,
+        request: CapabilityRegistrationRequest,
+    ) -> Result<GrowthCapabilityEntry, GrowthRegistryError> {
+        self.commit_growth(|growth| growth.register_capability(request))
+    }
+
+    pub(crate) fn add_growth_observation(
+        &mut self,
+        domain: CapabilityDomain,
+        capability_token: u32,
+        request: GrowthObservationRequest,
+    ) -> Result<GrowthObservationSample, GrowthRegistryError> {
+        self.commit_growth(|growth| growth.add_observation(domain, capability_token, request))
+    }
+
+    pub(crate) fn collect_growth_evidence(
+        &mut self,
+        event_seq: u64,
+        evidence_refs: Vec<u64>,
+        at_ns: u64,
+    ) -> Result<GrowthCorrectionEvent, GrowthRegistryError> {
+        self.commit_growth(|growth| growth.collect_evidence(event_seq, evidence_refs, at_ns))
+    }
+
+    pub(crate) fn begin_growth_validation(
+        &mut self,
+        event_seq: u64,
+        at_ns: u64,
+    ) -> Result<GrowthCorrectionEvent, GrowthRegistryError> {
+        self.commit_growth(|growth| growth.begin_validation(event_seq, at_ns))
+    }
+
+    pub(crate) fn accept_growth_correction(
+        &mut self,
+        event_seq: u64,
+        at_ns: u64,
+    ) -> Result<GrowthCorrectionEvent, GrowthRegistryError> {
+        self.commit_growth(|growth| growth.accept_correction(event_seq, at_ns))
+    }
+
+    pub(crate) fn propose_growth_correction(
+        &mut self,
+        domain: CapabilityDomain,
+        capability_token: u32,
+        request: GrowthCorrectionProposalRequest,
+    ) -> Result<GrowthCorrectionEvent, GrowthRegistryError> {
+        self.commit_growth(|growth| growth.propose_correction(domain, capability_token, request))
+    }
+
+    pub(crate) fn counter_growth_correction(
+        &mut self,
+        event_seq: u64,
+        evidence_refs: Vec<u64>,
+        at_ns: u64,
+    ) -> Result<GrowthCorrectionEvent, GrowthRegistryError> {
+        self.commit_growth(|growth| growth.counter_correction(event_seq, evidence_refs, at_ns))
+    }
+
+    pub(crate) fn rollback_growth_correction(
+        &mut self,
+        domain: CapabilityDomain,
+        capability_token: u32,
+        base_seq: u64,
+        at_ns: u64,
+    ) -> Result<GrowthCorrectionEvent, GrowthRegistryError> {
+        self.commit_growth(|growth| {
+            growth.rollback_correction(domain, capability_token, base_seq, at_ns)
+        })
+    }
+
+    pub(crate) fn hold_growth_correction(
+        &mut self,
+        domain: CapabilityDomain,
+        capability_token: u32,
+        at_ns: u64,
+    ) -> Result<GrowthCorrectionEvent, GrowthRegistryError> {
+        self.commit_growth(|growth| growth.hold_correction(domain, capability_token, at_ns))
+    }
+
+    pub(crate) fn reject_growth_correction(
+        &mut self,
+        domain: CapabilityDomain,
+        capability_token: u32,
+        at_ns: u64,
+    ) -> Result<GrowthCorrectionEvent, GrowthRegistryError> {
+        self.commit_growth(|growth| growth.reject_correction(domain, capability_token, at_ns))
+    }
+
+    pub(crate) fn expire_growth_entry(
+        &mut self,
+        domain: CapabilityDomain,
+        capability_token: u32,
+        at_ns: u64,
+    ) -> Result<GrowthCorrectionEvent, GrowthRegistryError> {
+        self.commit_growth(|growth| growth.expire_entry(domain, capability_token, at_ns))
+    }
+
     pub fn memory_provenance_events(&self) -> Vec<StableProvenanceEvent> {
         self.memory_store.runtime_provenance_events()
     }
@@ -4805,6 +4966,103 @@ mod tests {
             runtime.growth_view()
         };
         assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn runtime_growth_journal_persists_and_two_restarts_match() {
+        let path =
+            std::env::temp_dir().join(format!("m42c-runtime-growth-{}.fasti", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let expected;
+        {
+            let store = crate::ports::FileMemoryStore::new(&path).unwrap();
+            let mut runtime = Runtime::with_store(16, 64, 16, store);
+            runtime
+                .register_growth_candidate(growth_registration_request())
+                .unwrap();
+            runtime
+                .collect_growth_evidence(1, vec![401], 2_000)
+                .unwrap();
+            runtime
+                .add_growth_observation(
+                    CapabilityDomain::Skill,
+                    201,
+                    crate::growth_registry::GrowthObservationRequest {
+                        task_code: 12,
+                        condition_code: 3,
+                        versions: ProvenanceVersionBundle {
+                            schema_version: GROWTH_REGISTRY_SCHEMA_VERSION,
+                            protocol_version: 1,
+                            prompt_version: 1,
+                            model_version: 1,
+                            eval_set_version: 1,
+                            snapshot_fingerprint: 42,
+                        },
+                        evidence_refs: vec![402],
+                        result: crate::growth_registry::ObservationResult::Success,
+                        error_code: 0,
+                        recurrence_ref: 0,
+                        migration_ref: 0,
+                        observed_at_ns: 3_000,
+                    },
+                )
+                .unwrap();
+            expected = runtime.growth_registry().clone();
+        }
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.lines().any(|line| line.starts_with("R,")));
+        assert!(raw.lines().any(|line| line.starts_with("G,")));
+        assert!(raw.lines().any(|line| line.starts_with("S,")));
+
+        let first_store = crate::ports::FileMemoryStore::new(&path).unwrap();
+        let first = Runtime::with_store(16, 64, 16, first_store);
+        let second_store = crate::ports::FileMemoryStore::new(&path).unwrap();
+        let second = Runtime::with_store(16, 64, 16, second_store);
+        assert_eq!(*first.growth_registry(), expected);
+        assert_eq!(first.growth_registry(), second.growth_registry());
+        assert_eq!(first.growth_view(), second.growth_view());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn runtime_growth_persistence_failure_rolls_back_memory_projection() {
+        for mode in [
+            crate::ports::FaultMode::Unavailable,
+            crate::ports::FaultMode::Corrupted,
+            crate::ports::FaultMode::Timeout,
+            crate::ports::FaultMode::PartialWrite,
+        ] {
+            let mut runtime =
+                Runtime::with_store(16, 64, 16, crate::ports::FaultingStore::new(mode));
+            assert_eq!(
+                runtime
+                    .register_growth_candidate(growth_registration_request())
+                    .err(),
+                Some(GrowthRegistryError::PersistenceFailed)
+            );
+            assert!(runtime.growth_registry().is_empty());
+            assert_eq!(runtime.growth_registry().event_len(), 0);
+        }
+
+        let path =
+            std::env::temp_dir().join(format!("m42c-runtime-atomic-{}.fasti", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut store = crate::ports::FileMemoryStore::new(&path).unwrap();
+        store.inject_atomic_replace_failure();
+        let mut runtime = Runtime::with_store(16, 64, 16, store);
+        assert_eq!(
+            runtime
+                .register_growth_candidate(growth_registration_request())
+                .err(),
+            Some(GrowthRegistryError::PersistenceFailed)
+        );
+        assert!(runtime.growth_registry().is_empty());
+        if path.exists() {
+            let raw = std::fs::read_to_string(&path).unwrap();
+            assert!(!raw.lines().any(|line| line.starts_with("R,")));
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

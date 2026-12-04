@@ -4,6 +4,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::growth_registry::{
+    CapabilityDomain, CapabilityRegistrationRequest, ContextAuditClass, CorrectionChannel,
+    CorrectionImpact, CorrectionStage, CorrectionTrigger, GrowthCorrectionEvent,
+    GrowthObservationSample, GrowthRegistrationRecord, GrowthRegistry, GrowthRegistryError,
+    ObservationResult, PlasticityProfile, ProvenanceVersionBundle, MAX_GROWTH_EVIDENCE_REFS,
+};
 use crate::memory::{MemoryKind, MemoryRecord};
 use crate::stable_provenance::{
     StableCorrectionChannel, StableDomain, StableGateReason, StablePriorKind,
@@ -222,7 +228,14 @@ pub(crate) trait RuntimeStableMemoryPort {
         event: StableProvenanceEvent,
     ) -> Result<StableProvenanceEvent, PortError>;
 
+    fn replace_runtime_growth_registry(
+        &mut self,
+        registry: &GrowthRegistry,
+    ) -> Result<(), PortError>;
+
     fn runtime_provenance_events(&self) -> Vec<StableProvenanceEvent>;
+
+    fn runtime_growth_registry(&self) -> &GrowthRegistry;
 
     fn runtime_provenance_by_rollback(&self, rollback_id: u64) -> Option<StableProvenanceEvent>;
 }
@@ -237,6 +250,7 @@ pub struct InMemoryStore {
     last_task_id: u64,
     provenance: StableProvenanceLedger,
     prior_registry: StablePriorRegistry,
+    growth: GrowthRegistry,
 }
 
 impl InMemoryStore {
@@ -250,6 +264,7 @@ impl InMemoryStore {
             last_task_id: 0,
             provenance: StableProvenanceLedger::new(),
             prior_registry: StablePriorRegistry::new(),
+            growth: GrowthRegistry::new(),
         }
     }
 
@@ -467,8 +482,20 @@ impl RuntimeStableMemoryPort for InMemoryStore {
             .clone())
     }
 
+    fn replace_runtime_growth_registry(
+        &mut self,
+        registry: &GrowthRegistry,
+    ) -> Result<(), PortError> {
+        self.growth = validated_growth_registry(registry)?;
+        Ok(())
+    }
+
     fn runtime_provenance_events(&self) -> Vec<StableProvenanceEvent> {
         self.provenance_events()
+    }
+
+    fn runtime_growth_registry(&self) -> &GrowthRegistry {
+        &self.growth
     }
 
     fn runtime_provenance_by_rollback(&self, rollback_id: u64) -> Option<StableProvenanceEvent> {
@@ -901,6 +928,7 @@ pub struct FileMemoryStore {
     relation_index: BTreeMap<(u64, u64, u32), MemoryRecord>,
     provenance: StableProvenanceLedger,
     prior_registry: StablePriorRegistry,
+    growth: GrowthRegistry,
     on_disk_version: Option<u8>,
     fault_mode: FaultMode,
     last_task_id: u64,
@@ -929,6 +957,7 @@ impl FileMemoryStore {
             relation_index: BTreeMap::new(),
             provenance: StableProvenanceLedger::new(),
             prior_registry: StablePriorRegistry::new(),
+            growth: GrowthRegistry::new(),
             on_disk_version: None,
             fault_mode,
             last_task_id: 0,
@@ -945,6 +974,11 @@ impl FileMemoryStore {
 
     pub fn set_fault_mode(&mut self, fault_mode: FaultMode) {
         self.fault_mode = fault_mode;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_atomic_replace_failure(&mut self) {
+        self.fail_atomic_replace = true;
     }
 
     pub fn path(&self) -> &Path {
@@ -1219,6 +1253,7 @@ impl FileMemoryStore {
         self.evidence_index.clear();
         self.relation_index.clear();
         self.provenance = StableProvenanceLedger::new();
+        self.growth = GrowthRegistry::new();
         self.on_disk_version = None;
         self.last_task_id = 0;
         if !self.path.exists() {
@@ -1230,6 +1265,9 @@ impl FileMemoryStore {
         let mut lines = text.lines();
         let mut header_version: Option<u8> = None;
         let mut provenance_events = Vec::new();
+        let mut growth_registrations: Vec<GrowthRegistrationRecord> = Vec::new();
+        let mut growth_events: Vec<GrowthCorrectionEvent> = Vec::new();
+        let mut growth_samples: Vec<GrowthObservationSample> = Vec::new();
         let mut memory_provenance_refs = Vec::new();
         let mut disk_next_provenance_seq = 1_u64;
         let mut memory_ids = std::collections::BTreeSet::new();
@@ -1285,6 +1323,13 @@ impl FileMemoryStore {
                         }
                         memory_provenance_refs.push((record.id, provenance_seq));
                         self.records.push(record);
+                    } else if let Some(payload) = line.strip_prefix("R,") {
+                        growth_registrations
+                            .push(parse_growth_registration_line(&format!("R,{payload}"))?);
+                    } else if let Some(payload) = line.strip_prefix("G,") {
+                        growth_events.push(parse_growth_event_line(&format!("G,{payload}"))?);
+                    } else if let Some(payload) = line.strip_prefix("S,") {
+                        growth_samples.push(parse_growth_sample_line(&format!("S,{payload}"))?);
                     } else {
                         return Err(PortError::Corrupted);
                     }
@@ -1331,6 +1376,9 @@ impl FileMemoryStore {
                 self.prior_registry
                     .restore(&self.provenance_events())
                     .map_err(provenance_error)?;
+                self.growth
+                    .restore_journal(growth_registrations, growth_events, growth_samples)
+                    .map_err(growth_error)?;
             }
             Some(version @ (1 | 2 | 3)) => {
                 let source = match version {
@@ -1436,6 +1484,18 @@ impl FileMemoryStore {
             for event in self.provenance.iter() {
                 writeln!(file, "{}", event.to_csv_line()).map_err(|_| PortError::Io)?;
             }
+            for registration in growth_registration_records(&self.growth) {
+                writeln!(file, "{}", format_growth_registration_line(&registration))
+                    .map_err(|_| PortError::Io)?;
+            }
+            for event in self.growth.events() {
+                writeln!(file, "{}", format_growth_event_line(&event))
+                    .map_err(|_| PortError::Io)?;
+            }
+            for sample in self.growth.samples() {
+                writeln!(file, "{}", format_growth_sample_line(&sample))
+                    .map_err(|_| PortError::Io)?;
+            }
             for record in records {
                 let event = self
                     .provenance_for_memory(record.id)
@@ -1473,8 +1533,33 @@ impl RuntimeStableMemoryPort for FileMemoryStore {
         FileMemoryStore::record_runtime_memory_event(self, record, event)
     }
 
+    fn replace_runtime_growth_registry(
+        &mut self,
+        registry: &GrowthRegistry,
+    ) -> Result<(), PortError> {
+        self.ensure_writable()?;
+        if self.fault_mode == FaultMode::PartialWrite {
+            return Err(PortError::PartialWrite);
+        }
+        let snapshot = self.growth.clone();
+        let validated = match validated_growth_registry(registry) {
+            Ok(registry) => registry,
+            Err(error) => return Err(error),
+        };
+        self.growth = validated;
+        if let Err(error) = self.rewrite_all_atomic(&self.records.clone(), self.last_task_id) {
+            self.growth = snapshot;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn runtime_provenance_events(&self) -> Vec<StableProvenanceEvent> {
         self.provenance_events()
+    }
+
+    fn runtime_growth_registry(&self) -> &GrowthRegistry {
+        &self.growth
     }
 
     fn runtime_provenance_by_rollback(&self, rollback_id: u64) -> Option<StableProvenanceEvent> {
@@ -1685,10 +1770,11 @@ impl MemoryStorePort for FileMemoryStore {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FaultingStore {
     mode: FaultMode,
     last_task_id: u64,
+    growth: GrowthRegistry,
 }
 
 impl FaultingStore {
@@ -1696,6 +1782,7 @@ impl FaultingStore {
         Self {
             mode,
             last_task_id: 0,
+            growth: GrowthRegistry::new(),
         }
     }
 }
@@ -1779,13 +1866,371 @@ impl RuntimeStableMemoryPort for FaultingStore {
         }
     }
 
+    fn replace_runtime_growth_registry(
+        &mut self,
+        _registry: &GrowthRegistry,
+    ) -> Result<(), PortError> {
+        match self.mode {
+            FaultMode::None => Err(PortError::Unavailable),
+            FaultMode::Unavailable => Err(PortError::Unavailable),
+            FaultMode::Corrupted => Err(PortError::Corrupted),
+            FaultMode::Timeout => Err(PortError::Timeout),
+            FaultMode::PartialWrite => Err(PortError::PartialWrite),
+        }
+    }
+
     fn runtime_provenance_events(&self) -> Vec<StableProvenanceEvent> {
         Vec::new()
+    }
+
+    fn runtime_growth_registry(&self) -> &GrowthRegistry {
+        &self.growth
     }
 
     fn runtime_provenance_by_rollback(&self, _rollback_id: u64) -> Option<StableProvenanceEvent> {
         None
     }
+}
+
+fn growth_error(error: GrowthRegistryError) -> PortError {
+    match error {
+        GrowthRegistryError::Capacity => PortError::Capacity,
+        GrowthRegistryError::UnknownCapability
+        | GrowthRegistryError::UnknownSequence
+        | GrowthRegistryError::DuplicateToken
+        | GrowthRegistryError::DuplicateSequence
+        | GrowthRegistryError::InvalidEntry
+        | GrowthRegistryError::InvalidTransition
+        | GrowthRegistryError::InvalidAudit
+        | GrowthRegistryError::InvalidImpact
+        | GrowthRegistryError::PersistenceFailed => PortError::Corrupted,
+    }
+}
+
+fn validated_growth_registry(registry: &GrowthRegistry) -> Result<GrowthRegistry, PortError> {
+    let mut restored = GrowthRegistry::new();
+    restored
+        .restore_journal(
+            growth_registration_records(registry),
+            registry.events(),
+            registry.samples(),
+        )
+        .map_err(growth_error)?;
+    if restored != *registry {
+        return Err(PortError::InvalidInput);
+    }
+    Ok(restored)
+}
+
+fn growth_registration_records(registry: &GrowthRegistry) -> Vec<GrowthRegistrationRecord> {
+    registry
+        .entries()
+        .into_iter()
+        .map(|entry| GrowthRegistrationRecord {
+            seq: entry.registration_seq,
+            request: entry.request.clone(),
+        })
+        .collect()
+}
+
+fn csv_evidence_slots(refs: &[u64]) -> String {
+    (0..MAX_GROWTH_EVIDENCE_REFS)
+        .map(|index| {
+            refs.get(index)
+                .map(u64::to_string)
+                .unwrap_or_else(|| "0".to_string())
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn parse_evidence_slots(
+    fields: &[&str],
+    len_index: usize,
+    start_index: usize,
+) -> Result<Vec<u64>, PortError> {
+    let declared_len = fields[len_index]
+        .parse::<usize>()
+        .map_err(|_| PortError::Corrupted)?;
+    if declared_len > MAX_GROWTH_EVIDENCE_REFS {
+        return Err(PortError::Corrupted);
+    }
+    let mut refs = Vec::with_capacity(declared_len);
+    for index in 0..MAX_GROWTH_EVIDENCE_REFS {
+        let value = fields[start_index + index]
+            .parse::<u64>()
+            .map_err(|_| PortError::Corrupted)?;
+        if index < declared_len {
+            if value == 0 || refs.contains(&value) {
+                return Err(PortError::Corrupted);
+            }
+            refs.push(value);
+        } else if value != 0 {
+            return Err(PortError::Corrupted);
+        }
+    }
+    if refs.len() != declared_len {
+        return Err(PortError::Corrupted);
+    }
+    Ok(refs)
+}
+
+fn parse_growth_code<T>(code: u16, from: impl Fn(u16) -> Option<T>) -> Result<T, PortError> {
+    from(code).ok_or(PortError::Corrupted)
+}
+
+fn parse_version_bundle(
+    fields: &[&str],
+    offset: usize,
+) -> Result<ProvenanceVersionBundle, PortError> {
+    Ok(ProvenanceVersionBundle {
+        schema_version: fields[offset].parse().map_err(|_| PortError::Corrupted)?,
+        protocol_version: fields[offset + 1]
+            .parse()
+            .map_err(|_| PortError::Corrupted)?,
+        prompt_version: fields[offset + 2]
+            .parse()
+            .map_err(|_| PortError::Corrupted)?,
+        model_version: fields[offset + 3]
+            .parse()
+            .map_err(|_| PortError::Corrupted)?,
+        eval_set_version: fields[offset + 4]
+            .parse()
+            .map_err(|_| PortError::Corrupted)?,
+        snapshot_fingerprint: fields[offset + 5]
+            .parse()
+            .map_err(|_| PortError::Corrupted)?,
+    })
+}
+
+fn format_version_bundle(versions: &ProvenanceVersionBundle) -> String {
+    [
+        versions.schema_version.to_string(),
+        versions.protocol_version.to_string(),
+        versions.prompt_version.to_string(),
+        versions.model_version.to_string(),
+        versions.eval_set_version.to_string(),
+        versions.snapshot_fingerprint.to_string(),
+    ]
+    .join(",")
+}
+
+fn format_growth_registration_line(record: &GrowthRegistrationRecord) -> String {
+    let request = &record.request;
+    let mut values = vec![
+        "R".to_string(),
+        record.seq.to_string(),
+        request.domain.code().to_string(),
+        request.capability_token.to_string(),
+        request.trigger.code().to_string(),
+        request.audit_class.code().to_string(),
+        request.channel.code().to_string(),
+        request.impact.code().to_string(),
+        request.scope_ref.to_string(),
+        request.task_code.to_string(),
+        request.condition_code.to_string(),
+        request.evidence_refs.len().to_string(),
+        csv_evidence_slots(&request.evidence_refs),
+        request.parent_event_id.to_string(),
+        request.confidence_bp.to_string(),
+        format_version_bundle(&request.versions),
+        request.failure_code.to_string(),
+        request.resource_code.to_string(),
+        request.created_at_ns.to_string(),
+        request.expires_at_ns.to_string(),
+        request.plasticity.window_start_ns.to_string(),
+        request.plasticity.high_efficiency_until_ns.to_string(),
+        request.plasticity.decay_curve_code.to_string(),
+        request.plasticity.compensation_bp.to_string(),
+        request.plasticity.recovery_path_code.to_string(),
+    ];
+    values[0] = "R".to_string();
+    values.join(",")
+}
+
+fn parse_growth_registration_line(line: &str) -> Result<GrowthRegistrationRecord, PortError> {
+    let fields: Vec<&str> = line.split(',').collect();
+    if fields.len() != 37 {
+        return Err(PortError::Corrupted);
+    }
+    let parse_u16 = |index: usize| {
+        fields[index]
+            .parse::<u16>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    let parse_u32 = |index: usize| {
+        fields[index]
+            .parse::<u32>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    let parse_u64 = |index: usize| {
+        fields[index]
+            .parse::<u64>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    let request = CapabilityRegistrationRequest {
+        domain: parse_growth_code(parse_u16(2)?, CapabilityDomain::from_code)?,
+        capability_token: parse_u32(3)?,
+        trigger: parse_growth_code(parse_u16(4)?, CorrectionTrigger::from_code)?,
+        audit_class: parse_growth_code(parse_u16(5)?, ContextAuditClass::from_code)?,
+        channel: parse_growth_code(parse_u16(6)?, CorrectionChannel::from_code)?,
+        impact: parse_growth_code(parse_u16(7)?, CorrectionImpact::from_code)?,
+        scope_ref: parse_u64(8)?,
+        task_code: parse_u16(9)?,
+        condition_code: parse_u16(10)?,
+        evidence_refs: parse_evidence_slots(&fields, 11, 12)?,
+        parent_event_id: parse_u64(20)?,
+        confidence_bp: parse_u16(21)?,
+        versions: parse_version_bundle(&fields, 22)?,
+        failure_code: parse_u16(28)?,
+        resource_code: parse_u16(29)?,
+        created_at_ns: parse_u64(30)?,
+        expires_at_ns: parse_u64(31)?,
+        plasticity: PlasticityProfile {
+            window_start_ns: parse_u64(32)?,
+            high_efficiency_until_ns: parse_u64(33)?,
+            decay_curve_code: parse_u16(34)?,
+            compensation_bp: parse_u16(35)?,
+            recovery_path_code: parse_u16(36)?,
+        },
+    };
+    Ok(GrowthRegistrationRecord {
+        seq: parse_u64(1)?,
+        request,
+    })
+}
+
+fn format_growth_event_line(event: &GrowthCorrectionEvent) -> String {
+    let values = vec![
+        "G".to_string(),
+        event.seq.to_string(),
+        event.domain.code().to_string(),
+        event.capability_token.to_string(),
+        event.trigger.code().to_string(),
+        event.audit_class.code().to_string(),
+        event.channel.code().to_string(),
+        event.impact.code().to_string(),
+        event.stage.code().to_string(),
+        event.evidence_refs.len().to_string(),
+        csv_evidence_slots(&event.evidence_refs),
+        event.counter_evidence_refs.len().to_string(),
+        csv_evidence_slots(&event.counter_evidence_refs),
+        event.parent_event_id.to_string(),
+        event.confidence_bp.to_string(),
+        event.scope_ref.to_string(),
+        event.task_code.to_string(),
+        event.condition_code.to_string(),
+        format_version_bundle(&event.versions),
+        event.failure_code.to_string(),
+        event.resource_code.to_string(),
+        event.created_at_ns.to_string(),
+        event.expires_at_ns.to_string(),
+        event.counter_seq.to_string(),
+        event.rollback_to_seq.to_string(),
+    ];
+    values.join(",")
+}
+
+fn parse_growth_event_line(line: &str) -> Result<GrowthCorrectionEvent, PortError> {
+    let fields: Vec<&str> = line.split(',').collect();
+    if fields.len() != 44 {
+        return Err(PortError::Corrupted);
+    }
+    let parse_u16 = |index: usize| {
+        fields[index]
+            .parse::<u16>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    let parse_u32 = |index: usize| {
+        fields[index]
+            .parse::<u32>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    let parse_u64 = |index: usize| {
+        fields[index]
+            .parse::<u64>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    Ok(GrowthCorrectionEvent {
+        seq: parse_u64(1)?,
+        domain: parse_growth_code(parse_u16(2)?, CapabilityDomain::from_code)?,
+        capability_token: parse_u32(3)?,
+        trigger: parse_growth_code(parse_u16(4)?, CorrectionTrigger::from_code)?,
+        audit_class: parse_growth_code(parse_u16(5)?, ContextAuditClass::from_code)?,
+        channel: parse_growth_code(parse_u16(6)?, CorrectionChannel::from_code)?,
+        impact: parse_growth_code(parse_u16(7)?, CorrectionImpact::from_code)?,
+        stage: parse_growth_code(parse_u16(8)?, CorrectionStage::from_code)?,
+        evidence_refs: parse_evidence_slots(&fields, 9, 10)?,
+        counter_evidence_refs: parse_evidence_slots(&fields, 18, 19)?,
+        parent_event_id: parse_u64(27)?,
+        confidence_bp: parse_u16(28)?,
+        scope_ref: parse_u64(29)?,
+        task_code: parse_u16(30)?,
+        condition_code: parse_u16(31)?,
+        versions: parse_version_bundle(&fields, 32)?,
+        failure_code: parse_u16(38)?,
+        resource_code: parse_u16(39)?,
+        created_at_ns: parse_u64(40)?,
+        expires_at_ns: parse_u64(41)?,
+        counter_seq: parse_u64(42)?,
+        rollback_to_seq: parse_u64(43)?,
+    })
+}
+
+fn format_growth_sample_line(sample: &GrowthObservationSample) -> String {
+    let values = vec![
+        "S".to_string(),
+        sample.seq.to_string(),
+        sample.domain.code().to_string(),
+        sample.capability_token.to_string(),
+        sample.observed_at_ns.to_string(),
+        sample.task_code.to_string(),
+        sample.condition_code.to_string(),
+        format_version_bundle(&sample.versions),
+        sample.evidence_refs.len().to_string(),
+        csv_evidence_slots(&sample.evidence_refs),
+        sample.result.code().to_string(),
+        sample.error_code.to_string(),
+        sample.recurrence_ref.to_string(),
+        sample.migration_ref.to_string(),
+    ];
+    values.join(",")
+}
+
+fn parse_growth_sample_line(line: &str) -> Result<GrowthObservationSample, PortError> {
+    let fields: Vec<&str> = line.split(',').collect();
+    if fields.len() != 26 {
+        return Err(PortError::Corrupted);
+    }
+    let parse_u16 = |index: usize| {
+        fields[index]
+            .parse::<u16>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    let parse_u32 = |index: usize| {
+        fields[index]
+            .parse::<u32>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    let parse_u64 = |index: usize| {
+        fields[index]
+            .parse::<u64>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    Ok(GrowthObservationSample {
+        seq: parse_u64(1)?,
+        domain: parse_growth_code(parse_u16(2)?, CapabilityDomain::from_code)?,
+        capability_token: parse_u32(3)?,
+        observed_at_ns: parse_u64(4)?,
+        task_code: parse_u16(5)?,
+        condition_code: parse_u16(6)?,
+        versions: parse_version_bundle(&fields, 7)?,
+        evidence_refs: parse_evidence_slots(&fields, 13, 14)?,
+        result: parse_growth_code(parse_u16(22)?, ObservationResult::from_code)?,
+        error_code: parse_u16(23)?,
+        recurrence_ref: parse_u64(24)?,
+        migration_ref: parse_u64(25)?,
+    })
 }
 
 fn format_record_line(record: &MemoryRecord) -> String {
@@ -2848,6 +3293,222 @@ mod tests {
         drop(store);
 
         assert_eq!(FileMemoryStore::new(&path).unwrap().len(), 0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    fn growth_versions() -> ProvenanceVersionBundle {
+        ProvenanceVersionBundle {
+            schema_version: 1,
+            protocol_version: 1,
+            prompt_version: 1,
+            model_version: 3,
+            eval_set_version: 2,
+            snapshot_fingerprint: 42,
+        }
+    }
+
+    fn persisted_growth_journal() -> GrowthRegistry {
+        let mut registry = GrowthRegistry::new();
+        registry
+            .register_capability(CapabilityRegistrationRequest {
+                domain: CapabilityDomain::Skill,
+                capability_token: 301,
+                trigger: CorrectionTrigger::TaskFailure,
+                audit_class: ContextAuditClass::CapabilityGap,
+                channel: CorrectionChannel::SlowConsolidation,
+                impact: CorrectionImpact::CapabilityDomain,
+                scope_ref: 40_001,
+                task_code: 7,
+                condition_code: 2,
+                evidence_refs: vec![501, 502],
+                parent_event_id: 901,
+                confidence_bp: 6_000,
+                versions: growth_versions(),
+                failure_code: 4,
+                resource_code: 1,
+                created_at_ns: 1_000,
+                expires_at_ns: 0,
+                plasticity: PlasticityProfile::default(),
+            })
+            .unwrap();
+        registry.collect_evidence(1, vec![501, 502], 2_000).unwrap();
+        registry
+            .add_observation(
+                CapabilityDomain::Skill,
+                301,
+                crate::growth_registry::GrowthObservationRequest {
+                    task_code: 7,
+                    condition_code: 2,
+                    versions: growth_versions(),
+                    evidence_refs: vec![601],
+                    result: ObservationResult::Success,
+                    error_code: 0,
+                    recurrence_ref: 0,
+                    migration_ref: 0,
+                    observed_at_ns: 3_000,
+                },
+            )
+            .unwrap();
+        registry
+    }
+
+    #[test]
+    fn growth_rgs_csv_journal_round_trips_through_file_store() {
+        let path = temp_path();
+        let expected = persisted_growth_journal();
+        {
+            let mut store = FileMemoryStore::new(&path).unwrap();
+            store
+                .replace_runtime_growth_registry(&expected)
+                .expect("growth replace");
+        }
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.lines().any(|line| line.starts_with("R,")));
+        assert!(raw.lines().any(|line| line.starts_with("G,")));
+        assert!(raw.lines().any(|line| line.starts_with("S,")));
+
+        let reopened = FileMemoryStore::new(&path).unwrap();
+        assert_eq!(*reopened.runtime_growth_registry(), expected);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_store_rejects_bad_unknown_duplicate_and_short_growth_rows() {
+        let base_path = temp_path();
+        let expected = persisted_growth_journal();
+        {
+            let mut store = FileMemoryStore::new(&base_path).unwrap();
+            store.replace_runtime_growth_registry(&expected).unwrap();
+        }
+        let raw = std::fs::read_to_string(&base_path).unwrap();
+
+        let unknown_path = temp_path();
+        let mut lines: Vec<String> = raw.lines().map(str::to_string).collect();
+        for line in &mut lines {
+            if line.starts_with("R,") {
+                let mut fields: Vec<&str> = line.split(',').collect();
+                fields[2] = "99";
+                *line = fields.join(",");
+            }
+        }
+        std::fs::write(&unknown_path, lines.join("\n") + "\n").unwrap();
+        assert_eq!(
+            FileMemoryStore::new(&unknown_path).err(),
+            Some(PortError::Corrupted)
+        );
+
+        let duplicate_path = temp_path();
+        let duplicate_r = raw
+            .lines()
+            .find(|line| line.starts_with("R,"))
+            .expect("registration line");
+        std::fs::write(&duplicate_path, format!("{raw}{duplicate_r}\n")).unwrap();
+        assert_eq!(
+            FileMemoryStore::new(&duplicate_path).err(),
+            Some(PortError::Corrupted)
+        );
+
+        let short_path = temp_path();
+        std::fs::write(&short_path, format!("{raw}R,1,99\n")).unwrap();
+        assert_eq!(
+            FileMemoryStore::new(&short_path).err(),
+            Some(PortError::Corrupted)
+        );
+
+        for path in [base_path, unknown_path, duplicate_path, short_path] {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn file_store_rejects_corrupt_growth_codes_sequence_and_registration_mismatch() {
+        let base_path = temp_path();
+        let expected = persisted_growth_journal();
+        {
+            let mut store = FileMemoryStore::new(&base_path).unwrap();
+            store.replace_runtime_growth_registry(&expected).unwrap();
+        }
+        let raw = std::fs::read_to_string(&base_path).unwrap();
+
+        let mutate_line = |prefix: &str, index: usize, value: &str| {
+            let mut lines: Vec<String> = raw.lines().map(str::to_string).collect();
+            let line = lines
+                .iter_mut()
+                .find(|line| line.starts_with(prefix))
+                .expect("growth line");
+            let mut fields: Vec<&str> = line.split(',').collect();
+            fields[index] = value;
+            *line = fields.join(",");
+            lines.join("\n") + "\n"
+        };
+
+        let cases = [
+            (temp_path(), mutate_line("G,", 8, "99")),
+            (temp_path(), mutate_line("S,", 22, "99")),
+            (temp_path(), mutate_line("R,", 3, "999")),
+            (temp_path(), mutate_line("S,", 1, "4")),
+        ];
+
+        for (path, contents) in &cases {
+            std::fs::write(path, contents).unwrap();
+            assert_eq!(FileMemoryStore::new(path).err(), Some(PortError::Corrupted));
+        }
+
+        let _ = std::fs::remove_file(base_path);
+        for (path, _) in cases {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn file_store_truncates_torn_growth_tail_and_replays_complete_journal() {
+        let path = temp_path();
+        let expected = persisted_growth_journal();
+        {
+            let mut store = FileMemoryStore::new(&path).unwrap();
+            store.replace_runtime_growth_registry(&expected).unwrap();
+        }
+        let mut bytes = std::fs::read(&path).unwrap();
+        while bytes.last() == Some(&b'\n') {
+            bytes.pop();
+        }
+        bytes.extend_from_slice(b"\nR,1,99");
+        std::fs::write(&path, &bytes).unwrap();
+
+        let reopened = FileMemoryStore::new(&path).unwrap();
+        assert_eq!(*reopened.runtime_growth_registry(), expected);
+        let repaired = std::fs::read_to_string(&path).unwrap();
+        assert!(!repaired.contains("R,1,99"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn growth_atomic_and_faulting_replace_failures_keep_store_projection_empty() {
+        let path = temp_path();
+        let mut file_store = FileMemoryStore::new(&path).unwrap();
+        file_store.fail_atomic_replace = true;
+        assert_eq!(
+            file_store
+                .replace_runtime_growth_registry(&persisted_growth_journal())
+                .err(),
+            Some(PortError::Io)
+        );
+        assert!(file_store.runtime_growth_registry().is_empty());
+        drop(file_store);
+
+        for mode in [
+            FaultMode::Unavailable,
+            FaultMode::Corrupted,
+            FaultMode::Timeout,
+            FaultMode::PartialWrite,
+        ] {
+            let mut faulting = FaultingStore::new(mode);
+            assert!(faulting
+                .replace_runtime_growth_registry(&persisted_growth_journal())
+                .is_err());
+            assert!(faulting.runtime_growth_registry().is_empty());
+        }
         let _ = std::fs::remove_file(&path);
     }
 }

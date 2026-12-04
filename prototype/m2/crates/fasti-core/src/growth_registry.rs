@@ -38,6 +38,7 @@ pub enum GrowthRegistryError {
     InvalidImpact = 6,
     DuplicateToken = 7,
     DuplicateSequence = 8,
+    PersistenceFailed = 9,
 }
 
 #[repr(u16)]
@@ -446,6 +447,12 @@ pub struct GrowthObservationSample {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrowthRegistrationRecord {
+    pub seq: u64,
+    pub request: CapabilityRegistrationRequest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GrowthCorrectionProposalRequest {
     pub trigger: CorrectionTrigger,
     pub audit_class: ContextAuditClass,
@@ -493,7 +500,7 @@ impl GrowthCapabilityEntry {
 }
 
 impl GrowthRegistry {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             next_seq: 1,
             entries: BTreeMap::new(),
@@ -641,25 +648,7 @@ impl GrowthRegistry {
             .checked_add(1)
             .ok_or(GrowthRegistryError::Capacity)?;
 
-        let is_migration =
-            request.migration_ref != 0 || request.task_code != entry.request.task_code;
-        let versions_match = versions_match(&entry.request.versions, &request.versions);
-
-        entry.sample_count = entry.sample_count.saturating_add(1);
-        if matches!(request.result, ObservationResult::Rejected) {
-            entry.counter_sample_count = entry.counter_sample_count.saturating_add(1);
-        }
-        if matches!(request.result, ObservationResult::Failure) && request.recurrence_ref != 0 {
-            entry.recurrence_count = entry.recurrence_count.saturating_add(1);
-        }
-        if is_migration {
-            entry.migration_sample_count = entry.migration_sample_count.saturating_add(1);
-        }
-        if versions_match {
-            entry.version_match_count = entry.version_match_count.saturating_add(1);
-        } else {
-            entry.version_mismatch_count = entry.version_mismatch_count.saturating_add(1);
-        }
+        apply_observation_metrics(entry, &sample);
         Ok(sample)
     }
 
@@ -1070,6 +1059,166 @@ impl GrowthRegistry {
         Ok(())
     }
 
+    pub fn restore_journal(
+        &mut self,
+        registrations: Vec<GrowthRegistrationRecord>,
+        events: Vec<GrowthCorrectionEvent>,
+        samples: Vec<GrowthObservationSample>,
+    ) -> Result<(), GrowthRegistryError> {
+        let mut restored = Self::new();
+        let mut registration_by_seq = BTreeMap::new();
+        for record in registrations {
+            validate_registration_request(&record.request)?;
+            if record.seq == 0
+                || registration_by_seq
+                    .insert(record.seq, record.clone())
+                    .is_some()
+            {
+                return Err(GrowthRegistryError::DuplicateSequence);
+            }
+            let key = (
+                record.request.domain.code(),
+                record.request.capability_token,
+            );
+            if restored.entries.contains_key(&key) {
+                return Err(GrowthRegistryError::DuplicateToken);
+            }
+            if restored.entries.len() >= MAX_GROWTH_CAPABILITIES {
+                return Err(GrowthRegistryError::Capacity);
+            }
+            restored.entries.insert(
+                key,
+                GrowthCapabilityEntry {
+                    request: record.request.clone(),
+                    status: CapabilityStatus::CandidateHeld,
+                    version: 1,
+                    sample_count: 0,
+                    counter_sample_count: 0,
+                    recurrence_count: 0,
+                    migration_sample_count: 0,
+                    version_match_count: 0,
+                    version_mismatch_count: 0,
+                    registration_seq: record.seq,
+                    latest_seq: record.seq,
+                    counter_seq: 0,
+                    rollback_to_seq: 0,
+                },
+            );
+        }
+
+        enum Replay {
+            Event(GrowthCorrectionEvent),
+            Sample(GrowthObservationSample),
+        }
+        let mut replay: Vec<Replay> = events
+            .into_iter()
+            .map(Replay::Event)
+            .chain(samples.into_iter().map(Replay::Sample))
+            .collect();
+        replay.sort_by_key(|item| match item {
+            Replay::Event(event) => event.seq,
+            Replay::Sample(sample) => sample.seq,
+        });
+
+        for item in replay {
+            match item {
+                Replay::Event(event) => {
+                    event.validate()?;
+                    let key = (event.domain.code(), event.capability_token);
+                    let entry = restored
+                        .entries
+                        .get(&key)
+                        .ok_or(GrowthRegistryError::UnknownCapability)?;
+                    let registration = registration_by_seq
+                        .get(&entry.registration_seq)
+                        .ok_or(GrowthRegistryError::UnknownSequence)?;
+                    if entry.registration_seq == event.seq {
+                        if event.stage != CorrectionStage::Triggered
+                            || !registration_matches_event(&registration.request, &event)
+                        {
+                            return Err(GrowthRegistryError::InvalidTransition);
+                        }
+                    } else {
+                        let base = restored
+                            .events
+                            .get(&entry.latest_seq)
+                            .ok_or(GrowthRegistryError::UnknownSequence)?;
+                        if base.domain != event.domain
+                            || base.capability_token != event.capability_token
+                            || !base.stage.can_transition(event.stage)
+                        {
+                            return Err(GrowthRegistryError::InvalidTransition);
+                        }
+                    }
+                    if restored.events.len() >= MAX_GROWTH_CORRECTION_EVENTS {
+                        return Err(GrowthRegistryError::Capacity);
+                    }
+                    let seq = event.seq;
+                    restored.record_event(event.clone())?;
+                    let entry = restored
+                        .entries
+                        .get_mut(&key)
+                        .ok_or(GrowthRegistryError::UnknownCapability)?;
+                    if seq != entry.registration_seq {
+                        entry.status = status_for_stage(event.stage);
+                    }
+                    entry.latest_seq = seq;
+                    if event.stage == CorrectionStage::Accepted {
+                        entry.version = entry.version.saturating_add(1);
+                    }
+                    if event.stage == CorrectionStage::Countered {
+                        entry.status = CapabilityStatus::Countered;
+                        entry.counter_seq = seq;
+                        entry.counter_sample_count = entry.counter_sample_count.saturating_add(1);
+                    }
+                    if event.stage == CorrectionStage::RolledBack {
+                        entry.status = CapabilityStatus::RolledBack;
+                        entry.rollback_to_seq = event.rollback_to_seq;
+                    }
+                }
+                Replay::Sample(sample) => {
+                    sample.validate()?;
+                    let key = (sample.domain.code(), sample.capability_token);
+                    if !restored.entries.contains_key(&key) {
+                        return Err(GrowthRegistryError::UnknownCapability);
+                    }
+                    if restored.samples.len() >= MAX_GROWTH_OBSERVATION_SAMPLES {
+                        return Err(GrowthRegistryError::Capacity);
+                    }
+                    if sample.seq != restored.next_seq || restored.samples.contains_key(&sample.seq)
+                    {
+                        return Err(GrowthRegistryError::DuplicateSequence);
+                    }
+                    let seq = sample.seq;
+                    restored.samples.insert(seq, sample.clone());
+                    restored.next_seq = restored
+                        .next_seq
+                        .checked_add(1)
+                        .ok_or(GrowthRegistryError::Capacity)?;
+                    let entry = restored
+                        .entries
+                        .get_mut(&key)
+                        .ok_or(GrowthRegistryError::UnknownCapability)?;
+                    apply_observation_metrics(entry, &sample);
+                }
+            }
+        }
+
+        for record in registration_by_seq.values() {
+            let event = restored
+                .events
+                .get(&record.seq)
+                .ok_or(GrowthRegistryError::UnknownSequence)?;
+            if event.stage != CorrectionStage::Triggered
+                || !registration_matches_event(&record.request, event)
+            {
+                return Err(GrowthRegistryError::InvalidTransition);
+            }
+        }
+        *self = restored;
+        Ok(())
+    }
+
     fn terminal_event(
         &mut self,
         domain: CapabilityDomain,
@@ -1263,6 +1412,50 @@ fn versions_match(a: &ProvenanceVersionBundle, b: &ProvenanceVersionBundle) -> b
         && a.model_version == b.model_version
         && a.eval_set_version == b.eval_set_version
         && a.snapshot_fingerprint == b.snapshot_fingerprint
+}
+
+fn apply_observation_metrics(entry: &mut GrowthCapabilityEntry, sample: &GrowthObservationSample) {
+    let is_migration = sample.migration_ref != 0 || sample.task_code != entry.request.task_code;
+    let versions_match = versions_match(&entry.request.versions, &sample.versions);
+
+    entry.sample_count = entry.sample_count.saturating_add(1);
+    if matches!(sample.result, ObservationResult::Rejected) {
+        entry.counter_sample_count = entry.counter_sample_count.saturating_add(1);
+    }
+    if matches!(sample.result, ObservationResult::Failure) && sample.recurrence_ref != 0 {
+        entry.recurrence_count = entry.recurrence_count.saturating_add(1);
+    }
+    if is_migration {
+        entry.migration_sample_count = entry.migration_sample_count.saturating_add(1);
+    }
+    if versions_match {
+        entry.version_match_count = entry.version_match_count.saturating_add(1);
+    } else {
+        entry.version_mismatch_count = entry.version_mismatch_count.saturating_add(1);
+    }
+}
+
+fn registration_matches_event(
+    request: &CapabilityRegistrationRequest,
+    event: &GrowthCorrectionEvent,
+) -> bool {
+    request.domain == event.domain
+        && request.capability_token == event.capability_token
+        && request.trigger == event.trigger
+        && request.audit_class == event.audit_class
+        && request.channel == event.channel
+        && request.impact == event.impact
+        && request.evidence_refs == event.evidence_refs
+        && request.parent_event_id == event.parent_event_id
+        && request.confidence_bp == event.confidence_bp
+        && request.scope_ref == event.scope_ref
+        && request.task_code == event.task_code
+        && request.condition_code == event.condition_code
+        && request.versions == event.versions
+        && request.failure_code == event.failure_code
+        && request.resource_code == event.resource_code
+        && request.created_at_ns == event.created_at_ns
+        && request.expires_at_ns == event.expires_at_ns
 }
 
 fn status_for_stage(stage: CorrectionStage) -> CapabilityStatus {
