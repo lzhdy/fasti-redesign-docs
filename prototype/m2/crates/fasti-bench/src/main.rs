@@ -193,7 +193,7 @@ fn bench_goals(iterations: usize) {
                     cost_budget_bp: 100,
                     parent_goal_id: None,
                     reason_code: 1,
-                    evidence: index as u64,
+                    evidence: index as u64 + 1,
                 },
                 time_ns,
             )

@@ -111,8 +111,8 @@ def self_test() -> None:
             assert status["pending"] == "0"
             assert restarted.compact()
         lines = path.read_text(encoding="utf-8").splitlines()
-        assert lines[0] == "FASTI-MEMORY-V2,4"
-        assert lines[1] == "1,0,1,10,9000"
+        assert lines[0] == "FASTI-MEMORY-V3,4"
+        assert lines[1] == "1,0,0,10,9000,0,0,0"
     print("maintenance-client-self-test: ok")
 
 
