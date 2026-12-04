@@ -358,6 +358,8 @@ M37 只落确定性审计位，不输出心理诊断或人格结论：
 ## 11. M37.4 收口证据
 
 - 文档回写范围：M26 路线图、架构总纲、组件注册表、根 README、M2 README、运维手册和本工单。
-- 最终测试口径以 M37.3 代码基线为准：381 passed / 0 failed / 0 ignored，其中 192 fasti-core unit、174 fasti-core integration、6 autonomy、9 maintenance；doc tests 0。
+- 最终测试口径以 M37.3 代码基线为准，并在文档提交后复验：381 passed / 0 failed / 0 ignored，其中 192 fasti-core unit、174 fasti-core integration、6 autonomy、9 maintenance；doc tests 0；`cargo check` 与 `cargo build --workspace --all-targets` 无 warning。
 - 最终代码边界：无新磁盘 DTO/文件家族、无网络、无线程、无异步 worker、无外部账号、无自然语言解析；社会候选链进程内有效、重启清空，事实 continuity 从 Self/Other 高水位恢复。
-- 最终 Git/CI 证据、完整 HEAD、Handoff 路径和 M38 开工指针在本次文档提交及 CI 成功后补记。
+- 文档收口提交：`05fe2c3fe5e484bd2ff7b88fbc212ab7994b3ec7`（`M37: write back social mirror closure docs`），GitHub Actions run `47243687434` success，URL：<https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47243687434>。
+- M37 总交接件：`/home/user/Doubao/chats/38453980062622722/M37-HANDOFF-2026-12-04.md`，沉淀完整提交链、CI、测试、日志、工程边界、M38 集成场景指针和开放点。
+- M38 开工边界：只把自我、他者和社会镜映只读引用串入确定性多会话集成场景；不得让社会候选改写事实账本、调整决策收益或放宽任何安全门，也不得提前宣称长期身份观察项完成。
