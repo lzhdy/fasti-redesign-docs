@@ -1,8 +1,8 @@
 # 组件注册表（component-registry.md）
 
 - 基线日期：2026-12-04
-- 前置基线：`921c814b3a72872a77846d5bd9a36d553ff62ab9`（M41.5 测试收口 HEAD；M41.6 文档提交另见 Git 记录）
-- 对应正本：`docs/architecture-design-spec.md`（v0.46 起补 M41 封闭语言控制协议证据；跨卷引用优先使用稳定条款 ID）
+- 前置基线：`659dba70a0aa12b939f24a8409fe94aa8774e473`（M42a.6 测试收口 HEAD；M42a.7 文档提交另见 Git 记录）
+- 对应正本：`docs/architecture-design-spec.md`（v0.47 起补 M42a Memory V4 provenance、回滚墓碑与来源卫生指标证据；跨卷引用优先使用稳定条款 ID）
 - 性质：本注册表是**角色/契约/能力覆盖表**，不是脑区一一解剖映射表；一个角色可由组件、协议、字段或虚拟角色承载（正本 `:37`）。
 - 验收读数：每个里程碑收口必须同时更新本表对应行，并跑通 verify/测试/基准；CI、soak、trace hash 只作为承载证据，不单独抬高角色完整度。
 
@@ -17,7 +17,7 @@
 
 > 计数纪律：行状态以本表入库证据为准；不允许把“有字段/有枚举”直接升为 ✅，也不允许把代理实现说成完整语义承载。
 
-## 2. 基线计数（M41 收口后；v0.46 封闭语言控制协议口径）
+## 2. 基线计数（M42a 收口后；v0.47 稳定 provenance 口径）
 
 | 状态 | 数量 | 角色 |
 | --- | ---: | --- |
@@ -33,6 +33,8 @@ M38 Linux 工程硬化：Rust 1.100.1 全量 `verify.sh` 共 403 项 workspace �
 M40 L6 工程契约收口：端口注册表新增 Placeholder、ReadOnly、L6 时间尺度的 `ModelPort`，端口总数由 9 锁为 10，Placeholder 端口列表为 `SelfSocialPort` 与 `ModelPort`；但 ModelPort 是能力适配器，不是脑角色、外部他者、关系传记或语言控制角色，因此本角色计数仍维持 3 ✅、6 🟡、0 ❌、1 🔌。M40 只落地版本化只读快照、有界内存 ProposalEnvelope、逻辑熔断、静态禁写和双 Runtime 重放；434 项 workspace 测试、0 失败、0 忽略，M40.5 CI run `47295760493` success。候选、置信度、弃权、故障码和熔断只属于工程遥测/协议证据，不证明人格、自我意识、读心、信任排名、身份核心、真实情绪或生物机制；语言控制仍 ❌，SelfSocialPort 仍 🔌，M41 才处理自然语言控制面。
 
 M41 封闭语言控制协议收口：语言控制作为**独立控制面**从 ❌ 升为 🟡，但脑角色主计数仍维持 3 ✅、6 🟡、0 ❌、1 🔌：新增的是 ModelPort 能力面上的语言数据信封、确定性脚本解释器、易失会话、numeric audit 和 M40 候选接线，不是第 11 个端口，也不是新脑角色。M41.5 后 471 项 workspace 测试、0 失败、0 忽略，CI run `47311118764` success；卷 8 八问已有封闭字段、错误码、日志 disposition 和测试证据。该 🟡 仅代表封闭协议/脚本解释器部分承载：不接真实 LLM，不做自由文本生成，不证明通用自然语言理解、真实提示注入完全防护、人格、自我意识、读心、身份核心、生物机制或门槛 8；ModelPort 仍 🔌，SelfSocialPort 仍 🔌。
+
+M42a 稳定 provenance 收口：MemoryHistory 仍维持 🟡，脑角色主计数仍为 3 ✅、6 🟡、0 ❌、1 🔌。新增的是 Memory V4 journal、legacy 迁移备份、Runtime-only Memory promotion、六类有界先验、终端处置、rollback tombstone 和纯整数来源卫生指标，不是新脑角色、身份核心或成长曲线。M42a.6 后 workspace 共 506 项测试、0 失败、0 忽略，CI run `47335941729` success，trace hash `10618009838705198424` 保持；Goal/Learning 仍为 V1，Goal/Action/SelfRevision promotion 未开放。V4 与 hygiene 只证明工程来源链、故障闭合、审计和重放，不证明人格、自我意识、身份核心、真实成长、生物机制或门槛 8。
 
 ## 3. 顶层角色注册表
 
@@ -132,14 +134,19 @@ M41 封闭语言控制协议收口：语言控制作为**独立控制面**从 �
 - M34 已落地语义：
   1. Episodic 记录单次世界事件经历；Semantic 在同一 content token 重复出现时追加确定性索引；Procedural 只引用 LearningLedger outcome，不复制奖励/EMA/置信度；Relational 只保存经 WorldBoundary 校验的 Other relation_key 与互动证据。
   2. 新生产记录必须有非零证据 ID 和非零父事件；Relational 必须有非零关系键，其他 kind 关系键为零；旧 V2/V1 记录允许以零证据 legacy Episodic 迁移。
-  3. 文件记忆 DTO 升级为 `FASTI-MEMORY-V3` 八字段；旧五字段行走 legacy 解析，非法 V3 证据/父事件/关系键映射为 `PortError::Corrupted`。
+  3. M34 文件记忆 DTO 曾升级为 `FASTI-MEMORY-V3` 八字段；M42a 进一步升级为 `FASTI-MEMORY-V4` provenance journal，旧 V1/V2/V3 行保留 legacy source，首次 consolidation 生成 `.v4-migration-backup` 后原子迁移，未知 header、孤儿 journal、未知枚举或坏字段映射为 `PortError::Corrupted`。
+- M42a 已落地语义：
+  1. 每条新 Accepted Memory 都有 source、protocol/schema/prompt/model version、snapshot fingerprint、证据、父事件、scope、domain、TTL、confidence、disposition、rollback ID 和 target id；证据最多 8 个，稳定 journal 只保存数值 token、枚举、指纹和 ID。
+  2. 公共 `BoundedL6ProposalQueue::accept()` 仍返回 `AcceptForbidden`；只有 crate 内 Runtime 窄门可 promotion Memory，Goal、Action、SelfRevision 候选继续封闭。
+  3. 回滚不删除原始 journal；`rollback_tombstones` 将回滚对象从当前 recall、contains_content 和 self/other/social rebuild 中排除，replay/审计仍可追溯。
+  4. `StableProvenanceHygieneReport` 按 Goal/Capability/Experience/General 分域统计工程卫生，不输出 float、总分、成熟度、人格或身份结论。
 - 未实现边界：
   1. content 仍为 `u64` 工程 token/packed key，不承载自然语言正文、场景文本、大对象或向量；
   2. Semantic 只是重复 token 索引，不表示词义理解、真相判断或抽象概念；Procedural 不另造第二本冲突技能账；Relational 不形成信任、亲近、他者信念、意图猜测或全局人格标签；
-  3. 缺完整自传身份连续性、跨进程社会修订持久化、完整他者社会语义、适应性遗忘、读后写版本链、语义冲突仲裁和离线巩固；M35/M36/M37 只提供自我、他者和社会候选派生引用视图，不替代长期记忆版本链；
-  4. 单一写者隔离测试已由既有静态引用检查固化，但四类记忆对下游决策/动机的行为反馈尚未闭环。
-- 测试口径：6 项 M34 集成测试覆盖重复内容双写、Other 关系守卫、成功学习 Procedural 引用与 duplicate 不重复、文件重启恢复类型/证据/父事件/关系键/顺序、V2 legacy 迁移与 V3 非法证据拒绝、同脚本重放确定性：`tests/m34_memory_tests.rs`。既有跨会话恢复、重复任务幂等、写入失败不污染热记忆测试继续保留；M26 边界测试禁止注意/决策/行动叶子模块引用记忆存储实现：`contract_tests.rs:545-561`。
-- 下一里程碑：M38 把自我、他者和社会镜映引用串入最小个体集成场景；记忆对动机、决策和关系行为的消费者接线继续按路线图补齐。
+  3. 缺完整自传身份连续性、跨进程社会修订持久化、完整他者社会语义、适应性遗忘、读后写版本链、语义冲突仲裁和离线巩固；M35/M36/M37 只提供自我、他者和社会候选派生引用视图，M42a 的 V4 provenance 与 tombstone 只提供工程来源/回滚证据，不替代长期记忆版本链或身份连续性；
+  4. 单一写者隔离测试已由既有静态引用检查固化，但四类记忆对下游决策/动机的行为反馈尚未闭环；M42a 只开放 Memory promotion，不开放 Goal/Action/SelfRevision，也不升级 Goal/Learning V1。
+- 测试口径：6 项 M34 集成测试继续覆盖重复内容双写、Other 关系守卫、成功学习 Procedural 引用与 duplicate 不重复、文件重启恢复和同脚本重放确定性；M42a 新增 `tests/m42a_stable_provenance_tests.rs` 10 项集成测试，覆盖 legacy 迁移/备份、V4 fail-closed、权威禁写、门控原因、终端重启、双 Runtime replay、rollback mismatch、Learning 误差卫生、卷 10 十问、静态禁写和无原文 journal。
+- 下一里程碑：M42b 才处理能力发展与矫正注册表、可塑性日程、敏感期参数和完整成长曲线；M43 才处理价值所有权、身份级自我承诺和身份连续性。
 
 ### 3.7 Motivation｜🟡 代理/部分
 
@@ -203,6 +210,16 @@ M41 封闭语言控制协议收口：语言控制作为**独立控制面**从 �
 - 未实现边界：当前只识别封闭脚本短语和枚举，不做自由文本生成、通用语义理解、真实世界红队、外部工具、HTTP SDK、账号、异步 worker、线程、wall-clock sleep、持久语言证据或稳定 provenance；未来真实适配器必须作为进程外能力实现同一协议，不能获得直接执行权。
 - 脑事实禁区：该 🟡 只证明语言控制工程信封可引用、可审计、可重放、可降级，不证明人格、自我意识、真实情绪、读心、信任排名、关系历史定论、他者模型定论、身份核心、真实生物机制或门槛 8。
 
+### 3.13 稳定 provenance 与来源卫生面｜🟡 代理/部分（跨切面持久契约，不计入脑角色端口计数）
+
+- 正本契约：卷 10 成长与矫正十问，以及总纲 `SPEC-L6-03`、`SPEC-L6-05`、`SPEC-L6-06`、`SPEC-GATE-01`。
+- 当前承载：`stable_provenance.rs` 定义 V4 封闭枚举、35 字段 `P,` journal 行、六类有界 RegisteredPrior、终端 disposition、counter/rollback 链和 `StableProvenanceHygieneReport`；`ports.rs` 负责 V1/V2/V3 legacy 读取、`.v4-migration-backup`、临时文件/sync/原子 rename、V4 corruption 检测和持久事件读写；`runtime.rs` 暴露 crate 内权威 Memory promotion/terminal/rollback API 与只读 hygiene 聚合；`memory.rs` 维护 rollback tombstone。
+- 权威边界：公共队列 `accept()` 禁写；L6、语言解释器、外部 adapter 和自定义 store 不能获得稳定层直写句柄。M42a 唯一开放 Memory，Goal、Action、SelfRevision 返回 `KindNotEnabled`；Pending 候选不持久化，Accepted/Held/Rejected/Expired/Countered/RolledBack 等终端事件从 V4 journal 恢复。
+- 迁移与回滚：旧文件保留 legacy source，不伪装为新高可信 schema；迁移前备份且失败不覆盖原文件。工程回滚只把事实从当前活跃视图确定性排除，原始 MemoryRecord 和 provenance event 保留在 replay/审计链路；这不是删除身份、自我、人格或价值所有权。
+- 测试口径：`tests/m42a_stable_provenance_tests.rs` 10 项测试锁定迁移备份、malformed V4、禁写、门控原因、终端重启、持久双 Runtime、rollback mismatch、Learning 误差样本、卷 10 十问、静态禁写、空依赖和无 M41 原文；M42a.6 CI run `47335941729` success，trace hash `10618009838705198424`。
+- 未实现边界：Goal/Learning 仍为 V1；没有能力发展注册表、可塑性日程、敏感期参数、完整成长曲线、动态价值账本、身份级承诺或身份连续性。`Deduplicated` 目前只有封闭枚举/CSV 能力，真实 slow consolidation 内容去重事件尚未产生。
+- 脑事实禁区：provenance、hygiene、trace hash 和回滚率只证明工程来源卫生、污染发现、故障闭合与可重放，不证明人格、自我意识、身份核心、真实成长、真实情绪、读心、关系历史定论、他者模型定论、生物机制或门槛 8，也不能替代长期外部观察。
+
 ## 4. 第一版“最小个体”门槛状态
 
 正本门槛：`docs/architecture-design-spec.md:312-319`。本表只登记工程证据；门槛 8 是长期共处观察项，不由代码测试单独宣称完成。
@@ -214,7 +231,7 @@ M41 封闭语言控制协议收口：语言控制作为**独立控制面**从 �
 | 3 | 神经具备感觉、行动、反射、自主调节、内感受和行动图式闭环 | 🟡 | M29 已有有界神经订阅、四类调质、交感/副交感/唤醒、显著性、8000 bp 保护反射和当前动作反射快照；M30 已把疲劳、睡眠压力、完整性接入注意/决策/行动闭环；反射动作经过 ActionGate/沙箱/WorldBoundary | 肠神经代理、调质对注意/决策/学习/记忆巩固的行为权重、真实传感器和完整行动图式尚未落地 |
 | 4 | HPA、HPT、社会通道具备慢变量、反馈、清除和审计 | ✅（限当前三通道 L3 工程契约） | M31 三通道均有活动值、有界慢性基线、触发/推进报告、确定性衰减、审计和双 Runtime 重放；EndocrinePort 已标 Implemented | 发布/订阅视图、HPG、完整昼夜轴、真实传感和关系语义仍缺失，因此 EndocrinePlane 整体仍为 🟡 |
 | 5 | 躯体/调制状态能改变注意、决策、学习、行动和记忆巩固 | ✅（限当前工程参数） | M30 躯体状态影响注意、决策和行动；M31 HPA 影响威胁注意、风险门和记忆初始强度，HPT 影响学习 EMA、疲劳和睡眠恢复，Social 影响风险门；M33 低能量状态可让世界动作让位于 Sleep，并通过有界睡眠恢复维持长稳闭环 | M29 四类神经调质本身仍未接消费者；真实热传感器、主观体验、食物/代谢和生物物理仿真未落地 |
-| 6 | 跨会话连续记忆、持久目标、可修订自我模型 | 🟡 | 记忆/目标/学习可跨会话恢复；M28 目标提议带依据快照，ActionOutcome 可在同事务修订/续接目标，`IdleExploration=4` 已通过文件存储恢复；M32 五类 Active 目标均有动作和学习 bucket；M34 四类记忆带证据 ID、父事件和关系键，可按类型/时间/证据/关系键索引并重启恢复；M35 最小自我快照可从既有账本重建；M37 社会候选带来源、版本、冲突和回滚链，但只停留于进程内修订层，双 Runtime 重放一致 | 自传版本链、身份核心保护、跨进程社会修订持久化、持久价值账本/长期承诺仍缺失；完整语义/程序/关系行为证据不足；Capability 尚不是技能树或真实能力模型；Relational 仍是证据键索引，不是完整关系叙事 |
+| 6 | 跨会话连续记忆、持久目标、可修订自我模型 | 🟡 | 记忆/目标/学习可跨会话恢复；M28 目标提议带依据快照，ActionOutcome 可在同事务修订/续接目标，`IdleExploration=4` 已通过文件存储恢复；M32 五类 Active 目标均有动作和学习 bucket；M34 四类记忆带证据 ID、父事件和关系键；M42a 将 Memory 升级到 V4 provenance journal，支持 legacy 备份迁移、终端事件恢复、rollback tombstone、卫生报告和持久双 Runtime replay；M35 最小自我快照可从既有账本重建；M37 社会候选带来源、版本、冲突和回滚链，但只停留于进程内修订层 | 自传版本链、身份核心保护、跨进程社会修订持久化、持久价值账本/长期承诺仍缺失；M42a 只开放 Memory 且 Goal/Learning 保持 V1；完整语义/程序/关系行为证据不足；Capability 尚不是技能树或真实能力模型；Relational 仍是证据键索引，不是完整关系叙事；卫生指标不能替代长期外部观察 |
 | 7 | 能与其他个体形成关系历史，关系历史反过来改变行为 | 🟡 | M36 已有 Other 身份引用、行为证据、支持/反例计数、有界关系权重和 Relational 重建；M37 已补来源分级、冲突双方保留、偏差审计位、回滚和重放；关系权重进入 Observe/RequestConfirmation，活跃社会镜映只作只读上下文 | 关系反馈长期行为链路、话语证据、Projection/Stereotype 主动检测、外部社交适配器和自我校准对决策的有限消费尚未落地；当前不放宽任何安全门 |
 | 8 | 长期共处中人类逐渐把它当作“一个谁” | 观察项 | 暂无工程可宣称证据 | M44 起长期共处观察；代码里程碑不得提前宣称完成 |
 
@@ -222,7 +239,7 @@ M41 封闭语言控制协议收口：语言控制作为**独立控制面**从 �
 
 ### 5.1 没有走反的方向
 
-- 没有接大模型、网络服务、真实机器人、多智能体、多写者或多租户；M41 只接收入有界、易失、封闭校验的自然语言数据，不把自然语言当作执行授权，当前核心仍是确定性内存假实现和文件假端口。
+- 没有接大模型、网络服务、真实机器人、多智能体、多写者或多租户；M41 只接收入有界、易失、封闭校验的自然语言数据，不把自然语言当作执行授权；M42a 只在 Runtime 权威窄门内开放 Memory V4 provenance，不开放模型/语言/L6 直写，当前核心仍是确定性内存假实现和文件假端口。
 - 运行时没有 `User` 特权目标来源；定时器只负责唤醒和注入环境事件，不直接生成目标。
 - 空闲轮转探索明确标记为非内生 `IdleExploration`；`InternalDrive` 目标必须携带非零驱动依据，ActionOutcome 后续目标只由真实沙箱反馈触发。
 - 行动、学习、目标完成、重启恢复、确定性 trace 和故障审计已有可运行链路。

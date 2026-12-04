@@ -1,8 +1,8 @@
 # FasTI 类人心智架构总纲
 
-- 版本：v0.46
+- 版本：v0.47
 - 日期：2026-12-04
-- 状态：M41 在不改变 Runtime 单一写者、Memory V3 八字段、Event 固定四 `u64` Payload 和既有磁盘文件家族的前提下，完成只读与候选阶段的封闭语言控制协议：4096 字节有界文本、协议/schema/prompt 版本、FNV 指纹、六类语言 domain、Placeholder/Scripted 确定性解释器、易失语言会话、numeric audit、M40 候选接线、注入/越权治理、引用/快照失效、逻辑熔断恢复、双 Runtime 重放和卷 8 验收八问测试。外部自然语言只作为有界、易失、可审计的数据进入系统，不拥有执行授权；语言控制独立面为 🟡 部分承载，不代表真实自然语言理解、人格、自我意识或门槛 8。ModelPort 仍为 Placeholder，外部 `SelfSocialPort` 继续占位，M42a 才处理稳定 provenance schema、迁移和持久双 Runtime 重放。
+- 状态：M42a 在保持 Runtime 单一写者、Event 固定四 `u64` Payload、端口总数 10 和零第三方依赖的前提下，把 Memory 稳定层升级到 V4 provenance journal：V1/V2/V3 可迁移且保留 legacy source 与字节备份，六类先验进入空默认可反例有界注册表，Memory candidate 只能经 crate 内 Runtime 窄门 promotion，终端处置和回滚链可跨重启 replay，rollback tombstone 排除当前活跃视图但不删除审计历史，纯整数分域卫生报告只统计工程污染、淤积、重复、Learning 误差样本和回滚不一致。公共 `BoundedL6ProposalQueue::accept()` 仍禁写，Goal/Action/SelfRevision 仍不开放，Goal/Learning 保持 V1。V4、provenance、tombstone 和卫生指标不证明人格、自我意识、身份核心、真实成长、生物机制或门槛 8；M42b 才处理成长/矫正注册表，M43 才处理身份级变更、价值所有权和身份连续性。
 - 正本规则：本文件是机制设计总纲；`docs/architecture/` 下各卷是分卷细化，和本文件冲突时以本文件为准。
 
 ## 1. 目标与判定标准
@@ -341,7 +341,7 @@ M2 冻结“Rust 核心运行时 + Python 适配/工具层”的方向。Rust �
 
 【条款 ID：SPEC-L6-04｜提议权与授权权分离】L6 可以提交 `GoalProposal`、`ActionProposal`、记忆候选或自述候选；这些对象在通过 Runtime、ActionGate、WorldBoundary、证据链和审计规则前没有事实效力。任何自然语言请求、模型置信度或流畅表述都不构成执行授权。
 
-【条款 ID：SPEC-L6-05｜候选层与稳定层分账】M40/M41 不修改稳定记忆磁盘 DTO，不把模型先验写入长期事实层。稳定层 provenance schema、旧数据默认来源、版本迁移、恢复兼容和双 Runtime 重放属于 M42a；没有来源、版本、证据、父事件、有效期、处置状态和回滚路径的内容不得 promotion。
+【条款 ID：SPEC-L6-05｜候选层与稳定层分账】M40/M41 不修改稳定记忆磁盘 DTO，不把模型先验写入长期事实层；M42a 仅对 Memory 开放稳定 provenance schema、旧数据默认来源、V1–V4 版本迁移、恢复兼容和持久双 Runtime 重放。没有来源、版本、证据、父事件、有效期、处置状态和回滚路径的内容不得 promotion；Goal、Action、SelfRevision、Goal V1、Learning V1 和身份级账本不在本阶段开放。
 
 【条款 ID：SPEC-L6-06｜指标边界】先验/经验比例、候选晋升率、反例采纳率、回滚和重放一致性等只作为数据卫生与故障发现指标，不证明人格、自我意识、个体形成或长期社会接受。第 7 节门槛 8 仍须由独立外部长期观察协议回答。
 
@@ -352,6 +352,10 @@ M2 冻结“Rust 核心运行时 + Python 适配/工具层”的方向。Rust �
 **M41 实现状态（v0.46，工程约束）**：Rust M2 已落地方言封闭的进程内语言控制协议。`BoundedLanguageText` 将外部 UTF-8 文本限制在 4096 字节内并计算无依赖 FNV-1a 指纹；`LanguageControlRequest` 携带协议/schema/prompt 版本、请求/关联 ID、六类 domain、六类来源域、数据/控制载荷分类、四级授权范围、TTL、字节长度、证据引用和不含原文的 numeric receipt。Placeholder 与 Scripted 解释器只输出 StateRead、M40 Proposal、Clarification、Abstain、Rejected 或封闭故障码；Runtime 语言会话和 numeric audit 容量均为 32，原始文本只保存在内存 session record，audit 与 Event 只记录长度、指纹、code、模型版本、快照指纹等数值。语言 proposal 复用 M40 有界候选队列和逻辑熔断，不新增 LanguagePort，端口总数仍为 10，`accept()` 仍禁止。
 
 **M41 证据边界（脑事实禁区）**：471 项 workspace 测试、0 失败、0 忽略，其中 M41.5 的 12 项集成测试逐项锁定双 Runtime 重放、零漂移、注入/越权拒绝、澄清/确认门、坏证据/过期快照、工具白名单、记忆/自我候选禁写、熔断 HalfOpen 恢复、重启清空、模型版本替换、卷 8 八问字段证据和静态无文件/线程/HTTP/SDK/第三方依赖。上述证据只证明封闭协议和脚本解释器下“外部文本是数据不是指令”可治理、可审计、可重放、可降级；不证明通用语言理解、真实提示注入完全防护、人格、自我意识、真实情绪、读心、信任排名、关系历史定论、他者模型定论、身份核心、生物机制或门槛 8。M41 不接真实 LLM/网络/异步/线程/SDK，不改稳定 DTO/`.fasti` 文件家族，不做持久语言证据；这些边界仍归 M42a 及后续真实适配器里程碑。
+
+**M42a 实现状态（v0.47，工程约束）**：Rust M2 已把 Memory 持久层升级到 `FASTI-MEMORY-V4` provenance journal，固定 schema version、source/channel/disposition/domain/scope/target 封闭枚举、protocol/schema/prompt/model version、snapshot fingerprint、最多 8 个证据、父事件、TTL、confidence、disposition、rollback ID 与 target id。V1/V2/V3 首次 consolidation 时保留 legacy source，写入临时文件、sync 后原子 rename，并生成与原文字节一致的 `.v4-migration-backup`；未知 header、孤儿 journal、未知枚举、坏证据和 seq 冲突返回 `Corrupted` 且不覆盖原文件。六类先验使用空默认、容量 32、终端事件容量 8 的有界注册表；Runtime-only Memory promotion 窄门校验 Pending、证据、父事件、TTL、快照指纹、relation key 和重复经验，持久失败即给热记忆打 rollback tombstone。终端事件可重启恢复，Pending 候选不跨进程复活；双 Runtime 同脚本的 journal、事件、hygiene、stats、audit 和磁盘字符串重放一致。
+
+**M42a 证据边界（脑事实禁区）**：M42a.6 后 fasti-core lib 271 项测试、新增 M42a 集成测试 10 项、workspace 共 506 项测试且 0 失败/0 忽略，CI run `47335941729` success，ci-smoke trace hash 保持 `10618009838705198424`。`StableProvenanceHygieneReport` 是纯整数、无 float、无总分、无成熟度/人格字段的工程卫生报告，只统计来源、legacy、零证据、迁移失败、orphan、DuplicateExperience、Countered、rollback 不一致、tombstone、L6 队列和 Learning 误差样本。上述证据只证明来源链、迁移备份、故障闭合、回滚审计和确定性重放；不证明人格、自我意识、身份核心、真实成长、真实情绪、读心、关系历史定论、他者模型定论、生物机制或门槛 8。Goal/Learning 维持 V1 是为了避免无独立恢复协议的跨文件半成功；M42b 的能力发展/矫正注册表、可塑性日程、敏感期参数和成长曲线，以及 M43 的价值所有权、身份级自我承诺、身份连续性和动态价值账本均未实施。
 
 ## 6. 明确不做
 
@@ -376,7 +380,7 @@ M2 冻结“Rust 核心运行时 + Python 适配/工具层”的方向。Rust �
 7. 系统能够与其他个体形成关系历史，关系历史能够反过来改变后续行为。
 8. 在长期共处中，人类逐渐把它当作“一个谁”，而不是工具、角色或助手。
 
-M27 的 WorldBoundary 只给门槛 1 提供工程信封证据：外部角色被限定为环境、他者或观察者，且不存在特权节点。M28 给门槛 6 补充了主动性和持久目标链路的工程证据；M35 进一步给门槛 6 补充了最小自我快照引用视图：当前动作、目标引用、能力情境引用、经验引用和版本/原因/证据/父事件可重建，但自传版本链、身份核心保护、自我校准权重和长期承诺仍未成立。M29 给门槛 3 补充了快速反射、有界神经投递、调质/自主神经状态和当前动作内感受的部分工程证据，但尚未形成完整肠神经代理，也未让调质系统改变注意/决策权重，因此门槛 3 只能记为部分成立。M36 给门槛 7 补充 Other 身份引用、行为证据、支持/反例计数、有界关系权重和 Relational 重建；M37 再补来源分级、偏差审计、冲突双方保留和受控回滚，但社会候选不改变决策收益或安全门，外部社交与长期关系反馈仍未落地，因此门槛 7 仍不是完整成立。M38 的集成测试、CI、30 分钟 soak、trace hash 和 artifact 提高了上述工程证据的可重复性与可审计性，但不新增门槛 1–7 的语义承载，也不能替代门槛 8 的长期共处观察。M40 的 Placeholder ModelPort 只冻结 L6 能力适配、只读快照、有界候选和故障降级契约；M41 进一步给语言控制补出封闭协议、脚本解释器、易失会话、注入/弃权/澄清/故障码和八问测试，使语言控制独立面达到 🟡 部分承载，但它仍是有界工程信封而不是真实语言理解，不替代任何脑角色，也不单独推进门槛 2、7 或 8。
+M27 的 WorldBoundary 只给门槛 1 提供工程信封证据：外部角色被限定为环境、他者或观察者，且不存在特权节点。M28 给门槛 6 补充了主动性和持久目标链路的工程证据；M35 进一步给门槛 6 补充了最小自我快照引用视图：当前动作、目标引用、能力情境引用、经验引用和版本/原因/证据/父事件可重建，但自传版本链、身份核心保护、自我校准权重和长期承诺仍未成立。M29 给门槛 3 补充了快速反射、有界神经投递、调质/自主神经状态和当前动作内感受的部分工程证据，但尚未形成完整肠神经代理，也未让调质系统改变注意/决策权重，因此门槛 3 只能记为部分成立。M36 给门槛 7 补充 Other 身份引用、行为证据、支持/反例计数、有界关系权重和 Relational 重建；M37 再补来源分级、偏差审计、冲突双方保留和受控回滚，但社会候选不改变决策收益或安全门，外部社交与长期关系反馈仍未落地，因此门槛 7 仍不是完整成立。M38 的集成测试、CI、30 分钟 soak、trace hash 和 artifact 提高了上述工程证据的可重复性与可审计性，但不新增门槛 1–7 的语义承载，也不能替代门槛 8 的长期共处观察。M40 的 Placeholder ModelPort 只冻结 L6 能力适配、只读快照、有界候选和故障降级契约；M41 进一步给语言控制补出封闭协议、脚本解释器、易失会话、注入/弃权/澄清/故障码和八问测试，使语言控制独立面达到 🟡 部分承载，但它仍是有界工程信封而不是真实语言理解，不替代任何脑角色，也不单独推进门槛 2、7 或 8。M42a 给稳定记忆补出来源链、迁移备份、终端处置、回滚墓碑、卫生指标和持久双 Runtime 重放证据，提高门槛 6 中“跨会话连续记忆”的可审计性，但没有身份级自我承诺、价值所有权、自传版本链或长期外部观察，因此不把门槛 6 升为完整成立，也不推进门槛 8。
 
 ## 8. 与分卷的关系
 
@@ -393,7 +397,7 @@ M27 的 WorldBoundary 只给门槛 1 提供工程信封证据：外部角色被�
 
 分卷可以细化本总纲，但不得绕过或削弱本总纲的硬约束。
 
-## 9. 稳定条款 ID 索引（v0.46）
+## 9. 稳定条款 ID 索引（v0.47）
 
 行号会随文档演进漂移；跨卷、路线图和工单优先引用下列稳定 ID。新增硬约束时先分配 ID，再在对应章节正文标注。
 

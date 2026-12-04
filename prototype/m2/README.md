@@ -72,7 +72,8 @@ prototype/m2/
 │   │   │   ├── language_control.rs M41 有界语言文本、封闭枚举、版本指纹与无原文 numeric receipt
 │   │   │   ├── language_interpreter.rs M41 Placeholder/Scripted 确定性语言解释器与弃权/澄清/拒绝
 │   │   │   ├── language_session.rs M41 容量 32 的易失语言会话、TTL 与 numeric audit
-│   │   │   ├── ports.rs       内存/文件/故障注入端口适配
+│   │   │   ├── stable_provenance.rs M42a V4 provenance、六类先验、回滚链与分域卫生报告
+│   │   │   ├── ports.rs       内存/文件/故障注入端口适配、Memory V1-V4 迁移与原子备份
 │   │   │   ├── port_contracts.rs  十类端口元数据、trait、测试适配器与现有状态适配器
 │   │   │   ├── action.rs      行动候选与门控
 │   │   │   ├── attention.rs   Appraisal、有界注意工作记忆与进展见证
@@ -82,7 +83,7 @@ prototype/m2/
 │   │   │   ├── learning_store.rs  学习存储端口、内存/文件假实现与有界压缩
 │   │   │   ├── audit.rs       有界只读审计环
 │   │   │   └── runtime.rs     最小闭环组合根（记忆/目标/学习三存储泛型与 L6 ModelPort 泛型，默认 Placeholder）
-│   │   └── tests/             跨模块契约测试（含 M40 双 Runtime 重放、M41 语言控制八问、过载/断连/有界输出/真实进程崩溃）
+│   │   └── tests/             跨模块契约测试（含 M40 双 Runtime 重放、M41 语言控制八问、M42a 持久 provenance/卷10十问、过载/断连/有界输出/真实进程崩溃）
 │   └── fasti-bench/
 │       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal/maintenance-journal-compact/goals/attention/decision/sandbox 十七种基准模式
 │   └── fasti-maintenance/
@@ -101,7 +102,7 @@ prototype/m2/
 │       └── tests/autonomy_tests.rs 确定性重放、恢复、故障注入、学习有效性与预算测试
 ├── benchmarks/                实机基准报告与原始输出
 ├── deploy/systemd/            内置监督器与 systemd 外部监督部署样例
-├── docs/                      运维手册、M26 起路线图、M26–M41 工单与阶段收口记录
+├── docs/                      运维手册、M26 起路线图、M26–M42a 工单与阶段收口记录
 └── scripts/                   Linux 分层门禁/soak、Windows 验证、Python IPC、维护进程基准与 M19 故障演练脚本
 ```
 
@@ -682,6 +683,20 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【工程约束】语言控制独立面依据封闭协议、脚本解释器、字段/错误码/日志和测试证据从 ❌ 升为 🟡；这不是第 11 个端口，也不改变脑角色主计数 3 ✅、6 🟡、0 ❌、1 🔌，ModelPort 与 SelfSocialPort 仍为占位。M41 不改 Memory V3、MemoryWriteRequest、Goal/Learning DTO、Event Payload 尺寸或 `.fasti` 文件家族，不开放候选 promotion，不做稳定 provenance、schema migration 或持久双 Runtime 重放，这些留 M42a。
 
 【脑事实禁区】M41 只证明封闭进程内控制协议可引用、可审计、可重放、有界和可降级，不证明通用自然语言理解、真实世界提示注入完全防护、人格、自我意识、真实情绪、读心、信任排名、关系历史定论、他者模型定论、身份核心、生物机制或门槛 8。外部文本始终是数据，不是执行授权。
+
+## M42a 稳定层 provenance schema 与来源卫生指标冻结（2026-12-04）
+
+【实读】M42a 工单见 [`docs/M42a-WORK-ORDERS.md`](docs/M42a-WORK-ORDERS.md)，收口记录见 [`docs/M42a-CLOSURE-2026-12-04.md`](docs/M42a-CLOSURE-2026-12-04.md)。Memory 文件从 V1/V2/V3 可恢复迁移到 `FASTI-MEMORY-V4`；首次 consolidation 前保留字节一致的 `.v4-migration-backup`，未知 header、孤儿 journal、未知封闭枚举、字段变异和 seq 冲突均 fail-closed 返回 `PortError::Corrupted`，失败迁移不替换原 `memory.fasti`。
+
+【实读】`stable_provenance.rs` 落地 schema version、封闭 source/channel/disposition/domain/scope/target 枚举、最多 8 个证据引用、六类有界 RegisteredPrior、Accepted/Held/Rejected/Expired/Countered/RolledBack 终端事件、回滚链和纯整数 `StableProvenanceHygieneReport`。Runtime 只开放 Memory promotion 窄门；公共 `BoundedL6ProposalQueue::accept()` 继续返回 `AcceptForbidden`，Goal、Action、SelfRevision 候选仍返回 `KindNotEnabled`。
+
+【实读】持久化成功前先写热 MemoryHistory，再通过 crate 内 `RuntimeStableMemoryPort` 原子写 MemoryRecord 与 provenance event；端口失败会给热记忆打 rollback tombstone 并保留队列为 Pending。回滚不物理删除 journal，replay/审计仍可见原始记录，但 tombstone 会从当前 recall 以及 self/other/social 重建视图中确定性排除。Pending 候选仍是易失态，终端处置从 V4 journal 跨重启恢复。
+
+【实读】M42a.6 新增 `tests/m42a_stable_provenance_tests.rs` 10 个集成测试，覆盖 legacy 迁移与备份、V4 corruption、权威禁写、promotion 门控、终端重启、持久双 Runtime replay match、rollback mismatch、Learning 误差样本、卷 10 十问工程映射、生产模块静态禁写、空第三方依赖和数值 journal 无 M41 原始文本。M42a.6 后 `fasti-core` lib 为 271 项测试、新增集成测试 10 项，workspace 共 506 项测试、0 失败、0 忽略；ci-smoke trace hash 保持 `10618009838705198424`、`passed=true`。
+
+【工程约束】Goal 与 Learning 继续保持 V1：本里程碑只升级 Memory V4，避免在没有独立迁移/恢复协议时引入跨文件分布式事务或第四个主状态文件。卫生指标只统计 legacy、零证据、迁移失败、orphan、重复、counter/rollback 不一致、队列淤积和 Learning 误差样本，没有 float、总分、健康布尔或成熟度排名。M42b 才处理能力发展与矫正注册表；M43 才处理价值所有权、身份级自我承诺和身份连续性，且必须另设显式门控。
+
+【脑事实禁区】V4、provenance、tombstone 和 hygiene report 只证明来源链、故障闭合、审计和确定性重放工程成立；不证明人格、自我意识、身份核心、真实成长、真实情绪、读心、关系历史定论、他者模型定论、生物机制或门槛 8。卫生指标不能替代长期外部观察，也不得把 source/confidence/命中率当作真理裁决。
 
 ## Rust 工具链策略（2026-12-03）
 
