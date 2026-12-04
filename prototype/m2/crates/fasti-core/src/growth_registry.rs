@@ -15,6 +15,7 @@ pub const MAX_GROWTH_CORRECTION_EVENTS: usize = 128;
 pub const MAX_GROWTH_OBSERVATION_SAMPLES: usize = 128;
 pub const MAX_GROWTH_EVIDENCE_REFS: usize = 8;
 pub const MAX_GROWTH_CONFIDENCE_BP: u16 = 10_000;
+pub const MIN_SLOW_VALIDATION_SAMPLES: u64 = 2;
 pub const GROWTH_DOMAIN_COUNT: usize = 6;
 pub const GROWTH_TRIGGER_COUNT: usize = 4;
 pub const GROWTH_AUDIT_CLASS_COUNT: usize = 6;
@@ -268,6 +269,43 @@ impl CapabilityStatus {
     }
 }
 
+impl CorrectionImpact {
+    fn expected_channel(self) -> Result<CorrectionChannel, GrowthRegistryError> {
+        match self {
+            Self::CurrentTask => Ok(CorrectionChannel::Immediate),
+            Self::CapabilityDomain | Self::ExperienceRecord | Self::RelationVersion => {
+                Ok(CorrectionChannel::SlowConsolidation)
+            }
+            Self::IdentitySlot => Err(GrowthRegistryError::InvalidImpact),
+        }
+    }
+}
+
+impl CorrectionStage {
+    fn can_transition(self, next: Self) -> bool {
+        matches!(
+            (self, next),
+            (Self::Triggered, Self::EvidenceCollected)
+                | (Self::EvidenceCollected, Self::Proposed)
+                | (Self::Proposed, Self::Validating)
+                | (Self::Proposed, Self::Held)
+                | (Self::Proposed, Self::Rejected)
+                | (Self::Proposed, Self::Expired)
+                | (Self::Held, Self::Proposed)
+                | (Self::Held, Self::Rejected)
+                | (Self::Held, Self::Expired)
+                | (Self::Validating, Self::Accepted)
+                | (Self::Validating, Self::Held)
+                | (Self::Validating, Self::Rejected)
+                | (Self::Validating, Self::Countered)
+                | (Self::Validating, Self::Expired)
+                | (Self::Accepted, Self::Countered)
+                | (Self::Accepted, Self::RolledBack)
+                | (Self::Countered, Self::RolledBack)
+        )
+    }
+}
+
 /// Bounded integer plasticity parameters. This is a scheduling and budget hint,
 /// not a biological developmental stage and not a permanent closure flag.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -486,7 +524,7 @@ impl GrowthRegistry {
             audit_class: request.audit_class,
             channel: request.channel,
             impact: request.impact,
-            stage: CorrectionStage::Proposed,
+            stage: CorrectionStage::Triggered,
             evidence_refs: request.evidence_refs.clone(),
             counter_evidence_refs: Vec::new(),
             parent_event_id: request.parent_event_id,
@@ -566,6 +604,114 @@ impl GrowthRegistry {
         Ok(sample)
     }
 
+    pub fn collect_evidence(
+        &mut self,
+        event_seq: u64,
+        evidence_refs: Vec<u64>,
+        at_ns: u64,
+    ) -> Result<GrowthCorrectionEvent, GrowthRegistryError> {
+        let base = self
+            .events
+            .get(&event_seq)
+            .ok_or(GrowthRegistryError::UnknownSequence)?;
+        if self.events.len() >= MAX_GROWTH_CORRECTION_EVENTS {
+            return Err(GrowthRegistryError::Capacity);
+        }
+        if !base
+            .stage
+            .can_transition(CorrectionStage::EvidenceCollected)
+        {
+            return Err(GrowthRegistryError::InvalidTransition);
+        }
+        if at_ns == 0 {
+            return Err(GrowthRegistryError::InvalidEntry);
+        }
+        validate_evidence_refs(&evidence_refs, true)?;
+
+        let event = self.transitioned_event(
+            base,
+            CorrectionStage::EvidenceCollected,
+            evidence_refs,
+            at_ns,
+        );
+        self.record_event(event.clone())?;
+        self.update_entry_after_event(&event)?;
+        Ok(event)
+    }
+
+    pub fn begin_validation(
+        &mut self,
+        event_seq: u64,
+        at_ns: u64,
+    ) -> Result<GrowthCorrectionEvent, GrowthRegistryError> {
+        let base = self
+            .events
+            .get(&event_seq)
+            .ok_or(GrowthRegistryError::UnknownSequence)?;
+        if self.events.len() >= MAX_GROWTH_CORRECTION_EVENTS {
+            return Err(GrowthRegistryError::Capacity);
+        }
+        if !base.stage.can_transition(CorrectionStage::Validating) {
+            return Err(GrowthRegistryError::InvalidTransition);
+        }
+        if at_ns == 0 {
+            return Err(GrowthRegistryError::InvalidEntry);
+        }
+
+        let event = self.transitioned_event(
+            base,
+            CorrectionStage::Validating,
+            base.evidence_refs.clone(),
+            at_ns,
+        );
+        self.record_event(event.clone())?;
+        self.update_entry_after_event(&event)?;
+        Ok(event)
+    }
+
+    pub fn accept_correction(
+        &mut self,
+        event_seq: u64,
+        at_ns: u64,
+    ) -> Result<GrowthCorrectionEvent, GrowthRegistryError> {
+        let base = self
+            .events
+            .get(&event_seq)
+            .ok_or(GrowthRegistryError::UnknownSequence)?;
+        if self.events.len() >= MAX_GROWTH_CORRECTION_EVENTS {
+            return Err(GrowthRegistryError::Capacity);
+        }
+        if !base.stage.can_transition(CorrectionStage::Accepted) {
+            return Err(GrowthRegistryError::InvalidTransition);
+        }
+        if at_ns == 0 {
+            return Err(GrowthRegistryError::InvalidEntry);
+        }
+        if base.impact != CorrectionImpact::CurrentTask
+            && entry_sample_count(self, base.domain, base.capability_token)?
+                < MIN_SLOW_VALIDATION_SAMPLES
+        {
+            return Err(GrowthRegistryError::InvalidTransition);
+        }
+
+        let event = self.transitioned_event(
+            base,
+            CorrectionStage::Accepted,
+            base.evidence_refs.clone(),
+            at_ns,
+        );
+        self.record_event(event.clone())?;
+        let key = (event.domain.code(), event.capability_token);
+        let entry = self
+            .entries
+            .get_mut(&key)
+            .ok_or(GrowthRegistryError::UnknownCapability)?;
+        entry.status = CapabilityStatus::Validated;
+        entry.version = entry.version.saturating_add(1);
+        entry.latest_seq = event.seq;
+        Ok(event)
+    }
+
     pub fn propose_correction(
         &mut self,
         domain: CapabilityDomain,
@@ -573,13 +719,24 @@ impl GrowthRegistry {
         request: GrowthCorrectionProposalRequest,
     ) -> Result<GrowthCorrectionEvent, GrowthRegistryError> {
         let key = (domain.code(), capability_token);
-        if !self.entries.contains_key(&key) {
-            return Err(GrowthRegistryError::UnknownCapability);
-        }
-        validate_proposal_request(&request)?;
+        let entry = self
+            .entries
+            .get(&key)
+            .ok_or(GrowthRegistryError::UnknownCapability)?;
+        let latest = self
+            .events
+            .get(&entry.latest_seq)
+            .ok_or(GrowthRegistryError::UnknownSequence)?;
         if self.events.len() >= MAX_GROWTH_CORRECTION_EVENTS {
             return Err(GrowthRegistryError::Capacity);
         }
+        if !latest.stage.can_transition(CorrectionStage::Proposed) {
+            return Err(GrowthRegistryError::InvalidTransition);
+        }
+        if request.impact != latest.impact || request.channel != latest.channel {
+            return Err(GrowthRegistryError::InvalidTransition);
+        }
+        validate_proposal_request(&request)?;
 
         let event = GrowthCorrectionEvent {
             seq: self.next_seq,
@@ -606,11 +763,7 @@ impl GrowthRegistry {
             rollback_to_seq: 0,
         };
         self.record_event(event.clone())?;
-        let entry = self
-            .entries
-            .get_mut(&key)
-            .ok_or(GrowthRegistryError::UnknownCapability)?;
-        entry.latest_seq = event.seq;
+        self.update_entry_after_event(&event)?;
         Ok(event)
     }
 
@@ -624,6 +777,9 @@ impl GrowthRegistry {
             .events
             .get(&event_seq)
             .ok_or(GrowthRegistryError::UnknownSequence)?;
+        if !base.stage.can_transition(CorrectionStage::Countered) {
+            return Err(GrowthRegistryError::InvalidTransition);
+        }
         let domain = base.domain;
         let capability_token = base.capability_token;
         validate_evidence_refs(&evidence_refs, true)?;
@@ -688,6 +844,9 @@ impl GrowthRegistry {
             .get(&base_seq)
             .ok_or(GrowthRegistryError::UnknownSequence)?;
         if base.domain != domain || base.capability_token != capability_token {
+            return Err(GrowthRegistryError::InvalidTransition);
+        }
+        if !base.stage.can_transition(CorrectionStage::RolledBack) {
             return Err(GrowthRegistryError::InvalidTransition);
         }
         if at_ns == 0 {
@@ -872,6 +1031,9 @@ impl GrowthRegistry {
             .events
             .get(&latest_seq)
             .ok_or(GrowthRegistryError::UnknownSequence)?;
+        if !base.stage.can_transition(stage) {
+            return Err(GrowthRegistryError::InvalidTransition);
+        }
 
         let event = GrowthCorrectionEvent {
             seq: self.next_seq,
@@ -905,6 +1067,53 @@ impl GrowthRegistry {
         entry.status = status;
         entry.latest_seq = event.seq;
         Ok(event)
+    }
+
+    fn transitioned_event(
+        &self,
+        base: &GrowthCorrectionEvent,
+        stage: CorrectionStage,
+        evidence_refs: Vec<u64>,
+        at_ns: u64,
+    ) -> GrowthCorrectionEvent {
+        GrowthCorrectionEvent {
+            seq: self.next_seq,
+            domain: base.domain,
+            capability_token: base.capability_token,
+            trigger: base.trigger,
+            audit_class: base.audit_class,
+            channel: base.channel,
+            impact: base.impact,
+            stage,
+            evidence_refs,
+            counter_evidence_refs: base.counter_evidence_refs.clone(),
+            parent_event_id: base.parent_event_id,
+            confidence_bp: base.confidence_bp,
+            scope_ref: base.scope_ref,
+            task_code: base.task_code,
+            condition_code: base.condition_code,
+            versions: base.versions,
+            failure_code: base.failure_code,
+            resource_code: base.resource_code,
+            created_at_ns: at_ns,
+            expires_at_ns: 0,
+            counter_seq: base.counter_seq,
+            rollback_to_seq: base.rollback_to_seq,
+        }
+    }
+
+    fn update_entry_after_event(
+        &mut self,
+        event: &GrowthCorrectionEvent,
+    ) -> Result<(), GrowthRegistryError> {
+        let key = (event.domain.code(), event.capability_token);
+        let entry = self
+            .entries
+            .get_mut(&key)
+            .ok_or(GrowthRegistryError::UnknownCapability)?;
+        entry.status = status_for_stage(event.stage);
+        entry.latest_seq = event.seq;
+        Ok(())
     }
 
     fn record_event(&mut self, event: GrowthCorrectionEvent) -> Result<(), GrowthRegistryError> {
@@ -951,6 +1160,7 @@ impl GrowthCorrectionEvent {
         if self.audit_class != ContextAuditClass::CapabilityGap {
             return Err(GrowthRegistryError::InvalidAudit);
         }
+        validate_channel_impact(self.impact, self.channel)?;
         let evidence_required = !matches!(
             self.stage,
             CorrectionStage::Held | CorrectionStage::Rejected | CorrectionStage::Expired
@@ -969,6 +1179,42 @@ impl GrowthCorrectionEvent {
         }
         Ok(())
     }
+}
+
+fn entry_sample_count(
+    registry: &GrowthRegistry,
+    domain: CapabilityDomain,
+    capability_token: u32,
+) -> Result<u64, GrowthRegistryError> {
+    Ok(registry
+        .get(domain, capability_token)
+        .ok_or(GrowthRegistryError::UnknownCapability)?
+        .sample_count)
+}
+
+fn status_for_stage(stage: CorrectionStage) -> CapabilityStatus {
+    match stage {
+        CorrectionStage::Triggered
+        | CorrectionStage::EvidenceCollected
+        | CorrectionStage::Proposed
+        | CorrectionStage::Validating => CapabilityStatus::EvidenceAccumulating,
+        CorrectionStage::Held => CapabilityStatus::CandidateHeld,
+        CorrectionStage::Accepted => CapabilityStatus::Validated,
+        CorrectionStage::Rejected => CapabilityStatus::Rejected,
+        CorrectionStage::Countered => CapabilityStatus::Countered,
+        CorrectionStage::RolledBack => CapabilityStatus::RolledBack,
+        CorrectionStage::Expired => CapabilityStatus::Expired,
+    }
+}
+
+fn validate_channel_impact(
+    impact: CorrectionImpact,
+    channel: CorrectionChannel,
+) -> Result<(), GrowthRegistryError> {
+    if impact.expected_channel()? != channel {
+        return Err(GrowthRegistryError::InvalidTransition);
+    }
+    Ok(())
 }
 
 fn validate_evidence_refs(refs: &[u64], require_nonempty: bool) -> Result<(), GrowthRegistryError> {
@@ -1021,6 +1267,7 @@ fn validate_registration_request(
     if request.audit_class != ContextAuditClass::CapabilityGap {
         return Err(GrowthRegistryError::InvalidAudit);
     }
+    validate_channel_impact(request.impact, request.channel)?;
     validate_evidence_refs(&request.evidence_refs, true)?;
     validate_plasticity(&request.plasticity)?;
     Ok(())
@@ -1044,6 +1291,7 @@ fn validate_proposal_request(
     if request.audit_class != ContextAuditClass::CapabilityGap {
         return Err(GrowthRegistryError::InvalidAudit);
     }
+    validate_channel_impact(request.impact, request.channel)?;
     validate_evidence_refs(&request.evidence_refs, true)?;
     Ok(())
 }
@@ -1118,6 +1366,49 @@ mod tests {
         }
     }
 
+    fn proposal_request() -> GrowthCorrectionProposalRequest {
+        GrowthCorrectionProposalRequest {
+            trigger: CorrectionTrigger::TaskFailure,
+            audit_class: ContextAuditClass::CapabilityGap,
+            channel: CorrectionChannel::SlowConsolidation,
+            impact: CorrectionImpact::CapabilityDomain,
+            scope_ref: 30_001,
+            task_code: 12,
+            condition_code: 3,
+            evidence_refs: vec![401],
+            parent_event_id: 901,
+            confidence_bp: 5_000,
+            versions: base_registration().versions,
+            failure_code: 5,
+            resource_code: 2,
+            created_at_ns: 3_000,
+            expires_at_ns: 0,
+        }
+    }
+
+    fn advance_to_proposed(
+        registry: &mut GrowthRegistry,
+        domain: CapabilityDomain,
+        token: u32,
+    ) -> GrowthCorrectionEvent {
+        let latest = registry.get(domain, token).unwrap().latest_seq;
+        registry
+            .collect_evidence(latest, vec![11, 12], 2_000)
+            .unwrap();
+        registry
+            .propose_correction(domain, token, proposal_request())
+            .unwrap()
+    }
+
+    fn advance_to_validating(
+        registry: &mut GrowthRegistry,
+        domain: CapabilityDomain,
+        token: u32,
+    ) -> GrowthCorrectionEvent {
+        let latest = registry.get(domain, token).unwrap().latest_seq;
+        registry.begin_validation(latest, 2_500).unwrap()
+    }
+
     #[test]
     fn empty_registry_is_default_and_exposes_bounded_codes() {
         let registry = GrowthRegistry::new();
@@ -1148,7 +1439,7 @@ mod tests {
         assert_eq!(registry.event_len(), 1);
 
         let event = registry.event(1).unwrap();
-        assert_eq!(event.stage, CorrectionStage::Proposed);
+        assert_eq!(event.stage, CorrectionStage::Triggered);
         assert_eq!(event.audit_class, ContextAuditClass::CapabilityGap);
     }
 
@@ -1232,6 +1523,129 @@ mod tests {
     }
 
     #[test]
+    fn channel_matches_impact_scope_and_current_task_accepts_without_slow_samples() {
+        let mut registry = GrowthRegistry::new();
+        let mut immediate = base_registration();
+        immediate.capability_token = 104;
+        immediate.impact = CorrectionImpact::CurrentTask;
+        immediate.channel = CorrectionChannel::Immediate;
+        immediate.scope_ref = 20_004;
+        immediate.parent_event_id = 904;
+        registry.register_capability(immediate).unwrap();
+        let latest = registry
+            .get(CapabilityDomain::Skill, 104)
+            .unwrap()
+            .latest_seq;
+        registry
+            .collect_evidence(latest, vec![11, 12], 2_000)
+            .unwrap();
+        let mut immediate_proposal = proposal_request();
+        immediate_proposal.impact = CorrectionImpact::CurrentTask;
+        immediate_proposal.channel = CorrectionChannel::Immediate;
+        immediate_proposal.scope_ref = 20_004;
+        immediate_proposal.parent_event_id = 904;
+        registry
+            .propose_correction(CapabilityDomain::Skill, 104, immediate_proposal)
+            .unwrap();
+        let validating = advance_to_validating(&mut registry, CapabilityDomain::Skill, 104);
+
+        let accepted = registry.accept_correction(validating.seq, 3_000).unwrap();
+        assert_eq!(accepted.stage, CorrectionStage::Accepted);
+        assert_eq!(accepted.channel, CorrectionChannel::Immediate);
+        assert_eq!(
+            registry.get(CapabilityDomain::Skill, 104).unwrap().status,
+            CapabilityStatus::Validated
+        );
+
+        let mut mismatched_task = base_registration();
+        mismatched_task.impact = CorrectionImpact::CurrentTask;
+        mismatched_task.channel = CorrectionChannel::SlowConsolidation;
+        mismatched_task.capability_token = 105;
+        mismatched_task.scope_ref = 20_005;
+        mismatched_task.parent_event_id = 905;
+        assert_eq!(
+            registry.register_capability(mismatched_task).err(),
+            Some(GrowthRegistryError::InvalidTransition)
+        );
+
+        let mut mismatched_domain = base_registration();
+        mismatched_domain.channel = CorrectionChannel::Immediate;
+        mismatched_domain.capability_token = 106;
+        mismatched_domain.scope_ref = 20_006;
+        mismatched_domain.parent_event_id = 906;
+        assert_eq!(
+            registry.register_capability(mismatched_domain).err(),
+            Some(GrowthRegistryError::InvalidTransition)
+        );
+    }
+
+    #[test]
+    fn slow_correction_requires_repeated_samples_before_acceptance() {
+        let mut registry = GrowthRegistry::new();
+        registry.register_capability(base_registration()).unwrap();
+        advance_to_proposed(&mut registry, CapabilityDomain::Skill, 101);
+        let validating = advance_to_validating(&mut registry, CapabilityDomain::Skill, 101);
+
+        registry
+            .add_observation(CapabilityDomain::Skill, 101, observation())
+            .unwrap();
+        assert_eq!(
+            registry.accept_correction(validating.seq, 3_000).err(),
+            Some(GrowthRegistryError::InvalidTransition)
+        );
+
+        let mut second = observation();
+        second.evidence_refs = vec![22];
+        second.result = ObservationResult::Success;
+        registry
+            .add_observation(CapabilityDomain::Skill, 101, second)
+            .unwrap();
+        let accepted = registry.accept_correction(validating.seq, 4_000).unwrap();
+        assert_eq!(accepted.stage, CorrectionStage::Accepted);
+        assert_eq!(accepted.channel, CorrectionChannel::SlowConsolidation);
+    }
+
+    #[test]
+    fn illegal_lifecycle_transitions_are_closed() {
+        let mut registry = GrowthRegistry::new();
+        registry.register_capability(base_registration()).unwrap();
+
+        assert_eq!(
+            registry.begin_validation(1, 2_000).err(),
+            Some(GrowthRegistryError::InvalidTransition)
+        );
+        assert_eq!(
+            registry.accept_correction(1, 2_000).err(),
+            Some(GrowthRegistryError::InvalidTransition)
+        );
+
+        registry.collect_evidence(1, vec![11, 12], 2_000).unwrap();
+        assert_eq!(
+            registry.accept_correction(2, 2_500).err(),
+            Some(GrowthRegistryError::InvalidTransition)
+        );
+
+        registry
+            .propose_correction(CapabilityDomain::Skill, 101, proposal_request())
+            .unwrap();
+        assert_eq!(
+            registry.accept_correction(3, 3_000).err(),
+            Some(GrowthRegistryError::InvalidTransition)
+        );
+
+        let validating = registry.begin_validation(3, 3_500).unwrap();
+        let held = registry
+            .hold_correction(CapabilityDomain::Skill, 101, 4_000)
+            .unwrap();
+        assert_eq!(validating.stage, CorrectionStage::Validating);
+        assert_eq!(held.stage, CorrectionStage::Held);
+        assert_eq!(
+            registry.begin_validation(held.seq, 4_500).err(),
+            Some(GrowthRegistryError::InvalidTransition)
+        );
+    }
+
+    #[test]
     fn observations_require_existing_capability_and_valid_evidence() {
         let mut registry = GrowthRegistry::new();
         assert_eq!(
@@ -1256,23 +1670,27 @@ mod tests {
     fn counter_and_rollback_keep_audit_history() {
         let mut registry = GrowthRegistry::new();
         registry.register_capability(base_registration()).unwrap();
+        advance_to_proposed(&mut registry, CapabilityDomain::Skill, 101);
+        let validating = advance_to_validating(&mut registry, CapabilityDomain::Skill, 101);
 
-        let counter = registry.counter_correction(1, vec![31, 32], 3_000).unwrap();
+        let counter = registry
+            .counter_correction(validating.seq, vec![31, 32], 3_000)
+            .unwrap();
         assert_eq!(counter.stage, CorrectionStage::Countered);
-        assert_eq!(counter.counter_seq, 1);
+        assert_eq!(counter.counter_seq, validating.seq);
         let entry = registry.get(CapabilityDomain::Skill, 101).unwrap();
         assert_eq!(entry.status, CapabilityStatus::Countered);
-        assert_eq!(entry.counter_seq, 2);
+        assert_eq!(entry.counter_seq, counter.seq);
         assert_eq!(entry.counter_sample_count, 1);
 
         let rollback = registry
-            .rollback_correction(CapabilityDomain::Skill, 101, 2, 4_000)
+            .rollback_correction(CapabilityDomain::Skill, 101, counter.seq, 4_000)
             .unwrap();
         assert_eq!(rollback.stage, CorrectionStage::RolledBack);
-        assert_eq!(rollback.rollback_to_seq, 2);
+        assert_eq!(rollback.rollback_to_seq, counter.seq);
         let entry = registry.get(CapabilityDomain::Skill, 101).unwrap();
         assert_eq!(entry.status, CapabilityStatus::RolledBack);
-        assert_eq!(entry.rollback_to_seq, 2);
+        assert_eq!(entry.rollback_to_seq, counter.seq);
 
         assert_eq!(
             registry
@@ -1363,32 +1781,21 @@ mod tests {
             Some(GrowthRegistryError::Capacity)
         );
 
-        let proposal = GrowthCorrectionProposalRequest {
-            trigger: CorrectionTrigger::TaskFailure,
-            audit_class: ContextAuditClass::CapabilityGap,
-            channel: CorrectionChannel::SlowConsolidation,
-            impact: CorrectionImpact::CapabilityDomain,
-            scope_ref: 30_001,
-            task_code: 7,
-            condition_code: 8,
-            evidence_refs: vec![401],
-            parent_event_id: 901,
-            confidence_bp: 5_000,
-            versions: base_registration().versions,
-            failure_code: 3,
-            resource_code: 2,
-            created_at_ns: 4_000,
-            expires_at_ns: 0,
-        };
-        for index in 0..(MAX_GROWTH_CORRECTION_EVENTS - MAX_GROWTH_CAPABILITIES) as u32 {
+        for entry in registry.entries() {
+            let domain = entry.request.domain;
+            let token = entry.request.capability_token;
+            let latest = entry.latest_seq;
+            registry.collect_evidence(latest, vec![401], 4_000).unwrap();
             registry
-                .propose_correction(CapabilityDomain::Skill, 1_001, proposal.clone())
+                .propose_correction(domain, token, proposal_request())
                 .unwrap();
-            let _ = index;
+            let latest = registry.get(domain, token).unwrap().latest_seq;
+            registry.begin_validation(latest, 4_500).unwrap();
         }
+        let first = registry.entries()[0].clone();
         assert_eq!(
             registry
-                .propose_correction(CapabilityDomain::Skill, 1_001, proposal.clone())
+                .collect_evidence(first.latest_seq, vec![402], 5_000)
                 .err(),
             Some(GrowthRegistryError::Capacity)
         );
@@ -1427,7 +1834,7 @@ mod tests {
     fn terminal_hold_reject_expire_events_are_recorded() {
         let mut registry = GrowthRegistry::new();
         registry.register_capability(base_registration()).unwrap();
-
+        advance_to_proposed(&mut registry, CapabilityDomain::Skill, 101);
         let hold = registry
             .hold_correction(CapabilityDomain::Skill, 101, 3_000)
             .unwrap();
@@ -1437,21 +1844,33 @@ mod tests {
             CapabilityStatus::CandidateHeld
         );
 
+        let mut reject_registration = base_registration();
+        reject_registration.capability_token = 102;
+        reject_registration.scope_ref = 20_002;
+        reject_registration.parent_event_id = 902;
+        registry.register_capability(reject_registration).unwrap();
+        advance_to_proposed(&mut registry, CapabilityDomain::Skill, 102);
         let reject = registry
-            .reject_correction(CapabilityDomain::Skill, 101, 4_000)
+            .reject_correction(CapabilityDomain::Skill, 102, 4_000)
             .unwrap();
         assert_eq!(reject.stage, CorrectionStage::Rejected);
         assert_eq!(
-            registry.get(CapabilityDomain::Skill, 101).unwrap().status,
+            registry.get(CapabilityDomain::Skill, 102).unwrap().status,
             CapabilityStatus::Rejected
         );
 
+        let mut expire_registration = base_registration();
+        expire_registration.capability_token = 103;
+        expire_registration.scope_ref = 20_003;
+        expire_registration.parent_event_id = 903;
+        registry.register_capability(expire_registration).unwrap();
+        advance_to_proposed(&mut registry, CapabilityDomain::Skill, 103);
         let expire = registry
-            .expire_entry(CapabilityDomain::Skill, 101, 5_000)
+            .expire_entry(CapabilityDomain::Skill, 103, 5_000)
             .unwrap();
         assert_eq!(expire.stage, CorrectionStage::Expired);
         assert_eq!(
-            registry.get(CapabilityDomain::Skill, 101).unwrap().status,
+            registry.get(CapabilityDomain::Skill, 103).unwrap().status,
             CapabilityStatus::Expired
         );
     }
@@ -1480,12 +1899,21 @@ mod tests {
             created_at_ns: 3_000,
             expires_at_ns: 0,
         };
+        source.collect_evidence(1, vec![11, 12], 2_000).unwrap();
         source
             .propose_correction(CapabilityDomain::Skill, 101, proposal)
             .unwrap();
-        source.counter_correction(3, vec![61], 4_000).unwrap();
+        let validating = source
+            .begin_validation(
+                source.get(CapabilityDomain::Skill, 101).unwrap().latest_seq,
+                3_500,
+            )
+            .unwrap();
+        let counter = source
+            .counter_correction(validating.seq, vec![61], 4_000)
+            .unwrap();
         source
-            .rollback_correction(CapabilityDomain::Skill, 101, 4, 5_000)
+            .rollback_correction(CapabilityDomain::Skill, 101, counter.seq, 5_000)
             .unwrap();
 
         let mut restored = GrowthRegistry::new();
