@@ -112,3 +112,54 @@ M38 要回答的不是“它像不像人”，而是“这套最小闭环连续�
 - 不新增情绪、性格、三观、valence、读心、信任排名、身份核心等心理标签；
 - 不把社会镜映候选接入决策收益或安全门；
 - 不宣称人格形成、真实情绪、自我意识、长期社会接受或门槛 8 达成。
+
+## 6. M38.2 收口记录（2026-12-04）
+
+### 6.1 实施结论
+
+M38.2 已完成并推送，源码提交为 `d567c0fc74669355e00a988096622319ccfa30ff`，提交信息 `feat(autonomy): expose liveness and model fault report`；GitHub Actions CI run `47265522053` 结论为 success：`https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47265522053`。
+
+本工单只增强 `fasti-autonomy` 的确定性观测与报告，不改 Runtime 写边界、不接 LLM、不新增磁盘 DTO/文件家族、不引入网络/线程/异步 worker，也不把活性字段解释为主观体验或自我意识。
+
+### 6.2 字段与行为
+
+- `AutonomyConfig` 新增 `liveness_window_ticks` 与 `max_allowed_progress_gap_ticks`，默认分别为 50 tick 和 500 tick；两者为 0 时返回 `AutonomyError::InvalidConfig`。
+- `AutonomyReport`/手写 JSON 新增并透出：
+  - `self_model_faults`；
+  - `other_model_faults`；
+  - `social_mirror_faults`；
+  - `last_progress_tick`；
+  - `max_progress_gap_ticks`；
+  - `progress_windows` / `stalled_windows`；
+  - `liveness_window_ticks` / `max_allowed_progress_gap_ticks`。
+- 有效进展只统计成功 sandbox action、成功 learning update、合法 goal transition；世界输入、内部 Sleep 和单纯时钟推进不计为目标进展。
+- sandbox 有效增量按 `sandbox_actions` 增量减去 `sandbox_action_failures` 增量计算，并使用 `saturating_sub` 防止计数回绕。
+- 每 50 tick 关闭一个完整 liveness window；窗口内有有效进展计入 `progress_windows`，否则计入 `stalled_windows`。不足一个窗口的尾部不强行判定，避免短 smoke 误报。
+- `last_progress_tick` 在尚无进展时保持 0；`max_progress_gap_ticks` 同时覆盖首次进展前和最近进展后的连续无进展 tick。
+- 重启时 `Totals` 跨会话累计 RuntimeStats，liveness 的逻辑 tick、last progress、最大 gap 和当前窗口进展保持连续；新会话的 RuntimeStats 基线重置为 0，避免把上一会话计数重复吸收。
+- `passed` 新增硬断言：必须发生过有效进展、最大无进展间隔不得超过配置阈值，且 self/other/social 三类模型 fault 报告值均为 0（正常 soak 基线）。
+
+### 6.3 测试与证据
+
+本地完整验证全部通过：
+
+1. `cargo fmt --all -- --check`；
+2. `cargo check --workspace`；
+3. `cargo test --workspace --no-fail-fast -- --test-threads=1`：398 项测试通过、0 失败、0 忽略；
+4. `cargo build --workspace --all-targets`；
+5. `git diff --check`。
+
+新增/增强测试：
+
+- `totals_accumulate_model_faults_across_restart_sessions`：锁定三类模型 fault 在两个 Runtime 会话统计中的累加结果，防止重启丢数或重复计数；
+- `liveness_report_tracks_progress_windows_and_model_fault_baseline`：锁定 300 tick 下 6 个完整窗口、0 个停滞窗口、last progress、最大 gap、三类 fault 基线和 JSON 输出；
+- `liveness_config_rejects_zero_windows_and_gap_limits`：锁定两个活性配置的非零校验；
+- `restart_recovers_goals_without_loss_or_duplicate_completion`：补充重启后的活性连续和三类 fault 基线断言。
+
+1000 tick release autonomy smoke 通过，关键报告值为：`ticks=1000`、`restarts=142`、`last_progress_tick=952`、`max_progress_gap_ticks=48`、`progress_windows=20`、`stalled_windows=0`，三类模型 fault 均为 0，`passed=true`。
+
+### 6.4 边界与后续
+
+- M38.2 的 fault 数值是工程遥测，只能回到 `RuntimeStats` 和审计事件；不产生心理标签、人格结论、关系定论或自我意识宣称。
+- M38.3 仍独立处理多速率 lane 同时到期的分派问题，本提交没有修改 Scheduler/Runtime lane 调度策略。
+- M38.4 继续补 M35–M37 多会话显式集成脚本；M38.5/M38.6 再做 CI 分层、30 分钟 soak 和基准归档；M38.7 统一回写运维手册、卷 1/卷 3 文档矩阵与组件注册表。
