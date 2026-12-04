@@ -73,8 +73,8 @@ prototype/m2/
 │   │   │   ├── language_interpreter.rs M41 Placeholder/Scripted 确定性语言解释器与弃权/澄清/拒绝
 │   │   │   ├── language_session.rs M41 容量 32 的易失语言会话、TTL 与 numeric audit
 │   │   │   ├── stable_provenance.rs M42a V4 provenance、六类先验、回滚链与分域卫生报告
-│   │   │   ├── growth_registry.rs M42b 能力/矫正封闭台账、生命周期门控、可塑性软窗口与有界纵向样本
-│   │   │   ├── ports.rs       内存/文件/故障注入端口适配、Memory V1-V4 迁移与原子备份
+│   │   │   ├── growth_registry.rs M42b/M42c 能力/矫正封闭台账、生命周期门控、可塑性软窗口、有界样本与事件溯源重放
+│   │   │   ├── ports.rs       内存/文件/故障注入端口适配、Memory V1-V4 迁移、R/G/S 成长流水与原子备份
 │   │   │   ├── port_contracts.rs  十类端口元数据、trait、测试适配器与现有状态适配器
 │   │   │   ├── action.rs      行动候选与门控
 │   │   │   ├── attention.rs   Appraisal、有界注意工作记忆与进展见证
@@ -83,8 +83,8 @@ prototype/m2/
 │   │   │   ├── learning.rs     情境分桶期望奖励/快慢误差 EMA 账本与有界淘汰
 │   │   │   ├── learning_store.rs  学习存储端口、内存/文件假实现与有界压缩
 │   │   │   ├── audit.rs       有界只读审计环
-│   │   │   └── runtime.rs     最小闭环组合根（记忆/目标/学习三存储泛型与 L6 ModelPort 泛型，默认 Placeholder）
-│   │   └── tests/             跨模块契约测试（含 M40 双 Runtime 重放、M41 语言控制八问、M42a 持久 provenance/卷10十问、M42b 成长矫正边界/重放/卷10映射、过载/断连/有界输出/真实进程崩溃）
+│   │   │   └── runtime.rs     最小闭环组合根（记忆/目标/学习三存储泛型、成长注册表启动重建与权威持久窄门，L6 ModelPort 泛型默认 Placeholder）
+│   │   └── tests/             跨模块契约测试（含 M40 双 Runtime 重放、M41 语言控制八问、M42a 持久 provenance、M42b 成长矫正边界、M42c R/G/S 持久重放/故障回滚、过载/断连/有界输出/真实进程崩溃）
 │   └── fasti-bench/
 │       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal/maintenance-journal-compact/goals/attention/decision/sandbox 十七种基准模式
 │   └── fasti-maintenance/
@@ -103,7 +103,7 @@ prototype/m2/
 │       └── tests/autonomy_tests.rs 确定性重放、恢复、故障注入、学习有效性与预算测试
 ├── benchmarks/                实机基准报告与原始输出
 ├── deploy/systemd/            内置监督器与 systemd 外部监督部署样例
-├── docs/                      运维手册、M26 起路线图、M26–M42b 工单与阶段收口记录
+├── docs/                      运维手册、M26 起路线图、M26–M42c 工单与阶段收口记录
 └── scripts/                   Linux 分层门禁/soak、Windows 验证、Python IPC、维护进程基准与 M19 故障演练脚本
 ```
 
@@ -710,6 +710,20 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【工程约束】本里程碑只开放工程能力域候选台账；Goal/Learning 仍保持 V1，不升级 DTO，不新增第四个主状态文件、端口、Publisher、异步、线程、HTTP、SDK、账号或第三方依赖。注册表不是新决策中枢，L6、语言解释器、外部 adapter 和测试脚本不能直写注册表、SelfModel、OtherModel、SocialMirror、GoalLedger 或 LearningLedger；真实成长候选写入链路和持久化协议留后续子工单。
 
 【脑事实禁区】能力域、样本计数、反例/复发/迁移计数、状态码和只读引用只证明矫正制度在工程上可引用、可审计、可重放、可回滚；不输出全局成长分、成熟度排名、人格标签、自我意识、身份核心、价值所有权、真实成长、真实技能毕业、生物机制或门槛 8 证据。价值所有权、身份承诺、自传版本链和身份连续性留 M43。
+
+## M42c 成长注册表持久重放冻结（2026-12-04）
+
+【实读】M42c 工单见 [`docs/M42c-WORK-ORDERS.md`](docs/M42c-WORK-ORDERS.md)。本里程碑沿用 M42a 的同一个 `memory.fasti`，不新增 `growth.fasti` 或第四个主状态文件；在 V4 header、`P,` provenance 行和 `M,` 记忆行之外追加固定字段的 `R,` 注册行、`G,` 矫正事件行和 `S,` 观察样本行。三类行只保存封闭枚举 code、u16/u32/u64、版本指纹、证据槽、复发/迁移引用和可塑性数值，不保存自然语言能力名或原始文本。
+
+【实读】`GrowthRegistry` 仍是 Runtime 内存中的当前视图和有界状态机；FileMemoryStore 启动时解析 R/G/S 并调用 `restore_journal`，按全局 seq 重放注册、矫正事件和观察样本，重新计算样本/反例/复发/迁移/版本匹配等派生计数。原子重写在同一临时文件内完成 sync 和 rename，保留 M42a 的备份、torn tail 截断和损坏 fail-closed 语义；坏 code、短行、重复/断序、注册与 Triggered 事件不匹配、证据槽异常、容量超限和存储故障均不能伪装成有效投影。
+
+【实读】Runtime 新增 `commit_growth` crate 内权威窄门，统一覆盖注册、观察、取证、验证、接受、提议、反例、回滚、持有、拒绝和过期：先改内存状态机，再提交存储；如果 File/InMemory/Faulting 存储返回故障，立即恢复操作前内存快照并返回 `PersistenceFailed`。L6、语言解释器、外部 adapter、leaf module 和测试脚本仍不能获得 `GrowthRegistry` 或稳定存储直写句柄；`with_plain_store` 只兼容非持久测试 double。
+
+【实读】M42c.4 后 fasti-core lib 299 项测试、workspace 共 547 项测试、0 失败、0 忽略；新增 `tests/m42c_growth_persistence_tests.rs` 4 项集成测试，锁定无第四状态文件、空依赖、10 端口、Payload 四槽、growth 领域模块无 IO/StorePort/String、卷 10 工程口径和禁用网络/async/SDK。代码提交 `41bda4ba500d9232d80fc6ae12788f4cae5a975b`，远端 CI run `47363871072` 同 SHA 重跑后 success；ci-smoke trace hash 保持 `10618009838705198424`、`passed=true`。
+
+【工程约束】本里程碑只建立有界容量内的成长事件持久底座和 Runtime 重放/回滚契约；生产 loop 自动候选写入、compact/淘汰规则、跨文件事务、动态价值维度、长期外部评测、身份承诺和自传版本链均未开放。Goal/Learning 保持 V1，IdentitySlot 保持关闭，端口总数仍为 10，fasti-core 仍无第三方依赖。
+
+【脑事实禁区】R/G/S 重放只证明工程事件流水可跨重启引用、审计、恢复和回滚；不证明人格、自我意识、身份连续性、价值所有权、成熟度、真实技能毕业、真实成长、生物机制或门槛 8。工程 rollback 只排除当前事实视图，不宣称删除身份、自我、人格或价值所有权；这些语义仍留 M43 单独冻结。
 
 ## Rust 工具链策略（2026-12-03）
 
