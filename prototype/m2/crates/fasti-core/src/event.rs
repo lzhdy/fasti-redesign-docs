@@ -16,6 +16,7 @@ pub const MODULE_SANDBOX: u16 = 13;
 pub const MODULE_LEARNING: u16 = 14;
 pub const MODULE_SELF: u16 = 15;
 pub const MODULE_OTHER: u16 = 16;
+pub const MODULE_LANGUAGE: u16 = 17;
 
 pub const KIND_WORLD_EVENT: u16 = 1;
 pub const KIND_NEURAL_EVENT: u16 = 2;
@@ -64,6 +65,7 @@ pub const KIND_OTHER_MODEL_UPDATED: u16 = 44;
 pub const KIND_OTHER_MODEL_QUERIED: u16 = 45;
 pub const KIND_SELF_MIRROR_UPDATED: u16 = 46;
 pub const KIND_SELF_MIRROR_QUERIED: u16 = 47;
+pub const KIND_LANGUAGE_CONTROL_DISPOSITION: u16 = 48;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Payload(pub [u64; 4]);
 

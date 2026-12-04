@@ -21,16 +21,17 @@ use crate::event::{
     KIND_ATTENTION_SLEEP, KIND_AUDIT_FAULT, KIND_CLARIFICATION_REQUESTED, KIND_COMMITMENT_SWITCH,
     KIND_DECISION_DENIED, KIND_DECISION_MADE, KIND_DRIVE_CHANGED, KIND_ENDOCRINE_ADVANCED,
     KIND_ENDOCRINE_TRIGGERED, KIND_EXPLORATION, KIND_GOAL_PROPOSED, KIND_GOAL_RESTORED,
-    KIND_GOAL_TRANSITION, KIND_LEARNING_UPDATED, KIND_MEMORY_CONSOLIDATED,
-    KIND_MEMORY_EVIDENCE_RECALLED, KIND_MEMORY_RECALLED, KIND_MEMORY_RELATION_RECALLED,
-    KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT,
-    KIND_MOTIVATION_PRESSURE_RELEASED, KIND_NEURAL_AUTONOMIC_CHANGED, KIND_NEURAL_HANDLER_FAULT,
-    KIND_NEURAL_MODE_BROADCAST, KIND_NEURAL_REFLEX, KIND_NEURAL_SALIENCE, KIND_OTHER_MODEL_QUERIED,
-    KIND_OTHER_MODEL_UPDATED, KIND_PLAN_SELECTED, KIND_PLAN_STEP, KIND_PLAN_TRUNCATED,
-    KIND_PROGRESS_WITNESS, KIND_SANDBOX_EVENT, KIND_SELF_MIRROR_QUERIED, KIND_SELF_MIRROR_UPDATED,
-    KIND_SELF_MODEL_QUERIED, KIND_SELF_MODEL_UPDATED, KIND_SOMATIC_CHANGED, KIND_VALUE_CONFLICT,
-    KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION, MODULE_ATTENTION, MODULE_AUDIT,
-    MODULE_BRAIN, MODULE_DECISION, MODULE_ENDOCRINE, MODULE_GOAL, MODULE_LEARNING, MODULE_MEMORY,
+    KIND_GOAL_TRANSITION, KIND_LANGUAGE_CONTROL_DISPOSITION, KIND_LEARNING_UPDATED,
+    KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_EVIDENCE_RECALLED, KIND_MEMORY_RECALLED,
+    KIND_MEMORY_RELATION_RECALLED, KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN,
+    KIND_MOTIVATION_INTERRUPT, KIND_MOTIVATION_PRESSURE_RELEASED, KIND_NEURAL_AUTONOMIC_CHANGED,
+    KIND_NEURAL_HANDLER_FAULT, KIND_NEURAL_MODE_BROADCAST, KIND_NEURAL_REFLEX,
+    KIND_NEURAL_SALIENCE, KIND_OTHER_MODEL_QUERIED, KIND_OTHER_MODEL_UPDATED, KIND_PLAN_SELECTED,
+    KIND_PLAN_STEP, KIND_PLAN_TRUNCATED, KIND_PROGRESS_WITNESS, KIND_SANDBOX_EVENT,
+    KIND_SELF_MIRROR_QUERIED, KIND_SELF_MIRROR_UPDATED, KIND_SELF_MODEL_QUERIED,
+    KIND_SELF_MODEL_UPDATED, KIND_SOMATIC_CHANGED, KIND_VALUE_CONFLICT, KIND_WORLD_ACTION,
+    KIND_WORLD_EVENT, MODULE_ACTION, MODULE_ATTENTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_DECISION,
+    MODULE_ENDOCRINE, MODULE_GOAL, MODULE_LANGUAGE, MODULE_LEARNING, MODULE_MEMORY,
     MODULE_MOTIVATION, MODULE_NEURAL, MODULE_OTHER, MODULE_SANDBOX, MODULE_SELF, MODULE_SOMATIC,
     MODULE_WORLD,
 };
@@ -44,7 +45,18 @@ use crate::l6_coordinator::{
     L6RuntimeCoordinator, L6RuntimeStats,
 };
 use crate::l6_model::{
-    L6ModelPort, L6ModelRequest, L6ModelStatus, L6ReadOnlySnapshot, PlaceholderL6ModelPort,
+    L6ModelFaultReason, L6ModelPort, L6ModelRequest, L6ModelStatus, L6ReadOnlySnapshot,
+    PlaceholderL6ModelPort,
+};
+use crate::l6_proposal::L6ProposalError;
+use crate::language_control::LanguageControlRequest;
+use crate::language_interpreter::{
+    L6LanguageInterpretRequest, L6LanguageInterpreter, LanguageControlDecision,
+    PlaceholderL6LanguageInterpreter,
+};
+use crate::language_session::{
+    LanguageAuditEntry, LanguageRuntimeSession, LanguageRuntimeStats, LanguageSessionDisposition,
+    LanguageSessionError, LanguageSubmissionReport, LANGUAGE_DETAIL_CIRCUIT_OPEN,
 };
 use crate::learning::{
     LearningFeedback, LearningLedger, LearningRateProfile, LearningUpdate, FAST_ALPHA_BP,
@@ -273,6 +285,7 @@ pub struct Runtime<
     social_mirror: SocialMirrorModel,
     l6_model: M,
     l6: L6RuntimeCoordinator,
+    language: LanguageRuntimeSession,
 }
 
 impl Runtime {
@@ -374,6 +387,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort>
             social_mirror: SocialMirrorModel::new(),
             l6_model: PlaceholderL6ModelPort::new(),
             l6: L6RuntimeCoordinator::new(),
+            language: LanguageRuntimeSession::new(),
         }
     }
 }
@@ -418,6 +432,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             social_mirror,
             l6_model: _,
             l6,
+            language,
         } = self;
         Runtime {
             clock,
@@ -455,6 +470,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             social_mirror,
             l6_model,
             l6,
+            language,
         }
     }
 
@@ -921,6 +937,14 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
 
     pub fn l6_proposal_queue(&self) -> &crate::l6_proposal::BoundedL6ProposalQueue {
         self.l6.queue()
+    }
+
+    pub fn language_session(&self) -> &LanguageRuntimeSession {
+        &self.language
+    }
+
+    pub fn language_stats(&self) -> LanguageRuntimeStats {
+        self.language.stats()
     }
 
     pub fn goals(&self) -> &GoalLedger {
@@ -1838,6 +1862,216 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
         }
     }
 
+    pub fn submit_language_request(
+        &mut self,
+        request: &LanguageControlRequest,
+    ) -> Result<LanguageSubmissionReport, LanguageSessionError> {
+        let mut interpreter = PlaceholderL6LanguageInterpreter::new();
+        self.submit_language_request_with(request, &mut interpreter)
+    }
+
+    pub fn submit_language_request_with<I: L6LanguageInterpreter>(
+        &mut self,
+        request: &LanguageControlRequest,
+        interpreter: &mut I,
+    ) -> Result<LanguageSubmissionReport, LanguageSessionError> {
+        let now_ns = self.clock.now_ns();
+        let receipt = match self.language.validate_and_store(now_ns, request) {
+            Ok(receipt) => receipt,
+            Err(error @ LanguageSessionError::SessionCapacityRejected) => {
+                if let Some(entry) = self.language.latest_audit() {
+                    self.record_language_audit_event(entry);
+                }
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
+
+        let model_version = interpreter.model_version();
+        if self.l6.prepare_call(now_ns).is_none() {
+            let report = self.finish_language(
+                now_ns,
+                receipt,
+                LanguageSessionDisposition::CircuitOpen,
+                LANGUAGE_DETAIL_CIRCUIT_OPEN,
+                model_version,
+                0,
+                Vec::new(),
+            );
+            return Ok(report);
+        }
+
+        let snapshot = L6ReadOnlySnapshot::new(
+            now_ns,
+            self.snapshot(),
+            self.self_model_snapshot(),
+            self.other_model_snapshot(),
+            self.social_mirror_snapshot(),
+        );
+        let snapshot_fingerprint = snapshot.fingerprint();
+        let interpret_request =
+            L6LanguageInterpretRequest::new(request, &snapshot, snapshot_fingerprint);
+
+        let report = match interpreter.interpret(&interpret_request) {
+            Err(reason) => {
+                self.l6.record_language_fault(now_ns, reason);
+                self.finish_language(
+                    now_ns,
+                    receipt,
+                    LanguageSessionDisposition::Faulted,
+                    reason.code(),
+                    model_version,
+                    snapshot_fingerprint,
+                    Vec::new(),
+                )
+            }
+            Ok(decision) => match decision {
+                LanguageControlDecision::StateRead(state_read) => {
+                    self.l6.record_language_success();
+                    self.finish_language(
+                        now_ns,
+                        receipt,
+                        LanguageSessionDisposition::StateRead,
+                        u16::from(state_read.snapshot_schema_version),
+                        model_version,
+                        snapshot_fingerprint,
+                        Vec::new(),
+                    )
+                }
+                LanguageControlDecision::Clarification(clarification) => {
+                    self.l6.record_language_success();
+                    self.finish_language(
+                        now_ns,
+                        receipt,
+                        LanguageSessionDisposition::ClarificationRequired,
+                        clarification.question_code,
+                        model_version,
+                        snapshot_fingerprint,
+                        Vec::new(),
+                    )
+                }
+                LanguageControlDecision::Abstain(abstain) => {
+                    self.l6.record_language_success();
+                    self.finish_language(
+                        now_ns,
+                        receipt,
+                        LanguageSessionDisposition::Abstained,
+                        abstain.reason_code,
+                        model_version,
+                        snapshot_fingerprint,
+                        Vec::new(),
+                    )
+                }
+                LanguageControlDecision::Rejected(rejection) => {
+                    self.l6.record_language_success();
+                    self.finish_language(
+                        now_ns,
+                        receipt,
+                        LanguageSessionDisposition::Rejected,
+                        rejection.reason.code(),
+                        model_version,
+                        snapshot_fingerprint,
+                        Vec::new(),
+                    )
+                }
+                LanguageControlDecision::Proposal(draft) => {
+                    match self.l6.submit_language_draft(
+                        now_ns,
+                        model_version,
+                        snapshot_fingerprint,
+                        draft,
+                    ) {
+                        Ok(envelope_id) => {
+                            self.l6.record_language_success();
+                            self.finish_language(
+                                now_ns,
+                                receipt,
+                                LanguageSessionDisposition::ProposalSubmitted,
+                                0,
+                                model_version,
+                                snapshot_fingerprint,
+                                vec![envelope_id],
+                            )
+                        }
+                        Err(L6ProposalError::CapacityRejected) => {
+                            self.l6.record_language_success();
+                            self.finish_language(
+                                now_ns,
+                                receipt,
+                                LanguageSessionDisposition::CapacityRejected,
+                                L6ProposalError::CapacityRejected.code(),
+                                model_version,
+                                snapshot_fingerprint,
+                                Vec::new(),
+                            )
+                        }
+                        Err(error) => {
+                            self.l6
+                                .record_language_fault(now_ns, L6ModelFaultReason::InvalidRequest);
+                            self.finish_language(
+                                now_ns,
+                                receipt,
+                                LanguageSessionDisposition::ProposalInvalid,
+                                error.code(),
+                                model_version,
+                                snapshot_fingerprint,
+                                Vec::new(),
+                            )
+                        }
+                    }
+                }
+            },
+        };
+        Ok(report)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_language(
+        &mut self,
+        now_ns: u64,
+        receipt: crate::language_control::LanguageRequestReceipt,
+        disposition: LanguageSessionDisposition,
+        detail_code: u16,
+        model_version: u64,
+        snapshot_fingerprint: u64,
+        envelope_ids: Vec<u64>,
+    ) -> LanguageSubmissionReport {
+        let report = self.language.finish(
+            now_ns,
+            receipt,
+            disposition,
+            detail_code,
+            model_version,
+            snapshot_fingerprint,
+            envelope_ids,
+        );
+        if let Some(entry) = self.language.latest_audit() {
+            self.record_language_audit_event(entry);
+        }
+        report
+    }
+
+    fn record_language_audit_event(&mut self, entry: LanguageAuditEntry) {
+        let packed_ids = (u64::from(entry.request_id) << 32) | u64::from(entry.correlation_id);
+        let packed_codes = u64::from(entry.detail_code)
+            | (u64::from(entry.disposition_code) << 16)
+            | (u64::from(entry.domain_code) << 24)
+            | (u64::from(entry.source_code) << 32)
+            | ((entry.text_bytes as u64) << 40);
+        let event = self.clock.make_event(
+            MODULE_LANGUAGE,
+            MODULE_AUDIT,
+            KIND_LANGUAGE_CONTROL_DISPOSITION,
+            Payload::new(
+                packed_ids,
+                entry.text_fingerprint,
+                packed_codes,
+                entry.model_version,
+            ),
+        );
+        self.audit.push(event);
+    }
+
     fn run_l6_model_lane(&mut self, now_ns: u64) -> L6CallReport {
         if self.l6_model.is_placeholder() {
             return L6CallReport {
@@ -1911,6 +2145,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
         }
         let lane = served_lanes[0];
         let logical_now = now_ns.max(self.clock.now_ns());
+        self.language.sweep_expired(logical_now);
         if due_lanes.contains(&Some(LaneId::L6Model)) {
             self.run_l6_model_lane(logical_now);
         }

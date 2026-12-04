@@ -187,6 +187,38 @@ impl L6RuntimeCoordinator {
         &self.queue
     }
 
+    pub fn record_language_success(&mut self) {
+        let recovered = self.circuit.on_success();
+        if recovered {
+            self.stats.circuit_recoveries = self.stats.circuit_recoveries.saturating_add(1);
+        }
+        self.stats.successful_evaluations = self.stats.successful_evaluations.saturating_add(1);
+    }
+
+    pub fn record_language_fault(
+        &mut self,
+        now_ns: u64,
+        reason: L6ModelFaultReason,
+    ) -> L6CallReport {
+        self.record_fault(now_ns, reason)
+    }
+
+    pub fn submit_language_draft(
+        &mut self,
+        now_ns: u64,
+        model_version: u64,
+        snapshot_fingerprint: u64,
+        mut draft: L6ProposalDraft,
+    ) -> Result<u64, L6ProposalError> {
+        // Language provenance is authority for the source category. Runtime
+        // still overwrites version/model/snapshot fields that adapters must not
+        // control.
+        draft.prompt_version = L6_PROMPT_VERSION;
+        draft.model_version = model_version;
+        draft.input_snapshot_fingerprint = snapshot_fingerprint;
+        self.queue.submit(now_ns, draft)
+    }
+
     pub fn circuit_state(&self) -> L6CircuitState {
         self.circuit.state
     }
