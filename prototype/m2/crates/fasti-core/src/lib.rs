@@ -9,6 +9,7 @@ pub mod endocrine;
 pub mod event;
 pub mod goal;
 pub mod goal_store;
+pub mod growth_registry;
 pub mod l6_coordinator;
 pub mod l6_model;
 pub mod l6_proposal;
@@ -79,6 +80,14 @@ pub use goal::{
     GoalTransition, GoalTransitionKind,
 };
 pub use goal_store::{FileGoalStore, GoalStorePort, InMemoryGoalStore};
+pub use growth_registry::{
+    CapabilityDomain, CapabilityRegistrationRequest, CapabilityStatus, ContextAuditClass,
+    CorrectionChannel, CorrectionImpact, CorrectionStage, CorrectionTrigger, GrowthCapabilityEntry,
+    GrowthCorrectionEvent, GrowthCorrectionProposalRequest, GrowthObservationRequest,
+    GrowthObservationSample, GrowthRegistry, GrowthRegistryError, ObservationResult,
+    PlasticityProfile, ProvenanceVersionBundle, GROWTH_DOMAIN_COUNT, MAX_GROWTH_CAPABILITIES,
+    MAX_GROWTH_EVIDENCE_REFS, MAX_GROWTH_OBSERVATION_SAMPLES,
+};
 pub use l6_coordinator::{
     L6CallBudget, L6CallDecision, L6CallReport, L6CircuitState, L6DegradationPosture,
     L6RuntimeCoordinator, L6RuntimeStats, L6_CIRCUIT_COOLDOWN_NS, L6_CIRCUIT_FAILURE_THRESHOLD,
