@@ -2,7 +2,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use fasti_autonomy::{learning_effectiveness, run_benchmarks, run_ticks, AutonomyConfig};
+use fasti_autonomy::{
+    learning_effectiveness, run_benchmarks, run_ticks, AutonomyConfig, AutonomyError,
+};
 use fasti_core::{
     FaultMode, FaultingStore, GoalDraft, GoalKind, GoalOrigin, Runtime, KIND_AUDIT_FAULT,
 };
@@ -72,6 +74,47 @@ fn same_script_and_restarts_produce_identical_trace() {
 }
 
 #[test]
+fn liveness_report_tracks_progress_windows_and_model_fault_baseline() {
+    let dir = TempDir::new("liveness");
+    let report = run_ticks(&config(&dir), 300).expect("liveness report");
+
+    assert!(report.passed);
+    assert_eq!(report.liveness_window_ticks, 50);
+    assert_eq!(report.max_allowed_progress_gap_ticks, 500);
+    assert_eq!(report.progress_windows, 6);
+    assert_eq!(report.stalled_windows, 0);
+    assert!(report.last_progress_tick > 0);
+    assert!(report.max_progress_gap_ticks <= report.max_allowed_progress_gap_ticks);
+    assert!(report.max_progress_gap_ticks <= report.ticks);
+    assert_eq!(report.self_model_faults, 0);
+    assert_eq!(report.other_model_faults, 0);
+    assert_eq!(report.social_mirror_faults, 0);
+    let json = report.to_json();
+    assert!(json.contains("\"last_progress_tick\":"));
+    assert!(json.contains("\"social_mirror_faults\":0"));
+}
+
+#[test]
+fn liveness_config_rejects_zero_windows_and_gap_limits() {
+    let dir = TempDir::new("invalid-liveness");
+    let mut invalid_window = config(&dir);
+    invalid_window.liveness_window_ticks = 0;
+    assert!(matches!(
+        run_ticks(&invalid_window, 1),
+        Err(AutonomyError::InvalidConfig(message))
+            if message == "liveness window ticks must be > 0"
+    ));
+
+    let mut invalid_gap = config(&dir);
+    invalid_gap.max_allowed_progress_gap_ticks = 0;
+    assert!(matches!(
+        run_ticks(&invalid_gap, 1),
+        Err(AutonomyError::InvalidConfig(message))
+            if message == "max allowed progress gap ticks must be > 0"
+    ));
+}
+
+#[test]
 fn restart_recovers_goals_without_loss_or_duplicate_completion() {
     let dir = TempDir::new("restart");
     let report = run_ticks(&config(&dir), 500).expect("restart soak");
@@ -86,6 +129,11 @@ fn restart_recovers_goals_without_loss_or_duplicate_completion() {
     assert_eq!(report.audit_faults, 0);
     assert!(report.max_goal_len <= fasti_core::DEFAULT_GOAL_CAPACITY);
     assert!(report.max_learning_entries <= fasti_core::DEFAULT_LEARNING_CAPACITY);
+    assert!(report.last_progress_tick > 0);
+    assert!(report.progress_windows > 0);
+    assert_eq!(report.self_model_faults, 0);
+    assert_eq!(report.other_model_faults, 0);
+    assert_eq!(report.social_mirror_faults, 0);
 }
 
 #[test]

@@ -24,6 +24,8 @@ use fasti_core::{
 
 const NS_PER_MS: u128 = 1_000_000;
 const NS_PER_SEC: u128 = 1_000_000_000;
+const DEFAULT_LIVENESS_WINDOW_TICKS: u64 = 50;
+const DEFAULT_MAX_PROGRESS_GAP_TICKS: u64 = 500;
 
 #[derive(Clone, Debug)]
 pub struct AutonomyConfig {
@@ -39,6 +41,8 @@ pub struct AutonomyConfig {
     pub audit_capacity: usize,
     pub memory_capacity: usize,
     pub require_completion: bool,
+    pub liveness_window_ticks: u64,
+    pub max_allowed_progress_gap_ticks: u64,
 }
 
 impl Default for AutonomyConfig {
@@ -56,6 +60,8 @@ impl Default for AutonomyConfig {
             audit_capacity: 8_192,
             memory_capacity: 4_096,
             require_completion: true,
+            liveness_window_ticks: DEFAULT_LIVENESS_WINDOW_TICKS,
+            max_allowed_progress_gap_ticks: DEFAULT_MAX_PROGRESS_GAP_TICKS,
         }
     }
 }
@@ -103,6 +109,15 @@ pub struct AutonomyReport {
     pub attention_sleeps: u64,
     pub decision_safety_denied: u64,
     pub audit_faults: u64,
+    pub self_model_faults: u64,
+    pub other_model_faults: u64,
+    pub social_mirror_faults: u64,
+    pub last_progress_tick: u64,
+    pub max_progress_gap_ticks: u64,
+    pub progress_windows: u64,
+    pub stalled_windows: u64,
+    pub liveness_window_ticks: u64,
+    pub max_allowed_progress_gap_ticks: u64,
     pub accepted_goals: usize,
     pub idle_exploration_goals: usize,
     pub internal_drive_goals: usize,
@@ -133,8 +148,12 @@ impl AutonomyReport {
                 "\"sandbox_actions\":{},\"sandbox_action_failures\":{},\"learning_updates\":{},",
                 "\"goal_proposals\":{},\"goal_transitions\":{},\"goal_store_failures\":{},",
                 "\"learning_store_failures\":{},\"memory_write_failures\":{},\"attention_sleeps\":{},",
-                "\"decision_safety_denied\":{},\"audit_faults\":{},\"accepted_goals\":{},",
-                "\"idle_exploration_goals\":{},\"internal_drive_goals\":{},",
+                "\"decision_safety_denied\":{},\"audit_faults\":{},",
+                "\"self_model_faults\":{},\"other_model_faults\":{},\"social_mirror_faults\":{},",
+                "\"last_progress_tick\":{},\"max_progress_gap_ticks\":{},",
+                "\"progress_windows\":{},\"stalled_windows\":{},",
+                "\"liveness_window_ticks\":{},\"max_allowed_progress_gap_ticks\":{},",
+                "\"accepted_goals\":{},\"idle_exploration_goals\":{},\"internal_drive_goals\":{},",
                 "\"completed_goals\":{},\"abandoned_goals\":{},\"completed_transitions\":{},",
                 "\"duplicate_completions\":{},\"lost_goals\":{},\"max_queue_len\":{},",
                 "\"max_output_len\":{},\"max_audit_len\":{},\"max_goal_len\":{},\"max_memory_len\":{},",
@@ -160,6 +179,15 @@ impl AutonomyReport {
             self.attention_sleeps,
             self.decision_safety_denied,
             self.audit_faults,
+            self.self_model_faults,
+            self.other_model_faults,
+            self.social_mirror_faults,
+            self.last_progress_tick,
+            self.max_progress_gap_ticks,
+            self.progress_windows,
+            self.stalled_windows,
+            self.liveness_window_ticks,
+            self.max_allowed_progress_gap_ticks,
             self.accepted_goals,
             self.idle_exploration_goals,
             self.internal_drive_goals,
@@ -232,6 +260,9 @@ struct Totals {
     memory_write_failures: u64,
     attention_sleeps: u64,
     decision_safety_denied: u64,
+    self_model_faults: u64,
+    other_model_faults: u64,
+    social_mirror_faults: u64,
 }
 
 impl Totals {
@@ -248,6 +279,9 @@ impl Totals {
         self.memory_write_failures += stats.memory_write_failures;
         self.attention_sleeps += stats.attention_sleeps;
         self.decision_safety_denied += stats.decision_safety_denied;
+        self.self_model_faults += stats.self_model_faults;
+        self.other_model_faults += stats.other_model_faults;
+        self.social_mirror_faults += stats.social_mirror_faults;
     }
 }
 
@@ -335,6 +369,12 @@ struct AutonomyDriver {
     max_state_bytes: u64,
     max_tick_us: u128,
     tick_overruns: u64,
+    last_stats: RuntimeStats,
+    last_progress_tick: u64,
+    max_progress_gap_ticks: u64,
+    current_window_progress: u64,
+    progress_windows: u64,
+    stalled_windows: u64,
     last_goal_at_ns: Option<u64>,
     content_id: u64,
 }
@@ -347,6 +387,16 @@ impl AutonomyDriver {
         if config.decision_interval.is_zero() {
             return Err(AutonomyError::InvalidConfig(
                 "decision interval must be > 0",
+            ));
+        }
+        if config.liveness_window_ticks == 0 {
+            return Err(AutonomyError::InvalidConfig(
+                "liveness window ticks must be > 0",
+            ));
+        }
+        if config.max_allowed_progress_gap_ticks == 0 {
+            return Err(AutonomyError::InvalidConfig(
+                "max allowed progress gap ticks must be > 0",
             ));
         }
         let session = Session::new(&config)?;
@@ -375,6 +425,12 @@ impl AutonomyDriver {
             max_state_bytes: 0,
             max_tick_us: 0,
             tick_overruns: 0,
+            last_stats: RuntimeStats::default(),
+            last_progress_tick: 0,
+            max_progress_gap_ticks: 0,
+            current_window_progress: 0,
+            progress_windows: 0,
+            stalled_windows: 0,
             last_goal_at_ns: None,
             content_id: 1,
         })
@@ -432,12 +488,54 @@ impl AutonomyDriver {
         self.sample();
 
         self.ticks += 1;
+        self.observe_liveness();
         let elapsed = tick_start.elapsed();
         self.max_tick_us = self.max_tick_us.max(elapsed.as_micros());
         if elapsed > self.config.tick_interval {
             self.tick_overruns += 1;
         }
         Ok(())
+    }
+
+    fn observe_liveness(&mut self) {
+        let current = self.session.runtime.stats();
+        let effective_actions = current
+            .sandbox_actions
+            .saturating_sub(self.last_stats.sandbox_actions)
+            .saturating_sub(
+                current
+                    .sandbox_action_failures
+                    .saturating_sub(self.last_stats.sandbox_action_failures),
+            );
+        let learning_updates = current
+            .learning_updates
+            .saturating_sub(self.last_stats.learning_updates);
+        let goal_transitions = current
+            .goal_transitions
+            .saturating_sub(self.last_stats.goal_transitions);
+        let progress = effective_actions
+            .saturating_add(learning_updates)
+            .saturating_add(goal_transitions);
+
+        if progress > 0 {
+            self.last_progress_tick = self.ticks;
+        }
+        let gap = if self.last_progress_tick == 0 {
+            self.ticks
+        } else {
+            self.ticks.saturating_sub(self.last_progress_tick)
+        };
+        self.max_progress_gap_ticks = self.max_progress_gap_ticks.max(gap);
+        self.current_window_progress = self.current_window_progress.saturating_add(progress);
+        if self.ticks % self.config.liveness_window_ticks == 0 {
+            if self.current_window_progress > 0 {
+                self.progress_windows += 1;
+            } else {
+                self.stalled_windows += 1;
+            }
+            self.current_window_progress = 0;
+        }
+        self.last_stats = current;
     }
 
     fn script_environment(&mut self, now_ns: u64) {
@@ -511,6 +609,7 @@ impl AutonomyDriver {
         let now_ns = self.logical_now_ns;
         self.session = Session::new(&self.config)?;
         self.session.runtime.advance_ns(now_ns);
+        self.last_stats = self.session.runtime.stats();
         self.last_audit_id = 0;
         self.restarts += 1;
         Ok(())
@@ -576,7 +675,7 @@ impl AutonomyDriver {
 
     fn print_progress(&self) {
         eprintln!(
-            "autonomy progress: ticks={} restarts={} logical_s={} actions={} learning={} goals={} completed={} queue={} rss_kb={}",
+            "autonomy progress: ticks={} restarts={} logical_s={} actions={} learning={} goals={} completed={} last_progress_tick={} max_gap={} queue={} rss_kb={}",
             self.ticks,
             self.restarts,
             self.logical_now_ns / NS_PER_SEC as u64,
@@ -584,6 +683,8 @@ impl AutonomyDriver {
             self.totals.learning_updates + self.session.runtime.stats().learning_updates,
             self.accepted_goal_ids.len(),
             self.completed_transitions,
+            self.last_progress_tick,
+            self.max_progress_gap_ticks,
             self.session.runtime.queue_len(),
             read_rss_kb(),
         );
@@ -637,6 +738,15 @@ impl AutonomyDriver {
             attention_sleeps: self.totals.attention_sleeps,
             decision_safety_denied: self.totals.decision_safety_denied,
             audit_faults: self.audit_faults,
+            self_model_faults: self.totals.self_model_faults,
+            other_model_faults: self.totals.other_model_faults,
+            social_mirror_faults: self.totals.social_mirror_faults,
+            last_progress_tick: self.last_progress_tick,
+            max_progress_gap_ticks: self.max_progress_gap_ticks,
+            progress_windows: self.progress_windows,
+            stalled_windows: self.stalled_windows,
+            liveness_window_ticks: self.config.liveness_window_ticks,
+            max_allowed_progress_gap_ticks: self.config.max_allowed_progress_gap_ticks,
             accepted_goals: self.accepted_goal_ids.len(),
             idle_exploration_goals,
             internal_drive_goals,
@@ -666,6 +776,11 @@ impl AutonomyDriver {
             && report.sandbox_actions > 0
             && report.learning_updates > 0
             && report.audit_faults == 0
+            && report.self_model_faults == 0
+            && report.other_model_faults == 0
+            && report.social_mirror_faults == 0
+            && report.last_progress_tick > 0
+            && report.max_progress_gap_ticks <= report.max_allowed_progress_gap_ticks
             && report.sandbox_action_failures == 0
             && report.goal_store_failures == 0
             && report.learning_store_failures == 0
@@ -865,4 +980,33 @@ pub fn learning_effectiveness(samples: usize) -> (u128, u128) {
         }
     };
     (mean(&early), mean(&late))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn totals_accumulate_model_faults_across_restart_sessions() {
+        let mut totals = Totals::default();
+        let first_session = RuntimeStats {
+            self_model_faults: 2,
+            other_model_faults: 3,
+            social_mirror_faults: 5,
+            ..RuntimeStats::default()
+        };
+        let second_session = RuntimeStats {
+            self_model_faults: 7,
+            other_model_faults: 11,
+            social_mirror_faults: 13,
+            ..RuntimeStats::default()
+        };
+
+        totals.absorb(first_session);
+        totals.absorb(second_session);
+
+        assert_eq!(totals.self_model_faults, 9);
+        assert_eq!(totals.other_model_faults, 14);
+        assert_eq!(totals.social_mirror_faults, 18);
+    }
 }
