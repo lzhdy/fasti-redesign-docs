@@ -9,12 +9,16 @@ use std::collections::BTreeMap;
 pub const STABLE_PROVENANCE_SCHEMA_VERSION: u16 = 1;
 pub const MAX_STABLE_EVIDENCE_REFS: usize = 8;
 pub const MAX_STABLE_PRIOR_REGISTRATIONS: usize = 32;
+pub const MAX_STABLE_PRIOR_TERMINAL_EVENTS: usize = 8;
+pub const MAX_STABLE_CONFIDENCE_BP: u16 = 10_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StableProvenanceError {
     InvalidEvent,
     DuplicateSequence,
     UnknownSequence,
+    InvalidTransition,
+    UnknownPrior,
     Capacity,
 }
 
@@ -143,6 +147,61 @@ impl StablePriorKind {
             6 => Self::SelfDescription,
             _ => return None,
         })
+    }
+}
+
+#[repr(u16)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StablePriorStatus {
+    Registered = 0,
+    Held = 1,
+    Rejected = 2,
+    Expired = 3,
+    Countered = 4,
+    RolledBack = 5,
+}
+
+impl StablePriorStatus {
+    pub const fn code(self) -> u16 {
+        self as u16
+    }
+
+    pub fn from_code(code: u16) -> Option<Self> {
+        Some(match code {
+            0 => Self::Registered,
+            1 => Self::Held,
+            2 => Self::Rejected,
+            3 => Self::Expired,
+            4 => Self::Countered,
+            5 => Self::RolledBack,
+            _ => return None,
+        })
+    }
+
+    pub fn from_disposition(disposition: StableProvenanceDisposition) -> Option<Self> {
+        Some(match disposition {
+            StableProvenanceDisposition::RegisteredPrior => Self::Registered,
+            StableProvenanceDisposition::Held => Self::Held,
+            StableProvenanceDisposition::Rejected => Self::Rejected,
+            StableProvenanceDisposition::Expired => Self::Expired,
+            StableProvenanceDisposition::Countered => Self::Countered,
+            StableProvenanceDisposition::RolledBack => Self::RolledBack,
+            StableProvenanceDisposition::Accepted
+            | StableProvenanceDisposition::Deduplicated
+            | StableProvenanceDisposition::Consolidated
+            | StableProvenanceDisposition::LegacyEffective => return None,
+        })
+    }
+
+    pub const fn disposition(self) -> StableProvenanceDisposition {
+        match self {
+            Self::Registered => StableProvenanceDisposition::RegisteredPrior,
+            Self::Held => StableProvenanceDisposition::Held,
+            Self::Rejected => StableProvenanceDisposition::Rejected,
+            Self::Expired => StableProvenanceDisposition::Expired,
+            Self::Countered => StableProvenanceDisposition::Countered,
+            Self::RolledBack => StableProvenanceDisposition::RolledBack,
+        }
     }
 }
 
@@ -548,6 +607,382 @@ impl StableProvenanceLedger {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StablePriorRegistrationRequest {
+    pub kind: StablePriorKind,
+    pub prior_token: u32,
+    pub scope_kind: StableScopeKind,
+    pub scope_ref: u64,
+    pub domain: StableDomain,
+    pub evidence_refs: Vec<u64>,
+    pub risk_reason: StableGateReason,
+    pub confidence_bp: u16,
+    pub created_at_ns: u64,
+    pub expires_at_ns: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StablePriorTerminalRequest {
+    pub kind: StablePriorKind,
+    pub prior_token: u32,
+    pub status: StablePriorStatus,
+    pub evidence_refs: Vec<u64>,
+    pub reason: StableGateReason,
+    pub confidence_bp: u16,
+    pub at_ns: u64,
+    pub expected_seq: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StablePriorRegistration {
+    pub kind: StablePriorKind,
+    pub prior_token: u32,
+    pub status: StablePriorStatus,
+    pub scope_kind: StableScopeKind,
+    pub scope_ref: u64,
+    pub domain: StableDomain,
+    pub evidence_refs: Vec<u64>,
+    pub counter_evidence_refs: Vec<u64>,
+    pub risk_reason: StableGateReason,
+    pub confidence_bp: u16,
+    pub created_at_ns: u64,
+    pub expires_at_ns: u64,
+    pub registration_seq: u64,
+    pub latest_seq: u64,
+    pub counter_seq: u64,
+    pub rollback_to_seq: u64,
+    pub terminal_seqs: Vec<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StablePriorRegistry {
+    registrations: BTreeMap<(u16, u32), StablePriorRegistration>,
+}
+
+impl Default for StablePriorRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StablePriorRegistry {
+    pub fn new() -> Self {
+        Self {
+            registrations: BTreeMap::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.registrations.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.registrations.is_empty()
+    }
+
+    pub fn get(&self, kind: StablePriorKind, prior_token: u32) -> Option<&StablePriorRegistration> {
+        self.registrations.get(&(kind.code(), prior_token))
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &StablePriorRegistration> {
+        self.registrations.values()
+    }
+
+    pub fn registrations(&self) -> Vec<StablePriorRegistration> {
+        self.registrations.values().cloned().collect()
+    }
+
+    pub fn submit(
+        &mut self,
+        ledger: &mut StableProvenanceLedger,
+        request: StablePriorRegistrationRequest,
+        source: StableProvenanceSource,
+    ) -> Result<StableProvenanceEvent, StableProvenanceError> {
+        validate_prior_source(source)?;
+        validate_prior_kind(request.kind)?;
+        if request.prior_token == 0 || request.scope_ref == 0 || request.created_at_ns == 0 {
+            return Err(StableProvenanceError::InvalidEvent);
+        }
+        if request.expires_at_ns != 0 && request.expires_at_ns < request.created_at_ns {
+            return Err(StableProvenanceError::InvalidEvent);
+        }
+        if request.confidence_bp > MAX_STABLE_CONFIDENCE_BP {
+            return Err(StableProvenanceError::InvalidEvent);
+        }
+        validate_evidence_refs(&request.evidence_refs, true)?;
+        if self.registrations.len() >= MAX_STABLE_PRIOR_REGISTRATIONS {
+            return Err(StableProvenanceError::Capacity);
+        }
+        let key = (request.kind.code(), request.prior_token);
+        if self.registrations.contains_key(&key) {
+            return Err(StableProvenanceError::InvalidTransition);
+        }
+
+        let target_id = pack_prior_target(request.kind, request.prior_token);
+        let seq = ledger.next_seq();
+        let event = StableProvenanceEvent {
+            seq,
+            envelope_id: 0,
+            rollback_id: 0,
+            source,
+            protocol_version: 0,
+            schema_version: STABLE_PROVENANCE_SCHEMA_VERSION,
+            prompt_version: 0,
+            model_version: 0,
+            input_snapshot_fingerprint: 0,
+            parent_event_id: 0,
+            primary_evidence_id: request.evidence_refs[0],
+            evidence_refs: request.evidence_refs.clone(),
+            scope_kind: request.scope_kind,
+            scope_ref: request.scope_ref,
+            domain: request.domain,
+            prior_kind: request.kind,
+            channel: StableCorrectionChannel::PriorInitialization,
+            disposition: StableProvenanceDisposition::RegisteredPrior,
+            reason_code: request.risk_reason,
+            confidence_bp: request.confidence_bp,
+            created_at_ns: request.created_at_ns,
+            expires_at_ns: request.expires_at_ns,
+            counter_seq: 0,
+            rollback_to_seq: 0,
+            target_kind: StableTargetKind::Prior,
+            target_id,
+        };
+        ledger.record(event)?;
+        let stored = ledger
+            .get(seq)
+            .ok_or(StableProvenanceError::UnknownSequence)?;
+        self.apply_event(stored)?;
+        Ok(stored.clone())
+    }
+
+    pub fn terminate(
+        &mut self,
+        ledger: &mut StableProvenanceLedger,
+        request: StablePriorTerminalRequest,
+        source: StableProvenanceSource,
+    ) -> Result<StableProvenanceEvent, StableProvenanceError> {
+        validate_prior_source(source)?;
+        validate_prior_kind(request.kind)?;
+        if request.prior_token == 0
+            || request.at_ns == 0
+            || request.confidence_bp > MAX_STABLE_CONFIDENCE_BP
+        {
+            return Err(StableProvenanceError::InvalidEvent);
+        }
+        if matches!(request.status, StablePriorStatus::Registered) {
+            return Err(StableProvenanceError::InvalidTransition);
+        }
+        if request.reason == StableGateReason::None {
+            return Err(StableProvenanceError::InvalidEvent);
+        }
+        validate_evidence_refs(
+            &request.evidence_refs,
+            request.status == StablePriorStatus::Countered,
+        )?;
+        let key = (request.kind.code(), request.prior_token);
+        let current = self
+            .registrations
+            .get(&key)
+            .ok_or(StableProvenanceError::UnknownPrior)?;
+        if current.status == StablePriorStatus::RolledBack
+            || request.expected_seq != current.latest_seq
+        {
+            return Err(StableProvenanceError::InvalidTransition);
+        }
+        if current.terminal_seqs.len() >= MAX_STABLE_PRIOR_TERMINAL_EVENTS {
+            return Err(StableProvenanceError::Capacity);
+        }
+        if request.at_ns < current.created_at_ns {
+            return Err(StableProvenanceError::InvalidEvent);
+        }
+
+        let target_id = pack_prior_target(request.kind, request.prior_token);
+        let seq = ledger.next_seq();
+        let event = StableProvenanceEvent {
+            seq,
+            envelope_id: 0,
+            rollback_id: 0,
+            source,
+            protocol_version: 0,
+            schema_version: STABLE_PROVENANCE_SCHEMA_VERSION,
+            prompt_version: 0,
+            model_version: 0,
+            input_snapshot_fingerprint: 0,
+            parent_event_id: current.latest_seq as u32,
+            primary_evidence_id: request.evidence_refs.first().copied().unwrap_or(0),
+            evidence_refs: request.evidence_refs.clone(),
+            scope_kind: current.scope_kind,
+            scope_ref: current.scope_ref,
+            domain: current.domain,
+            prior_kind: request.kind,
+            channel: StableCorrectionChannel::ImmediateCorrection,
+            disposition: request.status.disposition(),
+            reason_code: request.reason,
+            confidence_bp: request.confidence_bp,
+            created_at_ns: request.at_ns,
+            expires_at_ns: current.expires_at_ns,
+            counter_seq: if request.status == StablePriorStatus::Countered {
+                current.latest_seq
+            } else {
+                0
+            },
+            rollback_to_seq: if request.status == StablePriorStatus::RolledBack {
+                current.registration_seq
+            } else {
+                0
+            },
+            target_kind: StableTargetKind::Prior,
+            target_id,
+        };
+        ledger.record(event)?;
+        let stored = ledger
+            .get(seq)
+            .ok_or(StableProvenanceError::UnknownSequence)?;
+        self.apply_event(stored)?;
+        Ok(stored.clone())
+    }
+
+    pub fn restore(
+        &mut self,
+        events: &[StableProvenanceEvent],
+    ) -> Result<(), StableProvenanceError> {
+        let mut restored = Self::new();
+        for event in events {
+            if event.target_kind == StableTargetKind::Prior {
+                restored.apply_event(event)?;
+            }
+        }
+        *self = restored;
+        Ok(())
+    }
+
+    fn apply_event(&mut self, event: &StableProvenanceEvent) -> Result<(), StableProvenanceError> {
+        if event.target_kind != StableTargetKind::Prior {
+            return Err(StableProvenanceError::InvalidEvent);
+        }
+        let kind = event.prior_kind;
+        validate_prior_kind(kind)?;
+        let prior_token = unpack_prior_target(event.target_id)?;
+        let key = (kind.code(), prior_token);
+        match event.disposition {
+            StableProvenanceDisposition::RegisteredPrior => {
+                if self.registrations.contains_key(&key) {
+                    return Err(StableProvenanceError::InvalidTransition);
+                }
+                self.registrations.insert(
+                    key,
+                    StablePriorRegistration {
+                        kind,
+                        prior_token,
+                        status: StablePriorStatus::Registered,
+                        scope_kind: event.scope_kind,
+                        scope_ref: event.scope_ref,
+                        domain: event.domain,
+                        evidence_refs: active_evidence_refs(event),
+                        counter_evidence_refs: Vec::new(),
+                        risk_reason: event.reason_code,
+                        confidence_bp: event.confidence_bp,
+                        created_at_ns: event.created_at_ns,
+                        expires_at_ns: event.expires_at_ns,
+                        registration_seq: event.seq,
+                        latest_seq: event.seq,
+                        counter_seq: 0,
+                        rollback_to_seq: 0,
+                        terminal_seqs: Vec::new(),
+                    },
+                );
+            }
+            terminal_disposition => {
+                let status = StablePriorStatus::from_disposition(terminal_disposition)
+                    .ok_or(StableProvenanceError::InvalidEvent)?;
+                let registration = self
+                    .registrations
+                    .get_mut(&key)
+                    .ok_or(StableProvenanceError::UnknownPrior)?;
+                if registration.status == StablePriorStatus::RolledBack
+                    || u64::from(event.parent_event_id) != registration.latest_seq
+                {
+                    return Err(StableProvenanceError::InvalidTransition);
+                }
+                if registration.terminal_seqs.len() >= MAX_STABLE_PRIOR_TERMINAL_EVENTS {
+                    return Err(StableProvenanceError::Capacity);
+                }
+                for evidence_id in active_evidence_refs(event) {
+                    if !registration.counter_evidence_refs.contains(&evidence_id)
+                        && registration.counter_evidence_refs.len() < MAX_STABLE_EVIDENCE_REFS
+                    {
+                        registration.counter_evidence_refs.push(evidence_id);
+                    }
+                }
+                registration.status = status;
+                registration.latest_seq = event.seq;
+                registration.risk_reason = event.reason_code;
+                registration.confidence_bp = event.confidence_bp;
+                registration.counter_seq = event.counter_seq;
+                registration.rollback_to_seq = event.rollback_to_seq;
+                registration.terminal_seqs.push(event.seq);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_prior_kind(kind: StablePriorKind) -> Result<(), StableProvenanceError> {
+    if kind == StablePriorKind::None {
+        Err(StableProvenanceError::InvalidEvent)
+    } else {
+        Ok(())
+    }
+}
+
+fn validate_prior_source(source: StableProvenanceSource) -> Result<(), StableProvenanceError> {
+    match source {
+        StableProvenanceSource::PriorRegistration
+        | StableProvenanceSource::ScriptedAdapter
+        | StableProvenanceSource::ReplayAdapter
+        | StableProvenanceSource::LanguageScriptedTest => Ok(()),
+        _ => Err(StableProvenanceError::InvalidEvent),
+    }
+}
+
+fn validate_evidence_refs(
+    refs: &[u64],
+    require_nonempty: bool,
+) -> Result<(), StableProvenanceError> {
+    if refs.len() > MAX_STABLE_EVIDENCE_REFS || (require_nonempty && refs.is_empty()) {
+        return Err(StableProvenanceError::InvalidEvent);
+    }
+    let mut seen = Vec::with_capacity(refs.len());
+    for evidence_id in refs {
+        if *evidence_id == 0 || seen.contains(evidence_id) {
+            return Err(StableProvenanceError::InvalidEvent);
+        }
+        seen.push(*evidence_id);
+    }
+    Ok(())
+}
+
+fn active_evidence_refs(event: &StableProvenanceEvent) -> Vec<u64> {
+    event.evidence_refs.clone()
+}
+
+pub const fn pack_prior_target(kind: StablePriorKind, prior_token: u32) -> u64 {
+    ((kind.code() as u64) << 32) | prior_token as u64
+}
+
+fn unpack_prior_target(target_id: u64) -> Result<u32, StableProvenanceError> {
+    let kind_code = (target_id >> 32) as u16;
+    let prior_token = target_id as u32;
+    if StablePriorKind::from_code(kind_code).is_none()
+        || kind_code == StablePriorKind::None.code()
+        || prior_token == 0
+    {
+        return Err(StableProvenanceError::InvalidEvent);
+    }
+    Ok(prior_token)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -624,5 +1059,253 @@ mod tests {
         bad.evidence_refs = vec![0];
         bad.primary_evidence_id = 0;
         assert_eq!(bad.validate(), Err(StableProvenanceError::InvalidEvent));
+    }
+
+    fn prior_request(kind: StablePriorKind, token: u32) -> StablePriorRegistrationRequest {
+        StablePriorRegistrationRequest {
+            kind,
+            prior_token: token,
+            scope_kind: StableScopeKind::Evidence,
+            scope_ref: u64::from(token) + 100,
+            domain: StableDomain::General,
+            evidence_refs: vec![u64::from(token) + 1_000],
+            risk_reason: StableGateReason::None,
+            confidence_bp: 1_000,
+            created_at_ns: 100,
+            expires_at_ns: 0,
+        }
+    }
+
+    #[test]
+    fn default_prior_registry_is_empty_and_six_kinds_register_numeric_slots() {
+        let mut ledger = StableProvenanceLedger::new();
+        let mut registry = StablePriorRegistry::new();
+        assert!(registry.is_empty());
+        let kinds = [
+            StablePriorKind::Fact,
+            StablePriorKind::Skill,
+            StablePriorKind::LanguageStyle,
+            StablePriorKind::SocialNorm,
+            StablePriorKind::DefenseStrategy,
+            StablePriorKind::SelfDescription,
+        ];
+
+        for (index, kind) in kinds.into_iter().enumerate() {
+            let token = (index + 1) as u32;
+            let stored = registry
+                .submit(
+                    &mut ledger,
+                    prior_request(kind, token),
+                    StableProvenanceSource::PriorRegistration,
+                )
+                .unwrap();
+            assert_eq!(
+                StableProvenanceEvent::parse_csv_line(&stored.to_csv_line()).unwrap(),
+                stored
+            );
+            assert_eq!(
+                registry.get(kind, token).unwrap().registration_seq,
+                stored.seq
+            );
+        }
+        assert_eq!(registry.len(), 6);
+        assert_eq!(ledger.next_seq(), 7);
+    }
+
+    #[test]
+    fn prior_counter_and_rollback_preserve_bounded_terminal_chain() {
+        let mut ledger = StableProvenanceLedger::new();
+        let mut registry = StablePriorRegistry::new();
+        let registered = registry
+            .submit(
+                &mut ledger,
+                prior_request(StablePriorKind::Fact, 7),
+                StableProvenanceSource::ScriptedAdapter,
+            )
+            .unwrap();
+
+        let countered = registry
+            .terminate(
+                &mut ledger,
+                StablePriorTerminalRequest {
+                    kind: StablePriorKind::Fact,
+                    prior_token: 7,
+                    status: StablePriorStatus::Countered,
+                    evidence_refs: vec![2_001],
+                    reason: StableGateReason::InvalidRelation,
+                    confidence_bp: 800,
+                    at_ns: 200,
+                    expected_seq: registered.seq,
+                },
+                StableProvenanceSource::ScriptedAdapter,
+            )
+            .unwrap();
+        let state = registry.get(StablePriorKind::Fact, 7).unwrap();
+        assert_eq!(state.status, StablePriorStatus::Countered);
+        assert_eq!(state.counter_seq, registered.seq);
+        assert_eq!(state.counter_evidence_refs, vec![2_001]);
+
+        let rolled_back = registry
+            .terminate(
+                &mut ledger,
+                StablePriorTerminalRequest {
+                    kind: StablePriorKind::Fact,
+                    prior_token: 7,
+                    status: StablePriorStatus::RolledBack,
+                    evidence_refs: vec![],
+                    reason: StableGateReason::RollbackMismatch,
+                    confidence_bp: 0,
+                    at_ns: 300,
+                    expected_seq: countered.seq,
+                },
+                StableProvenanceSource::ReplayAdapter,
+            )
+            .unwrap();
+        let state = registry.get(StablePriorKind::Fact, 7).unwrap();
+        assert_eq!(state.status, StablePriorStatus::RolledBack);
+        assert_eq!(state.rollback_to_seq, registered.seq);
+        assert_eq!(state.terminal_seqs, vec![countered.seq, rolled_back.seq]);
+
+        let stale = StablePriorTerminalRequest {
+            kind: StablePriorKind::Fact,
+            prior_token: 7,
+            status: StablePriorStatus::Held,
+            evidence_refs: vec![],
+            reason: StableGateReason::AlreadyTerminal,
+            confidence_bp: 0,
+            at_ns: 400,
+            expected_seq: countered.seq,
+        };
+        assert_eq!(
+            registry.terminate(&mut ledger, stale, StableProvenanceSource::ScriptedAdapter),
+            Err(StableProvenanceError::InvalidTransition)
+        );
+    }
+
+    #[test]
+    fn prior_registry_rejects_unsafe_source_duplicates_and_enforces_capacity() {
+        let mut ledger = StableProvenanceLedger::new();
+        let mut registry = StablePriorRegistry::new();
+        let request = prior_request(StablePriorKind::Skill, 1);
+        registry
+            .submit(
+                &mut ledger,
+                request.clone(),
+                StableProvenanceSource::PriorRegistration,
+            )
+            .unwrap();
+        assert_eq!(
+            registry.submit(
+                &mut ledger,
+                request.clone(),
+                StableProvenanceSource::PriorRegistration
+            ),
+            Err(StableProvenanceError::InvalidTransition)
+        );
+        assert_eq!(
+            registry.submit(
+                &mut ledger,
+                prior_request(StablePriorKind::Fact, 2),
+                StableProvenanceSource::RuntimeNative
+            ),
+            Err(StableProvenanceError::InvalidEvent)
+        );
+
+        let mut bounded = StablePriorRegistry::new();
+        let mut bounded_ledger = StableProvenanceLedger::new();
+        for token in 1..=MAX_STABLE_PRIOR_REGISTRATIONS as u32 {
+            bounded
+                .submit(
+                    &mut bounded_ledger,
+                    prior_request(StablePriorKind::Fact, token),
+                    StableProvenanceSource::PriorRegistration,
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            bounded.submit(
+                &mut bounded_ledger,
+                prior_request(StablePriorKind::Fact, 33),
+                StableProvenanceSource::PriorRegistration
+            ),
+            Err(StableProvenanceError::Capacity)
+        );
+    }
+
+    #[test]
+    fn prior_registry_restores_from_persistent_events_and_enforces_terminal_capacity() {
+        let mut ledger = StableProvenanceLedger::new();
+        let mut registry = StablePriorRegistry::new();
+        let registered = registry
+            .submit(
+                &mut ledger,
+                prior_request(StablePriorKind::DefenseStrategy, 9),
+                StableProvenanceSource::PriorRegistration,
+            )
+            .unwrap();
+        let mut expected_seq = registered.seq;
+        for index in 1..=MAX_STABLE_PRIOR_TERMINAL_EVENTS as u64 {
+            let status = if index % 4 == 0 {
+                StablePriorStatus::Countered
+            } else if index % 3 == 0 {
+                StablePriorStatus::Expired
+            } else if index % 2 == 0 {
+                StablePriorStatus::Rejected
+            } else {
+                StablePriorStatus::Held
+            };
+            let event = registry
+                .terminate(
+                    &mut ledger,
+                    StablePriorTerminalRequest {
+                        kind: StablePriorKind::DefenseStrategy,
+                        prior_token: 9,
+                        status,
+                        evidence_refs: if status == StablePriorStatus::Countered {
+                            vec![3_000 + index]
+                        } else {
+                            vec![]
+                        },
+                        reason: StableGateReason::SnapshotExpired,
+                        confidence_bp: 10,
+                        at_ns: 100 + index * 10,
+                        expected_seq,
+                    },
+                    StableProvenanceSource::ReplayAdapter,
+                )
+                .unwrap();
+            expected_seq = event.seq;
+        }
+        let next_seq_before_rejected_terminal = ledger.next_seq();
+        assert_eq!(
+            registry.terminate(
+                &mut ledger,
+                StablePriorTerminalRequest {
+                    kind: StablePriorKind::DefenseStrategy,
+                    prior_token: 9,
+                    status: StablePriorStatus::Held,
+                    evidence_refs: vec![],
+                    reason: StableGateReason::AlreadyTerminal,
+                    confidence_bp: 10,
+                    at_ns: 200,
+                    expected_seq,
+                },
+                StableProvenanceSource::ReplayAdapter
+            ),
+            Err(StableProvenanceError::Capacity)
+        );
+        assert_eq!(ledger.next_seq(), next_seq_before_rejected_terminal);
+        let state = registry.get(StablePriorKind::DefenseStrategy, 9).unwrap();
+        assert_eq!(state.terminal_seqs.len(), MAX_STABLE_PRIOR_TERMINAL_EVENTS);
+        assert_eq!(*state.terminal_seqs.last().unwrap(), expected_seq);
+
+        let mut restored = StablePriorRegistry::new();
+        restored
+            .restore(&ledger.iter().cloned().collect::<Vec<_>>())
+            .unwrap();
+        assert_eq!(
+            restored.get(StablePriorKind::DefenseStrategy, 9).unwrap(),
+            state
+        );
     }
 }

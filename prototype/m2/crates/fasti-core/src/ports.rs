@@ -7,10 +7,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::memory::{MemoryKind, MemoryRecord};
 use crate::stable_provenance::{
     StableCorrectionChannel, StableDomain, StableGateReason, StablePriorKind,
-    StableProvenanceDisposition, StableProvenanceError, StableProvenanceEvent,
-    StableProvenanceLedger, StableProvenanceSource, StableScopeKind, StableTargetKind,
-    STABLE_PROVENANCE_SCHEMA_VERSION,
+    StablePriorRegistration, StablePriorRegistry, StableProvenanceDisposition,
+    StableProvenanceError, StableProvenanceEvent, StableProvenanceLedger, StableProvenanceSource,
+    StableScopeKind, StableTargetKind, STABLE_PROVENANCE_SCHEMA_VERSION,
 };
+#[cfg(test)]
+use crate::stable_provenance::{StablePriorRegistrationRequest, StablePriorTerminalRequest};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -217,6 +219,8 @@ pub struct InMemoryStore {
     evidence_index: BTreeMap<(u64, u32), u64>,
     relation_index: BTreeMap<(u64, u64, u32), ()>,
     last_task_id: u64,
+    provenance: StableProvenanceLedger,
+    prior_registry: StablePriorRegistry,
 }
 
 impl InMemoryStore {
@@ -228,7 +232,39 @@ impl InMemoryStore {
             evidence_index: BTreeMap::new(),
             relation_index: BTreeMap::new(),
             last_task_id: 0,
+            provenance: StableProvenanceLedger::new(),
+            prior_registry: StablePriorRegistry::new(),
         }
+    }
+
+    pub fn prior_registrations(&self) -> Vec<StablePriorRegistration> {
+        self.prior_registry.registrations()
+    }
+
+    pub fn provenance_events(&self) -> Vec<StableProvenanceEvent> {
+        self.provenance.iter().cloned().collect()
+    }
+
+    #[cfg(test)]
+    pub fn register_synthetic_prior_for_test(
+        &mut self,
+        request: StablePriorRegistrationRequest,
+        source: StableProvenanceSource,
+    ) -> Result<StableProvenanceEvent, PortError> {
+        self.prior_registry
+            .submit(&mut self.provenance, request, source)
+            .map_err(provenance_error)
+    }
+
+    #[cfg(test)]
+    pub fn terminate_synthetic_prior_for_test(
+        &mut self,
+        request: StablePriorTerminalRequest,
+        source: StableProvenanceSource,
+    ) -> Result<StableProvenanceEvent, PortError> {
+        self.prior_registry
+            .terminate(&mut self.provenance, request, source)
+            .map_err(provenance_error)
     }
 }
 
@@ -766,6 +802,7 @@ pub struct FileMemoryStore {
     evidence_index: BTreeMap<(u64, u32), MemoryRecord>,
     relation_index: BTreeMap<(u64, u64, u32), MemoryRecord>,
     provenance: StableProvenanceLedger,
+    prior_registry: StablePriorRegistry,
     on_disk_version: Option<u8>,
     fault_mode: FaultMode,
     last_task_id: u64,
@@ -793,6 +830,7 @@ impl FileMemoryStore {
             evidence_index: BTreeMap::new(),
             relation_index: BTreeMap::new(),
             provenance: StableProvenanceLedger::new(),
+            prior_registry: StablePriorRegistry::new(),
             on_disk_version: None,
             fault_mode,
             last_task_id: 0,
@@ -826,6 +864,96 @@ impl FileMemoryStore {
     pub fn provenance_for_memory(&self, memory_id: u32) -> Option<&StableProvenanceEvent> {
         self.provenance
             .by_target(StableTargetKind::Memory, u64::from(memory_id))
+    }
+
+    pub fn prior_registrations(&self) -> Vec<StablePriorRegistration> {
+        self.prior_registry.registrations()
+    }
+
+    pub fn prior(
+        &self,
+        kind: StablePriorKind,
+        prior_token: u32,
+    ) -> Option<&StablePriorRegistration> {
+        self.prior_registry.get(kind, prior_token)
+    }
+
+    #[cfg(test)]
+    pub fn register_synthetic_prior_for_test(
+        &mut self,
+        request: StablePriorRegistrationRequest,
+        source: StableProvenanceSource,
+    ) -> Result<StableProvenanceEvent, PortError> {
+        let rollback = self.prior_mutation_snapshot();
+        let event = self
+            .prior_registry
+            .submit(&mut self.provenance, request, source)
+            .map_err(provenance_error)?;
+        let records = self.records.clone();
+        if let Err(error) = self.rewrite_all_atomic(&records, self.last_task_id) {
+            self.restore_prior_mutation_snapshot(rollback);
+            return Err(error);
+        }
+        self.on_disk_version = Some(4);
+        Ok(event)
+    }
+
+    #[cfg(test)]
+    pub fn terminate_synthetic_prior_for_test(
+        &mut self,
+        request: StablePriorTerminalRequest,
+        source: StableProvenanceSource,
+    ) -> Result<StableProvenanceEvent, PortError> {
+        let rollback = self.prior_mutation_snapshot();
+        let event = self
+            .prior_registry
+            .terminate(&mut self.provenance, request, source)
+            .map_err(provenance_error)?;
+        let records = self.records.clone();
+        if let Err(error) = self.rewrite_all_atomic(&records, self.last_task_id) {
+            self.restore_prior_mutation_snapshot(rollback);
+            return Err(error);
+        }
+        self.on_disk_version = Some(4);
+        Ok(event)
+    }
+
+    #[cfg(test)]
+    fn prior_mutation_snapshot(
+        &self,
+    ) -> (
+        StableProvenanceLedger,
+        StablePriorRegistry,
+        Vec<MemoryRecord>,
+        u64,
+        Option<u8>,
+    ) {
+        (
+            self.provenance.clone(),
+            self.prior_registry.clone(),
+            self.records.clone(),
+            self.last_task_id,
+            self.on_disk_version,
+        )
+    }
+
+    #[cfg(test)]
+    fn restore_prior_mutation_snapshot(
+        &mut self,
+        snapshot: (
+            StableProvenanceLedger,
+            StablePriorRegistry,
+            Vec<MemoryRecord>,
+            u64,
+            Option<u8>,
+        ),
+    ) {
+        self.provenance = snapshot.0;
+        self.prior_registry = snapshot.1;
+        self.records = snapshot.2;
+        self.last_task_id = snapshot.3;
+        self.on_disk_version = snapshot.4;
+        self.rebuild_indexes();
     }
 
     pub fn on_disk_version(&self) -> Option<u8> {
@@ -988,6 +1116,7 @@ impl FileMemoryStore {
             }
         }
         self.rebuild_indexes();
+        self.prior_registry = StablePriorRegistry::new();
         match header_version {
             Some(4) => {
                 let restored = self
@@ -1019,6 +1148,10 @@ impl FileMemoryStore {
                         }
                     }
                 }
+                self.prior_registry = StablePriorRegistry::new();
+                self.prior_registry
+                    .restore(&self.provenance_events())
+                    .map_err(provenance_error)?;
             }
             Some(version @ (1 | 2 | 3)) => {
                 let source = match version {
@@ -1540,6 +1673,54 @@ mod tests {
     }
 
     #[test]
+    fn in_memory_store_starts_with_empty_prior_registry_and_keeps_priors_volatile() {
+        let mut store = InMemoryStore::new(4);
+        assert!(store.prior_registrations().is_empty());
+        assert!(store.provenance_events().is_empty());
+        let registered = store
+            .register_synthetic_prior_for_test(
+                StablePriorRegistrationRequest {
+                    kind: StablePriorKind::Fact,
+                    prior_token: 3,
+                    scope_kind: StableScopeKind::Evidence,
+                    scope_ref: 30,
+                    domain: StableDomain::General,
+                    evidence_refs: vec![301],
+                    risk_reason: StableGateReason::None,
+                    confidence_bp: 1_000,
+                    created_at_ns: 10,
+                    expires_at_ns: 0,
+                },
+                StableProvenanceSource::LanguageScriptedTest,
+            )
+            .unwrap();
+        assert_eq!(store.prior_registrations().len(), 1);
+        assert_eq!(
+            store
+                .terminate_synthetic_prior_for_test(
+                    StablePriorTerminalRequest {
+                        kind: StablePriorKind::Fact,
+                        prior_token: 3,
+                        status: crate::stable_provenance::StablePriorStatus::Held,
+                        evidence_refs: vec![],
+                        reason: StableGateReason::KindNotEnabled,
+                        confidence_bp: 100,
+                        at_ns: 20,
+                        expected_seq: registered.seq,
+                    },
+                    StableProvenanceSource::LanguageScriptedTest
+                )
+                .unwrap()
+                .seq,
+            2
+        );
+        assert_eq!(
+            store.prior_registrations()[0].status,
+            crate::stable_provenance::StablePriorStatus::Held
+        );
+    }
+
+    #[test]
     fn file_store_round_trips_and_loads_existing_file() {
         let path = temp_path();
         {
@@ -1698,6 +1879,98 @@ mod tests {
         let reopened = FileMemoryStore::new(&path).unwrap();
         assert_eq!(reopened.on_disk_version(), Some(4));
         assert_eq!(reopened.provenance_for_memory(1).unwrap().clone(), event);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    fn synthetic_prior_request() -> StablePriorRegistrationRequest {
+        StablePriorRegistrationRequest {
+            kind: StablePriorKind::SocialNorm,
+            prior_token: 42,
+            scope_kind: StableScopeKind::Evidence,
+            scope_ref: 420,
+            domain: StableDomain::General,
+            evidence_refs: vec![4_201],
+            risk_reason: StableGateReason::None,
+            confidence_bp: 2_500,
+            created_at_ns: 100,
+            expires_at_ns: 0,
+        }
+    }
+
+    #[test]
+    fn file_store_persists_empty_default_and_synthetic_prior_lifecycle() {
+        let path = temp_path();
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        assert!(store.prior_registrations().is_empty());
+
+        let registered = store
+            .register_synthetic_prior_for_test(
+                synthetic_prior_request(),
+                StableProvenanceSource::ScriptedAdapter,
+            )
+            .unwrap();
+        let countered = store
+            .terminate_synthetic_prior_for_test(
+                StablePriorTerminalRequest {
+                    kind: StablePriorKind::SocialNorm,
+                    prior_token: 42,
+                    status: crate::stable_provenance::StablePriorStatus::Countered,
+                    evidence_refs: vec![4_202],
+                    reason: StableGateReason::InvalidRelation,
+                    confidence_bp: 500,
+                    at_ns: 200,
+                    expected_seq: registered.seq,
+                },
+                StableProvenanceSource::ScriptedAdapter,
+            )
+            .unwrap();
+        assert_eq!(store.len(), 0);
+        assert_eq!(store.prior_registrations().len(), 1);
+        drop(store);
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.starts_with("FASTI-MEMORY-V4,0,1,3\n"));
+        assert!(raw.contains(&registered.to_csv_line()));
+        assert!(raw.contains(&countered.to_csv_line()));
+        assert!(!raw.contains("\nM,"));
+
+        let reopened = FileMemoryStore::new(&path).unwrap();
+        let state = reopened.prior(StablePriorKind::SocialNorm, 42).unwrap();
+        assert_eq!(
+            state.status,
+            crate::stable_provenance::StablePriorStatus::Countered
+        );
+        assert_eq!(state.counter_seq, registered.seq);
+        assert_eq!(state.counter_evidence_refs, vec![4_202]);
+        assert_eq!(reopened.provenance_events().len(), 2);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_store_prior_atomic_failure_rolls_back_and_allows_retry() {
+        let path = temp_path();
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        store.fail_atomic_replace = true;
+        assert_eq!(
+            store.register_synthetic_prior_for_test(
+                synthetic_prior_request(),
+                StableProvenanceSource::ScriptedAdapter
+            ),
+            Err(PortError::Io)
+        );
+        assert!(store.prior_registrations().is_empty());
+        assert_eq!(store.provenance_events().len(), 0);
+        assert!(!path.exists());
+
+        store.fail_atomic_replace = false;
+        let registered = store
+            .register_synthetic_prior_for_test(
+                synthetic_prior_request(),
+                StableProvenanceSource::ScriptedAdapter,
+            )
+            .unwrap();
+        assert_eq!(registered.seq, 1);
+        assert_eq!(store.prior_registrations().len(), 1);
         let _ = std::fs::remove_file(&path);
     }
 
