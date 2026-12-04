@@ -24,7 +24,7 @@ M2 把 M1 的契约原型迁移到 Rust 核心运行时，并在个人电脑上�
 | 内存 | 32 GB（系统报告 34,045,472,768 字节） |
 | GPU | NVIDIA GeForce RTX 4080 Laptop，12,282 MiB 显存 |
 | 系统 | Windows 11 家庭中文版，64 位 |
-| 工具链 | Rust 1.99.1、Python 3.13.18、Git |
+| 工具链 | Rust 1.100.1、Python 3.13.18、Git |
 
 【实读】以上配置于 2026-12-02 从个人电脑 `Get-CimInstance` 与 `nvidia-smi` 读取。
 
@@ -66,8 +66,11 @@ prototype/m2/
 │   │   │   ├── self_model.rs  M35 最小自我快照引用、版本/原因/证据/父事件与重建
 │   │   │   ├── other_model.rs M36 他者身份引用、行为证据、有界假设/反例/关系权重与重建
 │   │   │   ├── social_mirror.rs M37 社会镜映候选、来源分级、冲突/回滚与进程内修订层
+│   │   │   ├── l6_model.rs     M40 L6 ModelPort、版本化只读快照、Placeholder/脚本适配器与稳定指纹
+│   │   │   ├── l6_proposal.rs  M40 有界内存 ProposalEnvelope 候选区、TTL、处置与回滚
+│   │   │   ├── l6_coordinator.rs M40 Runtime L6 协调器、逻辑熔断、统计与候选盖戳
 │   │   │   ├── ports.rs       内存/文件/故障注入端口适配
-│   │   │   ├── port_contracts.rs  九类端口元数据、trait、测试适配器与现有状态适配器
+│   │   │   ├── port_contracts.rs  十类端口元数据、trait、测试适配器与现有状态适配器
 │   │   │   ├── action.rs      行动候选与门控
 │   │   │   ├── attention.rs   Appraisal、有界注意工作记忆与进展见证
 │   │   │   ├── decision.rs    八账本决策、受限短程规划、仲裁与种子探索
@@ -75,8 +78,8 @@ prototype/m2/
 │   │   │   ├── learning.rs     情境分桶期望奖励/快慢误差 EMA 账本与有界淘汰
 │   │   │   ├── learning_store.rs  学习存储端口、内存/文件假实现与有界压缩
 │   │   │   ├── audit.rs       有界只读审计环
-│   │   │   └── runtime.rs     最小闭环组合根（记忆/目标/学习三存储泛型）
-│   │   └── tests/             跨模块契约测试（含过载/断连/有界输出/真实进程崩溃）
+│   │   │   └── runtime.rs     最小闭环组合根（记忆/目标/学习三存储泛型与 L6 ModelPort 泛型，默认 Placeholder）
+│   │   └── tests/             跨模块契约测试（含 M40 双 Runtime 重放、过载/断连/有界输出/真实进程崩溃）
 │   └── fasti-bench/
 │       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal/maintenance-journal-compact/goals/attention/decision/sandbox 十七种基准模式
 │   └── fasti-maintenance/
@@ -95,7 +98,7 @@ prototype/m2/
 │       └── tests/autonomy_tests.rs 确定性重放、恢复、故障注入、学习有效性与预算测试
 ├── benchmarks/                实机基准报告与原始输出
 ├── deploy/systemd/            内置监督器与 systemd 外部监督部署样例
-├── docs/                      运维手册、M26 起路线图、M26–M38 工单与阶段收口记录
+├── docs/                      运维手册、M26 起路线图、M26–M40 工单与阶段收口记录
 └── scripts/                   Linux 分层门禁/soak、Windows 验证、Python IPC、维护进程基准与 M19 故障演练脚本
 ```
 
@@ -642,6 +645,22 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】M38.6 本地与 GitHub 两组语义运行共同 trace hash 为 `2679075127728463834`，18,000 tick、5 次重启、866 次 sandbox action/learning update、40 个目标完成、lost/duplicate/三类模型 fault 均为 0，最大无进展 gap 为 69/500。GitHub realtime 记录 7 次 tick overrun、最大 tick 242,381us；该值作为平台调度抖动保留，不掩盖、不重跑清零，也不影响确定性语义状态。
 
 【工程约束】M38 不新增脑角色、磁盘 DTO/文件家族、网络服务、线程、异步 worker、外部社交适配器或 LLM 接入；SocialMirror 仍是进程内修订层，Runtime 仍是唯一事实写者。活性、fault、RSS、stalled window、tick overrun、trace hash、manifest 和 artifact 哈希只证明工程可观测、可重放和可审计，不输出人格、情绪、读心、信任排名、自尊、身份核心、关系历史定论、自我意识宣称或真实生物机制，也不替代门槛 8 的长期共处观察。
+
+## M40 L6 ModelPort 与有界候选协议冻结（2026-12-04）
+
+【实读】M40 工单见 [`docs/M40-WORK-ORDERS.md`](docs/M40-WORK-ORDERS.md)。本里程碑新增同步、确定性、进程内 `L6ModelPort` trait、版本化 owned `L6ReadOnlySnapshot`、手动稳定指纹、Placeholder 与脚本测试适配器；Runtime 通过第四泛型注入模型端口，默认仍装配 Placeholder，原构造器和既有调用方保持兼容。真实远程模型以后只能作为进程外适配器实现同一 trait，M40 不接真实 LLM、HTTP SDK、账号、API key、线程或异步运行时。
+
+【实读】`l6_proposal.rs` 落地有界内存候选区：活动候选和终端审计各 32 条、证据引用最多 8 个、置信度范围 `[-10000,10000] bp`、TTL 上限 1,000,000,000 ns，候选按确定性顺序保存，支持 TTL 过期、Countered、RolledBack 和审计查询；`accept()` 始终返回 `AcceptForbidden`，M40 候选没有直接生效路径，也没有 store trait、文件 IO 或 `.fasti` 文件家族。
+
+【实读】`l6_coordinator.rs` 将 L6 lane 接入 Runtime：仅显式注入非 Placeholder 端口且调度 lane due 时构造快照和请求；默认 Placeholder 直接返回，不构造快照、不增加 L6 stats、不发审计事件，保持 M38 默认轨迹不漂移。逻辑熔断阈值为连续 3 次故障打开，冷却 300,000,000 ns 后半开只放一次 probe；协调器会强制覆盖适配器 draft 的来源、prompt version、model version 和输入快照指纹，适配器不能伪造输入身份。
+
+【实读】端口注册表新增 Placeholder `ModelPort`，端口总数从 9 锁为 10；Placeholder 列表为 `SelfSocialPort` 与 `ModelPort`。新增 `L6_MODEL_VERSION_NOT_APPLICABLE = 0` 表达非 L6 稳定事件不携带模型版本，未给稳定 Event DTO 硬塞模型字段。`m40_model_port_tests.rs` 9 项测试覆盖双 Runtime 同脚本 TickReport、审计序列、L6 stats、候选信封和 RuntimeSnapshot 重放，Placeholder 无候选/无统计漂移，超时/拒答/容量降级不阻断 L0/L1，熔断 Open/HalfOpen probe，TTL/Countered/RolledBack 只改候选层，重启候选区为空且三份状态文件字节语义不变，并静态锁定 L6 production 源码无 Publisher、稳定存储写句柄、Self/Other/SocialMirror 写者、ActionGate/WorldBoundary、文件、线程、async/HTTP/SDK token；`fasti-core/Cargo.toml` 仍无第三方依赖。
+
+【实读】全量 `cargo fmt --check`、单线程 workspace 测试、`cargo build --workspace --all-targets` 和 `git diff --check` 通过：36 个 test suite、434 项测试、0 失败、0 忽略。M40.2–M40.5 提交分别为 `be7ef7bab653eac9679e9c2de7832c18da27bee5`、`648137687e13426712d9dca6fb54e1da95cc84d1`、`3b41738363b0ebcc76e32367ccbfb3f3174b1beb`、`3185232725fde10a33cca7ee438536bb23b4942f`；M40.5 远端 CI run `47295760493` success。
+
+【工程约束】ModelPort 是 L6 能力适配器和只读端口，不是新脑角色；候选、置信度、弃权、故障码、熔断、TTL、容量拒绝和重放一致性都只证明工程协议可引用、可审计、可重放、可降级。M40 不改 `MemoryRecord` V3 八字段、`MemoryWriteRequest` 七字段或任何稳定磁盘 DTO，不开放 Runtime 单一写者边界，不绕过 ActionGate、WorldBoundary 或沙箱二次门。
+
+【脑事实禁区】M40 没有自然语言意图、提示注入治理、语言控制八问、真实外部社交适配或稳定 provenance；不得把模型候选解释成情绪、人格、读心、信任排名、关系历史定论、他者模型定论、身份核心、自我意识、真实生物机制或门槛 8 证据。语言控制仍为 ❌，下一站 M41；稳定层来源 schema、迁移和持久双 Runtime 重放留 M42a。
 
 ## Rust 工具链策略（2026-12-03）
 

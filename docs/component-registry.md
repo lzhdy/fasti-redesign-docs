@@ -17,7 +17,7 @@
 
 > 计数纪律：行状态以本表入库证据为准；不允许把“有字段/有枚举”直接升为 ✅，也不允许把代理实现说成完整语义承载。
 
-## 2. 基线计数（M38 收口后；v0.44 工程硬化口径）
+## 2. 基线计数（M40 收口后；v0.45 L6 工程契约口径）
 
 | 状态 | 数量 | 角色 |
 | --- | ---: | --- |
@@ -29,6 +29,8 @@
 M38 Linux 工程硬化：Rust 1.100.1 全量 `verify.sh` 共 403 项 workspace 测试通过；PR CI 固化 fmt/check/test/build 与 `scripts/ci-smoke.sh`，Release Gate 固化 `scripts/verify.sh`、1800 秒 realtime soak、18000 tick 无睡眠 deterministic replay 与 artifact 归档。M38.4 多会话集成测试位于 `prototype/m2/crates/fasti-core/tests/m38_integration_tests.rs:157-327`；M38.2 活性/模型 fault 报告位于 `prototype/m2/crates/fasti-autonomy/src/lib.rs:95-120`、`:500-539`、`:774-789`；M38.3 调度 backlog 校正位于 `prototype/m2/crates/fasti-core/src/scheduler.rs:44-109`；M38.6 证据脚本位于 `prototype/m2/scripts/soak.sh` 和 `.github/workflows/release-gate.yml:40-56`。
 
 计数维持 3 ✅、6 🟡、0 ❌、1 🔌 不变。M38 增强的是报告字段、lane 分派、集成脚本、CI、长稳与证据归档，不是新脑角色，也没有把语言控制、外部社交适配器、自传版本链、身份核心或长期关系行为补齐；因此 BrainRoles、MemoryHistory 等既有 🟡 角色不得因 CI/soak 通过而升 ✅。活性、fault、stalled window、tick overrun、trace hash、manifest 和 SHA-256 都是工程观测/证据字段，不解释为情绪、人格、信任排名、自我意识或生物机制。
+
+M40 L6 工程契约收口：端口注册表新增 Placeholder、ReadOnly、L6 时间尺度的 `ModelPort`，端口总数由 9 锁为 10，Placeholder 端口列表为 `SelfSocialPort` 与 `ModelPort`；但 ModelPort 是能力适配器，不是脑角色、外部他者、关系传记或语言控制角色，因此本角色计数仍维持 3 ✅、6 🟡、0 ❌、1 🔌。M40 只落地版本化只读快照、有界内存 ProposalEnvelope、逻辑熔断、静态禁写和双 Runtime 重放；434 项 workspace 测试、0 失败、0 忽略，M40.5 CI run `47295760493` success。候选、置信度、弃权、故障码和熔断只属于工程遥测/协议证据，不证明人格、自我意识、读心、信任排名、身份核心、真实情绪或生物机制；语言控制仍 ❌，SelfSocialPort 仍 🔌，M41 才处理自然语言控制面。
 
 ## 3. 顶层角色注册表
 
@@ -79,7 +81,7 @@ M38 Linux 工程硬化：Rust 1.100.1 全量 `verify.sh` 共 403 项 workspace �
   2. 没有生物物理神经元、离子通道、递质分子或真实自主神经节律仿真；
   3. 肠神经最低代理、更完整内感受消费者和神经慢变量长期基线偏移尚未落地；
   4. NeuralPlane 不持有长期记忆、关系历史、价值账本、自我模型或人格，也不接网络、线程、异步 worker 或磁盘。
-- 测试口径：7 个 neural 单元测试覆盖 kind 隔离、故障隔离、邮箱满、非法输入、调质边界、反射阈值/状态和衰减；6 个 M29 集成测试覆盖 Runtime 反射短路、沙箱门控、低威胁高层路径、fault/背压、确定性重放和静态依赖禁区：`neural.rs:438-591`、`tests/m29_neural_tests.rs:18-201`。契约测试已确认 SelfSocialPort 是唯一行级占位：`tests/contract_tests.rs:503-548`、`:585-607`。
+- 测试口径：7 个 neural 单元测试覆盖 kind 隔离、故障隔离、邮箱满、非法输入、调质边界、反射阈值/状态和衰减；6 个 M29 集成测试覆盖 Runtime 反射短路、沙箱门控、低威胁高层路径、fault/背压、确定性重放和静态依赖禁区：`neural.rs:438-591`、`tests/m29_neural_tests.rs:18-201`。契约测试确认脑角色行级占位仍只有 SelfSocialPort；M40 新增的 Placeholder `ModelPort` 是 L6 能力端口，不计入脑角色占位：`tests/contract_tests.rs`、`tests/m40_model_port_tests.rs`。
 - 下一里程碑：M31 已完成内分泌慢变量的行为消费者；M29 四类神经调质本身仍未接入注意/决策权重，后续需单独补齐，且不得宣称为情绪或人格。
 
 ### 3.4 BrainRoles｜🟡 代理/部分
@@ -98,10 +100,10 @@ M38 Linux 工程硬化：Rust 1.100.1 全量 `verify.sh` 共 403 项 workspace �
 | 自我模型 | 🟡 | M35 新增内部 `SelfModel` 与只读 `SelfModelSnapshot`：Runtime 是唯一写入口，快照含当前动作、Active/Suspended goal 引用、LearningLedger 能力情境引用、Episodic/Procedural 经验引用、连续性/修订版本、原因码、证据 ID 和父事件；`self_model.rs:65-89`、`runtime.rs:406-425`、`:1772-1812` | 尚无自传离线汇编、身份核心保护、跨进程修订日志、自我校准权重；快照不进入决策价值账本，不输出人格/情绪/自尊/身份核心结论 |
 | 他者模型 | 🟡 | M36 新增内部 `OtherModel` 与只读 `OtherModelSnapshot`：Runtime 是唯一写入口，按稳定 `relation_key` 归并 Other 行为证据、Observation 假设、支持/反例计数、置信度和关系权重；`other_model.rs:6-114`、`:168-337`；Runtime 暴露 `other_model_snapshot/query_other_model/record_other_counter`，重建从 Relational 记忆取证据：`runtime.rs:432-495`、`:1858-1906`；事件码 `MODULE_OTHER=16`、`KIND_OTHER_MODEL_UPDATED=44`、`KIND_OTHER_MODEL_QUERIED=45`：`event.rs:18`、`:63-64` | 只有 Behavior/Observation 落地；Belief/Desire/Intention/Emotion 为空假设槽位，反例修订不持久化到 Relational，外部 `SelfSocialPort` 仍是占位；缺完整话语证据、共享意图、误解修复和外部社交适配，不形成读心结论、声誉排名或信任/亲近标签 |
 | 社会镜映 | 🟡 | M37 新增内部 `SocialMirrorModel` 与只读 `SocialMirrorSnapshot/SelfMirrorRef`：候选必须核验 Other 身份和证据链，按来源等级、权重、置信度和偏差 mask 得到确定性处置；同 key 冲突保留双方，回滚生成新 revision，Runtime 暴露 snapshot/query/record/rollback/rebuild；事件码复用 `MODULE_SELF=15`，新增 `KIND_SELF_MIRROR_UPDATED=46`、`KIND_SELF_MIRROR_QUERIED=47` | 只实现进程内候选修订层，不新增磁盘 DTO/文件家族，重启后候选链清空；DecisionEngine 不消费该字段调整价值或安全门；Projection/Stereotype 不自动触发，外部 `SelfSocialPort` 仍占位；不输出人格、情绪、信任、亲近、声誉、自尊、自我意识或读心结论 |
-| 语言控制 | ❌ | 当前无语言控制对象、意图信封或语言权限协议；该项属于独立语言控制面，不计入 §2 的 M26–M38 最小脑角色“空白 0”统计；M38 的 CI/soak 不改变该状态 | 待 M40 冻结 L6 ModelPort/候选协议，M41 落语言控制；前置依赖边界、自我、他者和适配器 |
+| 语言控制 | ❌ | M40 已冻结 L6 ModelPort、版本化只读快照和有界候选协议，但仍无语言控制对象、自然语言意图信封或语言权限协议；该项属于独立语言控制面，不计入 §2 的脑角色“空白 0”统计；ModelPort 占位不改变该状态 | M41 落语言状态/意图/计划/工具/记忆/自我语言协议、提示注入治理和验收八问；前置依赖 M40 适配器边界、M35 自我、M36 他者和 M37 社会镜映只读纪律 |
 
 - 测试口径：角色可由同一实现承载，但契约不得合并到无法独立测试和替换；替换脑角色实现不改变端口契约。
-- 下一里程碑：M40 冻结 L6 ModelPort/有界候选协议；M38 已用集成测试、CI 和 soak 串联并锁定自我、他者与社会镜映引用，但语言控制仍待 M41，前置依赖边界、自我/他者引用和适配器。
+- 下一里程碑：M40 已冻结 L6 ModelPort/有界候选协议且未新增脑角色；M41 负责语言控制，M42a 才处理稳定层 provenance schema、迁移和持久双 Runtime 重放。
 
 ### 3.5 EndocrinePlane｜🟡 代理/部分（EndocrinePort 当前三通道 L3 契约已 Implemented）
 
@@ -176,6 +178,18 @@ M38 Linux 工程硬化：Rust 1.100.1 全量 `verify.sh` 共 403 项 workspace �
 - 已锁定证据：M38.6 两组运行 trace hash 均为 `2679075127728463834`，三份同名状态文件 SHA-256 一致，40 个目标完成且 lost/duplicate/三类模型 fault 为 0；最大无进展 gap 69 未超过阈值 500。GitHub realtime 记录 7 次 tick overrun，作为平台调度抖动保留，不掩盖也不升级为语义失败。
 - 未实现边界：该证据不覆盖断电、多租户、真实硬件、真实外部他者、长期共处或门槛 8；trace hash 是确定性重放证据，不是自我意识、人格、情绪或关系历史结论。
 
+### 3.11 L6 ModelPort｜🔌 占位能力端口（不计入脑角色计数）
+
+- 正本契约：`docs/architecture-design-spec.md` 的 `SPEC-L6-01` 至 `SPEC-L6-06`。
+- 当前承载：M40 新增同步、进程内、确定性 `L6ModelPort`、owned `L6ReadOnlySnapshot`、稳定指纹、Placeholder/脚本适配器、有界内存 `ProposalEnvelope` 队列、Runtime 泛型注入、逻辑熔断和 L6 stats；代码位于 `prototype/m2/crates/fasti-core/src/l6_model.rs`、`l6_proposal.rs`、`l6_coordinator.rs` 与 `runtime.rs`。
+- 端口状态：`port_contracts.rs` 将 `ModelPort` 注册为 `TimeScale::L6`、`PortSideEffect::ReadOnly`、`PortStatus::Placeholder`；契约测试锁定端口总数 10，Placeholder 为 `SelfSocialPort` 与 `ModelPort`。
+- 写入边界：L6 不持有 Publisher、Memory/Goal/Learning store、Self/Other/SocialMirror 写者、ActionGate 或 WorldBoundary；候选只在内存队列，活动/终端容量均为 32，TTL 上限 1,000,000,000 ns，`accept()` 在 M40 始终禁止，重启清空，稳定 DTO 和三份状态文件字节语义不变。
+- 故障语义：Timeout/Unavailable/InvalidRequest/容量拒绝均为立即、同步、逻辑时钟可重放事件；连续 3 次故障 Open，冷却 300,000,000 ns 后 HalfOpen 只放一次 probe，故障不阻断 L0/L1，默认 Placeholder 不产生 L6 stats 或审计事件。
+- 测试口径：`tests/m40_model_port_tests.rs` 9 项测试锁定双 Runtime 的 TickReport、审计序列、stats、候选信封、RuntimeSnapshot 一致，覆盖 Placeholder、熔断、拒答、容量、TTL/Countered/RolledBack、重启文件字节、非 L6 `NotApplicable/0`、静态禁写和 Cargo 依赖边界；全量 434 项测试通过，M40.5 CI run `47295760493` success。
+- 计数纪律：ModelPort 是未来模型能力的适配位，不是新脑角色、语言控制角色、外部社交端口或事实权威；本注册表脑角色计数不因它变化，语言控制仍 ❌、SelfSocialPort 仍 🔌。
+- 未实现边界：M40 不接真实 LLM、自然语言、提示词、HTTP、异步、线程、SDK、账号或 API key；M41 才落语言控制协议，M42a 才落稳定 provenance schema、迁移和持久重放。
+- 脑事实禁区：候选、置信度、弃权、容量拒绝和熔断指标只证明工程协议可审计、可重放、可降级，不证明情绪、人格、读心、信任排名、关系历史定论、身份核心、自我意识、真实生物机制或门槛 8。
+
 ## 4. 第一版“最小个体”门槛状态
 
 正本门槛：`docs/architecture-design-spec.md:312-319`。本表只登记工程证据；门槛 8 是长期共处观察项，不由代码测试单独宣称完成。
@@ -183,7 +197,7 @@ M38 Linux 工程硬化：Rust 1.100.1 全量 `verify.sh` 共 403 项 workspace �
 | # | 门槛 | 当前状态 | 工程证据 | 剩余缺口 |
 | --- | --- | --- | --- | --- |
 | 1 | 无用户特权节点，外部角色只是他者/观察者 | ✅（工程信封门槛） | `GoalOrigin` 无 User 变体且空闲探索独立为 `IdleExploration`：`goal.rs:31-53`；WorldBoundary 仅定义 Environment/Other/Observer：`world_boundary.rs:13-68` | 只证明外部角色信封和无特权节点成立；他者心智、关系历史和长期共处接受仍未落地 |
-| 2 | 大脑部件角色全部有承载位置，关键角色不被黑箱吞并 | 🟡 | 注意、评价、决策、行动门控、最小自我快照、内部他者派生视图和社会镜映修订层有代理 | 语言控制角色仍空白；完整脑角色清单需在 M26 端口表逐项复核 |
+| 2 | 大脑部件角色全部有承载位置，关键角色不被黑箱吞并 | 🟡 | 注意、评价、决策、行动门控、最小自我快照、内部他者派生视图和社会镜映修订层有代理；M40 的 Placeholder ModelPort 只提供 L6 能力适配位，不替代任何脑角色 | 语言控制角色仍空白，待 M41；完整脑角色清单需继续按端口表逐项复核，禁止让模型端口吞并角色权威 |
 | 3 | 神经具备感觉、行动、反射、自主调节、内感受和行动图式闭环 | 🟡 | M29 已有有界神经订阅、四类调质、交感/副交感/唤醒、显著性、8000 bp 保护反射和当前动作反射快照；M30 已把疲劳、睡眠压力、完整性接入注意/决策/行动闭环；反射动作经过 ActionGate/沙箱/WorldBoundary | 肠神经代理、调质对注意/决策/学习/记忆巩固的行为权重、真实传感器和完整行动图式尚未落地 |
 | 4 | HPA、HPT、社会通道具备慢变量、反馈、清除和审计 | ✅（限当前三通道 L3 工程契约） | M31 三通道均有活动值、有界慢性基线、触发/推进报告、确定性衰减、审计和双 Runtime 重放；EndocrinePort 已标 Implemented | 发布/订阅视图、HPG、完整昼夜轴、真实传感和关系语义仍缺失，因此 EndocrinePlane 整体仍为 🟡 |
 | 5 | 躯体/调制状态能改变注意、决策、学习、行动和记忆巩固 | ✅（限当前工程参数） | M30 躯体状态影响注意、决策和行动；M31 HPA 影响威胁注意、风险门和记忆初始强度，HPT 影响学习 EMA、疲劳和睡眠恢复，Social 影响风险门；M33 低能量状态可让世界动作让位于 Sleep，并通过有界睡眠恢复维持长稳闭环 | M29 四类神经调质本身仍未接消费者；真实热传感器、主观体验、食物/代谢和生物物理仿真未落地 |

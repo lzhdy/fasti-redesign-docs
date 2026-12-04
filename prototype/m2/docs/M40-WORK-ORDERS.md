@@ -214,3 +214,34 @@ M40 做完后，系统仍不是语言控制面，更不是完整的人；它只�
 - 本地全量单线程测试：403 passed / 0 failed / 0 ignored
 - 最近 M38.7 PR CI：`47282802840` success
 - M38.6 Release Gate 与 soak artifact 继续作为工程硬化证据；M40 默认路径必须保持其语义边界和稳定文件契约不回退。
+
+## 9. M40 收口记录（M40.6）
+
+### 9.1 子工单与提交证据
+
+| 子工单 | 交付内容 | 提交 | 远端证据 |
+| --- | --- | --- | --- |
+| M40.1 | 现状实读、缺口、五项设计决策和 M40.2–M40.6 工单冻结 | `f6472487b3563644cf2235401bda76e2f380e39c` | CI run `47284961676` success |
+| M40.2 | L6 协议版本、schema 版本、owned 只读快照、ModelPort trait、Placeholder、Scripted adapter、手动稳定指纹 | `be7ef7bab653eac9679e9c2de7832c18da27bee5` | CI run `47286565559` success |
+| M40.3 | ProposalEnvelope、封闭 payload、有界内存队列、TTL、Countered/RolledBack、Accept 禁令 | `648137687e13426712d9dca6fb54e1da95cc84d1` | CI run `47288762648` success |
+| M40.4 | Runtime 第四泛型、默认 Placeholder、L6 coordinator、逻辑熔断 FSM、候选盖戳和确定性降级 | `3b41738363b0ebcc76e32367ccbfb3f3174b1beb` | CI run `47292947339` success |
+| M40.5 | 端口注册、`NotApplicable/0` 哨兵、静态禁写、依赖边界、双 Runtime 审计/快照/候选重放和重启文件字节测试 | `3185232725fde10a33cca7ee438536bb23b4942f` | CI run `47295760493` success |
+| M40.6 | README、组件注册表、总纲、路线图和本工单 closure record 回写；最终 handoff 独立归档 | 随 M40.6 文档提交入库 | 文档提交、CI run 和 handoff 路径以最终交接记录为准 |
+
+### 9.2 验收口径对照
+
+1. **门禁与测试数量**：M40.5 收口时 36 个 test suite、434 passed / 0 failed / 0 ignored；fmt、单线程全量测试、all-targets build、`git diff --check` 和 `scripts/ci-smoke.sh` 通过，M40.5 远端 CI success。M40.6 复跑 smoke 时 sandbox 为 20,000 actions / 20,000 learning updates，autonomy 1000 tick 为 passed=true、lost/duplicate/三类模型 fault 均 0、max gap 48/500、tick overrun 0。
+2. **默认路径不漂移**：默认 Placeholder 在 L6 lane 开头返回，不构造快照、不调用端口、不增加 L6 stats、不发审计事件；M38 默认确定性轨迹和稳定文件契约不被改写。
+3. **只读输入有版本证据**：L6 输入为 owned `L6ReadOnlySnapshot`，指纹显式编码整数、浮点 bit pattern、Vec 长度/顺序和 Option 判别字节，不依赖随机哈希或 `Debug` 文本。
+4. **候选只进有界内存区**：活动候选与终端审计上限均为 32，证据引用上限 8，置信度限制在 `[-10000,10000] bp`，TTL 上限 1,000,000,000 ns；队列无 store trait、无文件 IO、无 `.fasti` 文件家族，重启清空。
+5. **提议权不等于授权权**：M40 `accept()` 始终返回 `AcceptForbidden`；L6 不能改 Memory、Goal、Learning、SelfModel、OtherModel、SocialMirror，也不能绕过 ActionGate、WorldBoundary 或沙箱二次门。
+6. **故障可确定重放**：Timeout、Unavailable、InvalidRequest、容量拒绝和协议错误均为同步立即故障；连续 3 次故障 Open，300,000,000 ns 逻辑冷却后 HalfOpen 仅放一次 probe，probe 成功回 Closed、失败重新 Open；故障不阻断 L0/L1。
+7. **稳定层零 DTO 改动**：`MemoryRecord` V3 八字段、`MemoryWriteRequest` 七字段和 Goal/Learning 持久 DTO 保持不变；重启测试比较三份状态文件相对路径和字节语义。
+8. **端口与角色分账**：端口总数从 9 锁为 10，`ModelPort` 为 L6、ReadOnly、Placeholder；Placeholder 列表为 `SelfSocialPort` 与 `ModelPort`。ModelPort 是能力适配器，不是脑角色；组件计数仍为 3 ✅、6 🟡、0 ❌、1 🔌，语言控制仍 ❌，SelfSocialPort 仍 🔌。
+9. **依赖边界**：`fasti-core/Cargo.toml` 的 `[dependencies]` 为空；workspace 不新增 tokio、reqwest、async-std、http、hyper、SDK 等网络/异步/第三方依赖，L6 production 源码静态禁写测试禁止文件、线程、async/await、HTTP/SDK 和内部写句柄 token。
+
+### 9.3 双标签收口
+
+- 【工程约束】M40 交付的是可引用、可审计、可重放、有版本证据、有界状态机和测试锁定的模型适配契约；协议版本、快照指纹、TTL、容量、故障码、熔断、候选 disposition、审计序列和文件字节都能回到代码与测试。
+- 【脑事实禁区】M40 没有接真实模型，没有自然语言意图、提示注入治理、语言权限、外部社交、关系传记或稳定 provenance；候选、置信度、弃权、容量拒绝和熔断不得解释为情绪、人格、读心、信任排名、他者模型定论、关系历史定论、身份核心、自我意识、真实生物机制或门槛 8 证据。
+- 【下一入口】M41 只处理语言控制协议和外部文本“是数据不是指令”的权限/降级问题；M42a 才处理稳定层 provenance schema、旧数据默认来源、迁移、恢复兼容和持久双 Runtime 重放。
