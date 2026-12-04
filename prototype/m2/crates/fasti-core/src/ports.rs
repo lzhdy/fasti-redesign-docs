@@ -10,6 +10,19 @@ use crate::growth_registry::{
     GrowthObservationSample, GrowthRegistrationRecord, GrowthRegistry, GrowthRegistryError,
     ObservationResult, PlasticityProfile, ProvenanceVersionBundle, MAX_GROWTH_EVIDENCE_REFS,
 };
+use crate::identity_narrative::{
+    IdentityMigrationLedger, IdentityMigrationValueRef, IdentityNarrativeChain,
+    IdentityNarrativeStatus, IdentityNarrativeValueRef, IdentityNarrativeVersion,
+    MigrationReviewStatus, MigrationReviewStep, ModelMigrationReviewRow,
+};
+use crate::identity_ownership::{
+    IdentityConflict, IdentityConflictKind, IdentityConflictResolution, IdentityEventType,
+    IdentityOwnershipEvent, IdentityOwnershipRegistry, IdentityRegistryError, IdentityReviewReason,
+    IdentityScopeCode, IdentityUnderstandingReceipt, IdentityValueKind, IdentityValueRecord,
+    IdentityValueRegistrationRequest, IdentityValueStatus, IdentityVersionBundle,
+    IDENTITY_CONFLICT_CODE_NONE, MAX_IDENTITY_EVIDENCE_REFS, MAX_IDENTITY_FACT_REFS_PER_NARRATIVE,
+    MAX_IDENTITY_VALUES, MAX_IDENTITY_VALUE_REFS_PER_NARRATIVE,
+};
 use crate::memory::{MemoryKind, MemoryRecord};
 use crate::stable_provenance::{
     StableCorrectionChannel, StableDomain, StableGateReason, StablePriorKind,
@@ -233,9 +246,26 @@ pub(crate) trait RuntimeStableMemoryPort {
         registry: &GrowthRegistry,
     ) -> Result<(), PortError>;
 
+    /// Replaces the whole identity projection in one batch. The ownership
+    /// registry, the narrative chain and the migration ledger are committed
+    /// together, so a recheck that moved a claim can never be persisted without
+    /// the review row that explains it.
+    fn replace_runtime_identity_projection(
+        &mut self,
+        registry: &IdentityOwnershipRegistry,
+        narratives: &IdentityNarrativeChain,
+        migrations: &IdentityMigrationLedger,
+    ) -> Result<(), PortError>;
+
     fn runtime_provenance_events(&self) -> Vec<StableProvenanceEvent>;
 
     fn runtime_growth_registry(&self) -> &GrowthRegistry;
+
+    fn runtime_identity_registry(&self) -> &IdentityOwnershipRegistry;
+
+    fn runtime_identity_narratives(&self) -> &IdentityNarrativeChain;
+
+    fn runtime_identity_migrations(&self) -> &IdentityMigrationLedger;
 
     fn runtime_provenance_by_rollback(&self, rollback_id: u64) -> Option<StableProvenanceEvent>;
 }
@@ -251,6 +281,9 @@ pub struct InMemoryStore {
     provenance: StableProvenanceLedger,
     prior_registry: StablePriorRegistry,
     growth: GrowthRegistry,
+    identity: IdentityOwnershipRegistry,
+    identity_narratives: IdentityNarrativeChain,
+    identity_migrations: IdentityMigrationLedger,
 }
 
 impl InMemoryStore {
@@ -265,6 +298,9 @@ impl InMemoryStore {
             provenance: StableProvenanceLedger::new(),
             prior_registry: StablePriorRegistry::new(),
             growth: GrowthRegistry::new(),
+            identity: IdentityOwnershipRegistry::new(),
+            identity_narratives: IdentityNarrativeChain::new(),
+            identity_migrations: IdentityMigrationLedger::new(),
         }
     }
 
@@ -490,12 +526,38 @@ impl RuntimeStableMemoryPort for InMemoryStore {
         Ok(())
     }
 
+    fn replace_runtime_identity_projection(
+        &mut self,
+        registry: &IdentityOwnershipRegistry,
+        narratives: &IdentityNarrativeChain,
+        migrations: &IdentityMigrationLedger,
+    ) -> Result<(), PortError> {
+        let (registry, narratives, migrations) =
+            validated_identity_projection(registry, narratives, migrations)?;
+        self.identity = registry;
+        self.identity_narratives = narratives;
+        self.identity_migrations = migrations;
+        Ok(())
+    }
+
     fn runtime_provenance_events(&self) -> Vec<StableProvenanceEvent> {
         self.provenance_events()
     }
 
     fn runtime_growth_registry(&self) -> &GrowthRegistry {
         &self.growth
+    }
+
+    fn runtime_identity_registry(&self) -> &IdentityOwnershipRegistry {
+        &self.identity
+    }
+
+    fn runtime_identity_narratives(&self) -> &IdentityNarrativeChain {
+        &self.identity_narratives
+    }
+
+    fn runtime_identity_migrations(&self) -> &IdentityMigrationLedger {
+        &self.identity_migrations
     }
 
     fn runtime_provenance_by_rollback(&self, rollback_id: u64) -> Option<StableProvenanceEvent> {
@@ -929,6 +991,9 @@ pub struct FileMemoryStore {
     provenance: StableProvenanceLedger,
     prior_registry: StablePriorRegistry,
     growth: GrowthRegistry,
+    identity: IdentityOwnershipRegistry,
+    identity_narratives: IdentityNarrativeChain,
+    identity_migrations: IdentityMigrationLedger,
     on_disk_version: Option<u8>,
     fault_mode: FaultMode,
     last_task_id: u64,
@@ -958,6 +1023,9 @@ impl FileMemoryStore {
             provenance: StableProvenanceLedger::new(),
             prior_registry: StablePriorRegistry::new(),
             growth: GrowthRegistry::new(),
+            identity: IdentityOwnershipRegistry::new(),
+            identity_narratives: IdentityNarrativeChain::new(),
+            identity_migrations: IdentityMigrationLedger::new(),
             on_disk_version: None,
             fault_mode,
             last_task_id: 0,
@@ -1254,6 +1322,9 @@ impl FileMemoryStore {
         self.relation_index.clear();
         self.provenance = StableProvenanceLedger::new();
         self.growth = GrowthRegistry::new();
+        self.identity = IdentityOwnershipRegistry::new();
+        self.identity_narratives = IdentityNarrativeChain::new();
+        self.identity_migrations = IdentityMigrationLedger::new();
         self.on_disk_version = None;
         self.last_task_id = 0;
         if !self.path.exists() {
@@ -1268,6 +1339,11 @@ impl FileMemoryStore {
         let mut growth_registrations: Vec<GrowthRegistrationRecord> = Vec::new();
         let mut growth_events: Vec<GrowthCorrectionEvent> = Vec::new();
         let mut growth_samples: Vec<GrowthObservationSample> = Vec::new();
+        let mut identity_registrations: Vec<IdentityValueRecord> = Vec::new();
+        let mut identity_events: Vec<IdentityOwnershipEvent> = Vec::new();
+        let mut identity_conflicts: Vec<IdentityConflict> = Vec::new();
+        let mut identity_versions: Vec<IdentityNarrativeVersion> = Vec::new();
+        let mut identity_migration_rows: Vec<ModelMigrationReviewRow> = Vec::new();
         let mut memory_provenance_refs = Vec::new();
         let mut disk_next_provenance_seq = 1_u64;
         let mut memory_ids = std::collections::BTreeSet::new();
@@ -1330,6 +1406,20 @@ impl FileMemoryStore {
                         growth_events.push(parse_growth_event_line(&format!("G,{payload}"))?);
                     } else if let Some(payload) = line.strip_prefix("S,") {
                         growth_samples.push(parse_growth_sample_line(&format!("S,{payload}"))?);
+                    } else if let Some(payload) = line.strip_prefix("IV,") {
+                        identity_registrations
+                            .push(parse_identity_registration_line(&format!("IV,{payload}"))?);
+                    } else if let Some(payload) = line.strip_prefix("IE,") {
+                        identity_events.push(parse_identity_event_line(&format!("IE,{payload}"))?);
+                    } else if let Some(payload) = line.strip_prefix("IC,") {
+                        identity_conflicts
+                            .push(parse_identity_conflict_line(&format!("IC,{payload}"))?);
+                    } else if let Some(payload) = line.strip_prefix("IN,") {
+                        identity_versions
+                            .push(parse_identity_narrative_line(&format!("IN,{payload}"))?);
+                    } else if let Some(payload) = line.strip_prefix("IT,") {
+                        identity_migration_rows
+                            .push(parse_identity_migration_line(&format!("IT,{payload}"))?);
                     } else {
                         return Err(PortError::Corrupted);
                     }
@@ -1379,6 +1469,25 @@ impl FileMemoryStore {
                 self.growth
                     .restore_journal(growth_registrations, growth_events, growth_samples)
                     .map_err(growth_error)?;
+                self.identity = IdentityOwnershipRegistry::restore_journal(
+                    identity_registrations,
+                    identity_events,
+                )
+                .map_err(identity_error)?;
+                let derived_conflicts: Vec<IdentityConflict> =
+                    self.identity.conflicts().cloned().collect();
+                if derived_conflicts != identity_conflicts {
+                    return Err(PortError::Corrupted);
+                }
+                self.identity_narratives =
+                    IdentityNarrativeChain::restore(identity_versions, &self.identity)
+                        .map_err(identity_error)?;
+                self.identity_migrations = IdentityMigrationLedger::restore(
+                    identity_migration_rows,
+                    &self.identity,
+                    &self.identity_narratives,
+                )
+                .map_err(identity_error)?;
             }
             Some(version @ (1 | 2 | 3)) => {
                 let source = match version {
@@ -1496,6 +1605,26 @@ impl FileMemoryStore {
                 writeln!(file, "{}", format_growth_sample_line(&sample))
                     .map_err(|_| PortError::Io)?;
             }
+            for record in self.identity.registration_rows() {
+                writeln!(file, "{}", format_identity_registration_line(&record))
+                    .map_err(|_| PortError::Io)?;
+            }
+            for event in self.identity.events() {
+                writeln!(file, "{}", format_identity_event_line(event))
+                    .map_err(|_| PortError::Io)?;
+            }
+            for conflict in self.identity.conflicts() {
+                writeln!(file, "{}", format_identity_conflict_line(conflict))
+                    .map_err(|_| PortError::Io)?;
+            }
+            for version in self.identity_narratives.versions() {
+                writeln!(file, "{}", format_identity_narrative_line(version))
+                    .map_err(|_| PortError::Io)?;
+            }
+            for row in self.identity_migrations.rows() {
+                writeln!(file, "{}", format_identity_migration_line(row))
+                    .map_err(|_| PortError::Io)?;
+            }
             for record in records {
                 let event = self
                     .provenance_for_memory(record.id)
@@ -1560,6 +1689,46 @@ impl RuntimeStableMemoryPort for FileMemoryStore {
 
     fn runtime_growth_registry(&self) -> &GrowthRegistry {
         &self.growth
+    }
+
+    fn replace_runtime_identity_projection(
+        &mut self,
+        registry: &IdentityOwnershipRegistry,
+        narratives: &IdentityNarrativeChain,
+        migrations: &IdentityMigrationLedger,
+    ) -> Result<(), PortError> {
+        self.ensure_writable()?;
+        if self.fault_mode == FaultMode::PartialWrite {
+            return Err(PortError::PartialWrite);
+        }
+        let snapshot = (
+            self.identity.clone(),
+            self.identity_narratives.clone(),
+            self.identity_migrations.clone(),
+        );
+        let validated = validated_identity_projection(registry, narratives, migrations)?;
+        self.identity = validated.0;
+        self.identity_narratives = validated.1;
+        self.identity_migrations = validated.2;
+        if let Err(error) = self.rewrite_all_atomic(&self.records.clone(), self.last_task_id) {
+            self.identity = snapshot.0;
+            self.identity_narratives = snapshot.1;
+            self.identity_migrations = snapshot.2;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn runtime_identity_registry(&self) -> &IdentityOwnershipRegistry {
+        &self.identity
+    }
+
+    fn runtime_identity_narratives(&self) -> &IdentityNarrativeChain {
+        &self.identity_narratives
+    }
+
+    fn runtime_identity_migrations(&self) -> &IdentityMigrationLedger {
+        &self.identity_migrations
     }
 
     fn runtime_provenance_by_rollback(&self, rollback_id: u64) -> Option<StableProvenanceEvent> {
@@ -1775,6 +1944,9 @@ pub struct FaultingStore {
     mode: FaultMode,
     last_task_id: u64,
     growth: GrowthRegistry,
+    identity: IdentityOwnershipRegistry,
+    identity_narratives: IdentityNarrativeChain,
+    identity_migrations: IdentityMigrationLedger,
 }
 
 impl FaultingStore {
@@ -1783,6 +1955,9 @@ impl FaultingStore {
             mode,
             last_task_id: 0,
             growth: GrowthRegistry::new(),
+            identity: IdentityOwnershipRegistry::new(),
+            identity_narratives: IdentityNarrativeChain::new(),
+            identity_migrations: IdentityMigrationLedger::new(),
         }
     }
 }
@@ -1887,9 +2062,83 @@ impl RuntimeStableMemoryPort for FaultingStore {
         &self.growth
     }
 
+    fn replace_runtime_identity_projection(
+        &mut self,
+        _registry: &IdentityOwnershipRegistry,
+        _narratives: &IdentityNarrativeChain,
+        _migrations: &IdentityMigrationLedger,
+    ) -> Result<(), PortError> {
+        match self.mode {
+            FaultMode::None => Err(PortError::Unavailable),
+            FaultMode::Unavailable => Err(PortError::Unavailable),
+            FaultMode::Corrupted => Err(PortError::Corrupted),
+            FaultMode::Timeout => Err(PortError::Timeout),
+            FaultMode::PartialWrite => Err(PortError::PartialWrite),
+        }
+    }
+
+    fn runtime_identity_registry(&self) -> &IdentityOwnershipRegistry {
+        &self.identity
+    }
+
+    fn runtime_identity_narratives(&self) -> &IdentityNarrativeChain {
+        &self.identity_narratives
+    }
+
+    fn runtime_identity_migrations(&self) -> &IdentityMigrationLedger {
+        &self.identity_migrations
+    }
+
     fn runtime_provenance_by_rollback(&self, _rollback_id: u64) -> Option<StableProvenanceEvent> {
         None
     }
+}
+
+fn identity_error(error: IdentityRegistryError) -> PortError {
+    match error {
+        IdentityRegistryError::Capacity => PortError::Capacity,
+        _ => PortError::Corrupted,
+    }
+}
+
+fn validated_identity_projection(
+    registry: &IdentityOwnershipRegistry,
+    narratives: &IdentityNarrativeChain,
+    migrations: &IdentityMigrationLedger,
+) -> Result<
+    (
+        IdentityOwnershipRegistry,
+        IdentityNarrativeChain,
+        IdentityMigrationLedger,
+    ),
+    PortError,
+> {
+    let restored_registry = IdentityOwnershipRegistry::restore_journal(
+        registry.registration_rows(),
+        registry.events().cloned().collect(),
+    )
+    .map_err(identity_error)?;
+    if restored_registry != *registry {
+        return Err(PortError::InvalidInput);
+    }
+    let restored_narratives = IdentityNarrativeChain::restore(
+        narratives.versions().cloned().collect(),
+        &restored_registry,
+    )
+    .map_err(identity_error)?;
+    if restored_narratives != *narratives {
+        return Err(PortError::InvalidInput);
+    }
+    let restored_migrations = IdentityMigrationLedger::restore(
+        migrations.rows().cloned().collect(),
+        &restored_registry,
+        &restored_narratives,
+    )
+    .map_err(identity_error)?;
+    if restored_migrations != *migrations {
+        return Err(PortError::InvalidInput);
+    }
+    Ok((restored_registry, restored_narratives, restored_migrations))
 }
 
 fn growth_error(error: GrowthRegistryError) -> PortError {
@@ -2314,9 +2563,594 @@ fn parse_v4_record_line(line: &str) -> Result<(MemoryRecord, u64), PortError> {
     Ok((record, provenance_seq))
 }
 
+fn parse_identity_code<T>(code: u16, from: impl Fn(u16) -> Option<T>) -> Result<T, PortError> {
+    from(code).ok_or(PortError::Corrupted)
+}
+
+fn format_identity_u64_slots(refs: &[u64], slots: usize) -> String {
+    (0..slots)
+        .map(|index| {
+            refs.get(index)
+                .map(u64::to_string)
+                .unwrap_or_else(|| "0".to_string())
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn parse_identity_u64_slots(
+    fields: &[&str],
+    len_index: usize,
+    start_index: usize,
+    slots: usize,
+) -> Result<Vec<u64>, PortError> {
+    let declared_len = fields[len_index]
+        .parse::<usize>()
+        .map_err(|_| PortError::Corrupted)?;
+    if declared_len > slots {
+        return Err(PortError::Corrupted);
+    }
+    let mut refs = Vec::with_capacity(declared_len);
+    for index in 0..slots {
+        let value = fields[start_index + index]
+            .parse::<u64>()
+            .map_err(|_| PortError::Corrupted)?;
+        if index < declared_len {
+            if value == 0 || refs.contains(&value) {
+                return Err(PortError::Corrupted);
+            }
+            refs.push(value);
+        } else if value != 0 {
+            return Err(PortError::Corrupted);
+        }
+    }
+    Ok(refs)
+}
+
+fn format_identity_versions(versions: &IdentityVersionBundle) -> String {
+    [
+        versions.schema_version.to_string(),
+        versions.protocol_version.to_string(),
+        versions.prompt_version.to_string(),
+        versions.model_version.to_string(),
+        versions.eval_set_version.to_string(),
+        versions.snapshot_fingerprint.to_string(),
+    ]
+    .join(",")
+}
+
+fn parse_identity_versions(
+    fields: &[&str],
+    offset: usize,
+) -> Result<IdentityVersionBundle, PortError> {
+    Ok(IdentityVersionBundle {
+        schema_version: fields[offset].parse().map_err(|_| PortError::Corrupted)?,
+        protocol_version: fields[offset + 1]
+            .parse()
+            .map_err(|_| PortError::Corrupted)?,
+        prompt_version: fields[offset + 2]
+            .parse()
+            .map_err(|_| PortError::Corrupted)?,
+        model_version: fields[offset + 3]
+            .parse()
+            .map_err(|_| PortError::Corrupted)?,
+        eval_set_version: fields[offset + 4]
+            .parse()
+            .map_err(|_| PortError::Corrupted)?,
+        snapshot_fingerprint: fields[offset + 5]
+            .parse()
+            .map_err(|_| PortError::Corrupted)?,
+    })
+}
+
+fn format_identity_understanding(receipt: Option<&IdentityUnderstandingReceipt>) -> Vec<String> {
+    let flag = u8::from(receipt.is_some());
+    let receipt = receipt.copied().unwrap_or_default();
+    vec![
+        flag.to_string(),
+        receipt.language_request_id.to_string(),
+        receipt.text_byte_length.to_string(),
+        receipt.text_fingerprint.to_string(),
+        receipt.input_snapshot_fingerprint.to_string(),
+        receipt.reason_code.to_string(),
+        receipt.alternative_code.to_string(),
+    ]
+}
+
+fn parse_identity_understanding(
+    fields: &[&str],
+    flag_index: usize,
+) -> Result<Option<IdentityUnderstandingReceipt>, PortError> {
+    let receipt = IdentityUnderstandingReceipt {
+        language_request_id: fields[flag_index + 1]
+            .parse()
+            .map_err(|_| PortError::Corrupted)?,
+        text_byte_length: fields[flag_index + 2]
+            .parse()
+            .map_err(|_| PortError::Corrupted)?,
+        text_fingerprint: fields[flag_index + 3]
+            .parse()
+            .map_err(|_| PortError::Corrupted)?,
+        input_snapshot_fingerprint: fields[flag_index + 4]
+            .parse()
+            .map_err(|_| PortError::Corrupted)?,
+        reason_code: fields[flag_index + 5]
+            .parse()
+            .map_err(|_| PortError::Corrupted)?,
+        alternative_code: fields[flag_index + 6]
+            .parse()
+            .map_err(|_| PortError::Corrupted)?,
+    };
+    match fields[flag_index]
+        .parse::<u8>()
+        .map_err(|_| PortError::Corrupted)?
+    {
+        0 => {
+            if receipt != IdentityUnderstandingReceipt::default() {
+                return Err(PortError::Corrupted);
+            }
+            Ok(None)
+        }
+        1 => Ok(Some(receipt)),
+        _ => Err(PortError::Corrupted),
+    }
+}
+
+fn format_identity_value_ref_slots(refs: &[IdentityNarrativeValueRef]) -> String {
+    (0..MAX_IDENTITY_VALUE_REFS_PER_NARRATIVE)
+        .flat_map(|index| {
+            let reference = refs.get(index);
+            [
+                reference
+                    .map(|entry| entry.value_token.to_string())
+                    .unwrap_or_else(|| "0".to_string()),
+                reference
+                    .map(|entry| entry.claim_event_seq.to_string())
+                    .unwrap_or_else(|| "0".to_string()),
+            ]
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn parse_identity_value_ref_slots(
+    fields: &[&str],
+    len_index: usize,
+    start_index: usize,
+) -> Result<Vec<IdentityNarrativeValueRef>, PortError> {
+    let declared_len = fields[len_index]
+        .parse::<usize>()
+        .map_err(|_| PortError::Corrupted)?;
+    if declared_len > MAX_IDENTITY_VALUE_REFS_PER_NARRATIVE {
+        return Err(PortError::Corrupted);
+    }
+    let mut refs: Vec<IdentityNarrativeValueRef> = Vec::with_capacity(declared_len);
+    for index in 0..MAX_IDENTITY_VALUE_REFS_PER_NARRATIVE {
+        let offset = start_index + index * 2;
+        let value_token = fields[offset]
+            .parse::<u32>()
+            .map_err(|_| PortError::Corrupted)?;
+        let claim_event_seq = fields[offset + 1]
+            .parse::<u64>()
+            .map_err(|_| PortError::Corrupted)?;
+        if index < declared_len {
+            if value_token == 0
+                || claim_event_seq == 0
+                || refs.iter().any(|entry| entry.value_token == value_token)
+            {
+                return Err(PortError::Corrupted);
+            }
+            refs.push(IdentityNarrativeValueRef {
+                value_token,
+                claim_event_seq,
+            });
+        } else if value_token != 0 || claim_event_seq != 0 {
+            return Err(PortError::Corrupted);
+        }
+    }
+    Ok(refs)
+}
+
+fn format_migration_ref_slots(refs: &[IdentityMigrationValueRef]) -> String {
+    (0..MAX_IDENTITY_VALUES)
+        .flat_map(|index| {
+            let reference = refs.get(index);
+            [
+                reference
+                    .map(|entry| entry.value_token.to_string())
+                    .unwrap_or_else(|| "0".to_string()),
+                reference
+                    .map(|entry| entry.recheck_event_seq.to_string())
+                    .unwrap_or_else(|| "0".to_string()),
+                reference
+                    .map(|entry| entry.resolved_status.code().to_string())
+                    .unwrap_or_else(|| "0".to_string()),
+            ]
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn parse_migration_ref_slots(
+    fields: &[&str],
+    len_index: usize,
+    start_index: usize,
+) -> Result<Vec<IdentityMigrationValueRef>, PortError> {
+    let declared_len = fields[len_index]
+        .parse::<usize>()
+        .map_err(|_| PortError::Corrupted)?;
+    if declared_len > MAX_IDENTITY_VALUES {
+        return Err(PortError::Corrupted);
+    }
+    let mut refs: Vec<IdentityMigrationValueRef> = Vec::with_capacity(declared_len);
+    for index in 0..MAX_IDENTITY_VALUES {
+        let offset = start_index + index * 3;
+        let value_token = fields[offset]
+            .parse::<u32>()
+            .map_err(|_| PortError::Corrupted)?;
+        let recheck_event_seq = fields[offset + 1]
+            .parse::<u64>()
+            .map_err(|_| PortError::Corrupted)?;
+        let status_code = fields[offset + 2]
+            .parse::<u16>()
+            .map_err(|_| PortError::Corrupted)?;
+        if index < declared_len {
+            if value_token == 0
+                || recheck_event_seq == 0
+                || refs.iter().any(|entry| entry.value_token == value_token)
+            {
+                return Err(PortError::Corrupted);
+            }
+            refs.push(IdentityMigrationValueRef {
+                value_token,
+                recheck_event_seq,
+                resolved_status: parse_identity_code(status_code, IdentityValueStatus::from_code)?,
+            });
+        } else if value_token != 0 || recheck_event_seq != 0 || status_code != 0 {
+            return Err(PortError::Corrupted);
+        }
+    }
+    Ok(refs)
+}
+
+fn format_identity_registration_line(record: &IdentityValueRecord) -> String {
+    let request = &record.request;
+    let mut values = vec![
+        "IV".to_string(),
+        record.seq.to_string(),
+        request.value_token.to_string(),
+        request.content_token.to_string(),
+        request.content_fingerprint.to_string(),
+        request.kind.code().to_string(),
+        request.initial_status.code().to_string(),
+        request.source.code().to_string(),
+        request.source_ref.to_string(),
+        request.scope.code().to_string(),
+        request.scope_ref.to_string(),
+        request.evidence_refs.len().to_string(),
+        format_identity_u64_slots(&request.evidence_refs, MAX_IDENTITY_EVIDENCE_REFS),
+    ];
+    values.extend(format_identity_understanding(
+        request.understanding.as_ref(),
+    ));
+    values.push(request.parent_event_id.to_string());
+    values.push(request.confidence_bp.to_string());
+    values.push(format_identity_versions(&request.versions));
+    values.push(request.created_at_ns.to_string());
+    values.push(request.expires_at_ns.to_string());
+    values.join(",")
+}
+
+fn parse_identity_registration_line(line: &str) -> Result<IdentityValueRecord, PortError> {
+    let fields: Vec<&str> = line.split(',').collect();
+    if fields.len() != 37 {
+        return Err(PortError::Corrupted);
+    }
+    let parse_u16 = |index: usize| {
+        fields[index]
+            .parse::<u16>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    let parse_u32 = |index: usize| {
+        fields[index]
+            .parse::<u32>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    let parse_u64 = |index: usize| {
+        fields[index]
+            .parse::<u64>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    let request = IdentityValueRegistrationRequest {
+        value_token: parse_u32(2)?,
+        content_token: parse_u64(3)?,
+        content_fingerprint: parse_u64(4)?,
+        kind: parse_identity_code(parse_u16(5)?, IdentityValueKind::from_code)?,
+        initial_status: parse_identity_code(parse_u16(6)?, IdentityValueStatus::from_code)?,
+        source: parse_identity_code(parse_u16(7)?, StableProvenanceSource::from_code)?,
+        source_ref: parse_u64(8)?,
+        scope: parse_identity_code(parse_u16(9)?, IdentityScopeCode::from_code)?,
+        scope_ref: parse_u64(10)?,
+        evidence_refs: parse_identity_u64_slots(&fields, 11, 12, MAX_IDENTITY_EVIDENCE_REFS)?,
+        understanding: parse_identity_understanding(&fields, 20)?,
+        parent_event_id: parse_u32(27)?,
+        confidence_bp: parse_u16(28)?,
+        versions: parse_identity_versions(&fields, 29)?,
+        created_at_ns: parse_u64(35)?,
+        expires_at_ns: parse_u64(36)?,
+    };
+    Ok(IdentityValueRecord {
+        seq: parse_u64(1)?,
+        current_status: request.initial_status,
+        current_scope: request.scope,
+        latest_event_seq: 0,
+        last_event_at_ns: 0,
+        interpretation_version: 0,
+        interpretation_fingerprint: 0,
+        review_due_at_ns: 0,
+        rollback_to_seq: 0,
+        request,
+    })
+}
+
+fn format_identity_event_line(event: &IdentityOwnershipEvent) -> String {
+    let mut values = vec![
+        "IE".to_string(),
+        event.seq.to_string(),
+        event.value_token.to_string(),
+        event.event_type.code().to_string(),
+        event.from_status.code().to_string(),
+        event.to_status.code().to_string(),
+        event.reason.code().to_string(),
+        event.support_refs.len().to_string(),
+        format_identity_u64_slots(&event.support_refs, MAX_IDENTITY_EVIDENCE_REFS),
+        event.counter_refs.len().to_string(),
+        format_identity_u64_slots(&event.counter_refs, MAX_IDENTITY_EVIDENCE_REFS),
+        event.alternative_code.to_string(),
+        event.review_due_at_ns.to_string(),
+        event.confidence_bp.to_string(),
+        event.parent_event_seq.to_string(),
+        event.rollback_to_seq.to_string(),
+        event.scope.code().to_string(),
+    ];
+    values.extend(format_identity_understanding(event.understanding.as_ref()));
+    values.push(format_identity_versions(&event.versions));
+    values.push(event.conflict_seq.to_string());
+    values.push(event.conflict_code.to_string());
+    values.push(event.at_ns.to_string());
+    values.join(",")
+}
+
+fn parse_identity_event_line(line: &str) -> Result<IdentityOwnershipEvent, PortError> {
+    let fields: Vec<&str> = line.split(',').collect();
+    if fields.len() != 47 {
+        return Err(PortError::Corrupted);
+    }
+    let parse_u16 = |index: usize| {
+        fields[index]
+            .parse::<u16>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    let parse_u32 = |index: usize| {
+        fields[index]
+            .parse::<u32>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    let parse_u64 = |index: usize| {
+        fields[index]
+            .parse::<u64>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    Ok(IdentityOwnershipEvent {
+        seq: parse_u64(1)?,
+        value_token: parse_u32(2)?,
+        event_type: parse_identity_code(parse_u16(3)?, IdentityEventType::from_code)?,
+        from_status: parse_identity_code(parse_u16(4)?, IdentityValueStatus::from_code)?,
+        to_status: parse_identity_code(parse_u16(5)?, IdentityValueStatus::from_code)?,
+        reason: parse_identity_code(parse_u16(6)?, IdentityReviewReason::from_code)?,
+        support_refs: parse_identity_u64_slots(&fields, 7, 8, MAX_IDENTITY_EVIDENCE_REFS)?,
+        counter_refs: parse_identity_u64_slots(&fields, 16, 17, MAX_IDENTITY_EVIDENCE_REFS)?,
+        alternative_code: parse_u16(25)?,
+        review_due_at_ns: parse_u64(26)?,
+        confidence_bp: parse_u16(27)?,
+        parent_event_seq: parse_u64(28)?,
+        rollback_to_seq: parse_u64(29)?,
+        scope: parse_identity_code(parse_u16(30)?, IdentityScopeCode::from_code)?,
+        understanding: parse_identity_understanding(&fields, 31)?,
+        versions: parse_identity_versions(&fields, 38)?,
+        conflict_seq: parse_u64(44)?,
+        conflict_code: parse_u16(45)?,
+        at_ns: parse_u64(46)?,
+    })
+}
+
+fn format_identity_conflict_line(conflict: &IdentityConflict) -> String {
+    let values = vec![
+        "IC".to_string(),
+        conflict.seq.to_string(),
+        conflict.value_token.to_string(),
+        conflict.kind.code().to_string(),
+        conflict.support_refs.len().to_string(),
+        format_identity_u64_slots(&conflict.support_refs, MAX_IDENTITY_EVIDENCE_REFS),
+        conflict.counter_refs.len().to_string(),
+        format_identity_u64_slots(&conflict.counter_refs, MAX_IDENTITY_EVIDENCE_REFS),
+        u8::from(conflict.safety_hold).to_string(),
+        u8::from(conflict.dissent_alive).to_string(),
+        conflict.opened_at_ns.to_string(),
+        conflict.opened_by_event_seq.to_string(),
+        conflict
+            .resolution
+            .map(IdentityConflictResolution::code)
+            .unwrap_or(IDENTITY_CONFLICT_CODE_NONE)
+            .to_string(),
+        conflict.resolved_at_ns.to_string(),
+        conflict.resolved_by_event_seq.to_string(),
+    ];
+    values.join(",")
+}
+
+fn parse_identity_conflict_line(line: &str) -> Result<IdentityConflict, PortError> {
+    let fields: Vec<&str> = line.split(',').collect();
+    if fields.len() != 29 {
+        return Err(PortError::Corrupted);
+    }
+    let parse_u16 = |index: usize| {
+        fields[index]
+            .parse::<u16>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    let parse_u32 = |index: usize| {
+        fields[index]
+            .parse::<u32>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    let parse_u64 = |index: usize| {
+        fields[index]
+            .parse::<u64>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    let parse_flag = |index: usize| match parse_u16(index)? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(PortError::Corrupted),
+    };
+    let resolution_code = parse_u16(26)?;
+    let resolution = if resolution_code == IDENTITY_CONFLICT_CODE_NONE {
+        None
+    } else {
+        Some(parse_identity_code(
+            resolution_code,
+            IdentityConflictResolution::from_code,
+        )?)
+    };
+    Ok(IdentityConflict {
+        seq: parse_u64(1)?,
+        value_token: parse_u32(2)?,
+        kind: parse_identity_code(parse_u16(3)?, IdentityConflictKind::from_code)?,
+        support_refs: parse_identity_u64_slots(&fields, 4, 5, MAX_IDENTITY_EVIDENCE_REFS)?,
+        counter_refs: parse_identity_u64_slots(&fields, 13, 14, MAX_IDENTITY_EVIDENCE_REFS)?,
+        safety_hold: parse_flag(22)?,
+        dissent_alive: parse_flag(23)?,
+        opened_at_ns: parse_u64(24)?,
+        opened_by_event_seq: parse_u64(25)?,
+        resolution,
+        resolved_at_ns: parse_u64(27)?,
+        resolved_by_event_seq: parse_u64(28)?,
+    })
+}
+
+fn format_identity_narrative_line(version: &IdentityNarrativeVersion) -> String {
+    let values = vec![
+        "IN".to_string(),
+        version.seq.to_string(),
+        version.parent_seq.to_string(),
+        version.status.code().to_string(),
+        version.reason.code().to_string(),
+        version.content_token.to_string(),
+        version.content_fingerprint.to_string(),
+        version.value_refs.len().to_string(),
+        format_identity_value_ref_slots(&version.value_refs),
+        version.fact_refs.len().to_string(),
+        format_identity_u64_slots(&version.fact_refs, MAX_IDENTITY_FACT_REFS_PER_NARRATIVE),
+        version.rollback_to_seq.to_string(),
+        format_identity_versions(&version.versions),
+        version.at_ns.to_string(),
+    ];
+    values.join(",")
+}
+
+fn parse_identity_narrative_line(line: &str) -> Result<IdentityNarrativeVersion, PortError> {
+    let fields: Vec<&str> = line.split(',').collect();
+    if fields.len() != 41 {
+        return Err(PortError::Corrupted);
+    }
+    let parse_u16 = |index: usize| {
+        fields[index]
+            .parse::<u16>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    let parse_u64 = |index: usize| {
+        fields[index]
+            .parse::<u64>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    Ok(IdentityNarrativeVersion {
+        seq: parse_u64(1)?,
+        parent_seq: parse_u64(2)?,
+        status: parse_identity_code(parse_u16(3)?, IdentityNarrativeStatus::from_code)?,
+        reason: parse_identity_code(parse_u16(4)?, IdentityReviewReason::from_code)?,
+        content_token: parse_u64(5)?,
+        content_fingerprint: parse_u64(6)?,
+        value_refs: parse_identity_value_ref_slots(&fields, 7, 8)?,
+        fact_refs: parse_identity_u64_slots(&fields, 24, 25, MAX_IDENTITY_FACT_REFS_PER_NARRATIVE)?,
+        rollback_to_seq: parse_u64(33)?,
+        versions: parse_identity_versions(&fields, 34)?,
+        at_ns: parse_u64(40)?,
+    })
+}
+
+fn format_identity_migration_line(row: &ModelMigrationReviewRow) -> String {
+    let values = vec![
+        "IT".to_string(),
+        row.seq.to_string(),
+        row.review_seq.to_string(),
+        row.step.code().to_string(),
+        format_identity_versions(&row.from_versions),
+        format_identity_versions(&row.to_versions),
+        row.input_snapshot_fingerprint.to_string(),
+        row.affected_refs.len().to_string(),
+        format_migration_ref_slots(&row.affected_refs),
+        row.evidence_refs.len().to_string(),
+        format_identity_u64_slots(&row.evidence_refs, MAX_IDENTITY_EVIDENCE_REFS),
+        row.status.code().to_string(),
+        row.reason.code().to_string(),
+        row.result_code.to_string(),
+        row.rollback_narrative_seq.to_string(),
+        row.at_ns.to_string(),
+    ];
+    values.join(",")
+}
+
+fn parse_identity_migration_line(line: &str) -> Result<ModelMigrationReviewRow, PortError> {
+    let fields: Vec<&str> = line.split(',').collect();
+    if fields.len() != 128 {
+        return Err(PortError::Corrupted);
+    }
+    let parse_u16 = |index: usize| {
+        fields[index]
+            .parse::<u16>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    let parse_u64 = |index: usize| {
+        fields[index]
+            .parse::<u64>()
+            .map_err(|_| PortError::Corrupted)
+    };
+    Ok(ModelMigrationReviewRow {
+        seq: parse_u64(1)?,
+        review_seq: parse_u64(2)?,
+        step: parse_identity_code(parse_u16(3)?, MigrationReviewStep::from_code)?,
+        from_versions: parse_identity_versions(&fields, 4)?,
+        to_versions: parse_identity_versions(&fields, 10)?,
+        input_snapshot_fingerprint: parse_u64(16)?,
+        affected_refs: parse_migration_ref_slots(&fields, 17, 18)?,
+        evidence_refs: parse_identity_u64_slots(&fields, 114, 115, MAX_IDENTITY_EVIDENCE_REFS)?,
+        status: parse_identity_code(parse_u16(123)?, MigrationReviewStatus::from_code)?,
+        reason: parse_identity_code(parse_u16(124)?, IdentityReviewReason::from_code)?,
+        result_code: parse_u16(125)?,
+        rollback_narrative_seq: parse_u64(126)?,
+        at_ns: parse_u64(127)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::identity_narrative::{IdentityNarrativeRequest, ModelMigrationReviewRequest};
+    use crate::identity_ownership::{
+        IdentityConflictOpenRequest, IdentityConflictResolveRequest, IdentityTransitionRequest,
+        IDENTITY_LEDGER_SCHEMA_VERSION,
+    };
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -3510,5 +4344,526 @@ mod tests {
             assert!(faulting.runtime_growth_registry().is_empty());
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    fn identity_versions(model_version: u64) -> IdentityVersionBundle {
+        IdentityVersionBundle {
+            schema_version: IDENTITY_LEDGER_SCHEMA_VERSION,
+            protocol_version: 1,
+            prompt_version: 1,
+            model_version,
+            eval_set_version: 1,
+            snapshot_fingerprint: 9_000,
+        }
+    }
+
+    fn identity_receipt() -> IdentityUnderstandingReceipt {
+        IdentityUnderstandingReceipt {
+            language_request_id: 1,
+            text_byte_length: 32,
+            text_fingerprint: 7_777,
+            input_snapshot_fingerprint: 8_888,
+            reason_code: 1,
+            alternative_code: 2,
+        }
+    }
+
+    fn identity_registration(token: u32, created_at_ns: u64) -> IdentityValueRegistrationRequest {
+        IdentityValueRegistrationRequest {
+            value_token: token,
+            content_token: 100 + u64::from(token),
+            content_fingerprint: 1_000 + u64::from(token),
+            kind: IdentityValueKind::EvidenceIntegrity,
+            initial_status: IdentityValueStatus::ExternalExpectation,
+            source: StableProvenanceSource::LanguageOtherMessage,
+            source_ref: 200,
+            scope: IdentityScopeCode::SocialContext,
+            scope_ref: 300,
+            evidence_refs: vec![400, 401],
+            understanding: None,
+            parent_event_id: 500,
+            confidence_bp: 3_000,
+            versions: identity_versions(7),
+            created_at_ns,
+            expires_at_ns: 0,
+        }
+    }
+
+    fn identity_transition(
+        token: u32,
+        event_type: IdentityEventType,
+        to_status: IdentityValueStatus,
+        parent_event_seq: u64,
+        at_ns: u64,
+        review_due_at_ns: u64,
+    ) -> IdentityTransitionRequest {
+        IdentityTransitionRequest {
+            value_token: token,
+            event_type,
+            to_status,
+            reason: IdentityReviewReason::NewEvidence,
+            support_refs: vec![901, 902],
+            counter_refs: vec![903],
+            alternative_code: 5,
+            review_due_at_ns,
+            confidence_bp: 6_000,
+            parent_event_seq,
+            rollback_to_seq: 0,
+            scope: IdentityScopeCode::SocialContext,
+            understanding: Some(identity_receipt()),
+            versions: identity_versions(7),
+            at_ns,
+        }
+    }
+
+    fn identity_claim_to_stable(
+        registry: &mut IdentityOwnershipRegistry,
+        token: u32,
+        created_at_ns: u64,
+    ) -> u64 {
+        registry
+            .register_value(identity_registration(token, created_at_ns))
+            .expect("value registered");
+        let mut head = 0;
+        for (event_type, to_status, offset, due_offset) in [
+            (
+                IdentityEventType::InterpretationUpdated,
+                IdentityValueStatus::CandidateValue,
+                100,
+                0,
+            ),
+            (
+                IdentityEventType::TentativelyAccepted,
+                IdentityValueStatus::TentativelyAccepted,
+                200,
+                50_000,
+            ),
+            (
+                IdentityEventType::StablyClaimed,
+                IdentityValueStatus::StablyClaimed,
+                300,
+                60_000,
+            ),
+        ] {
+            let due = if due_offset == 0 {
+                0
+            } else {
+                created_at_ns + due_offset
+            };
+            let event = registry
+                .apply_transition(identity_transition(
+                    token,
+                    event_type,
+                    to_status,
+                    head,
+                    created_at_ns + offset,
+                    due,
+                ))
+                .expect("transition applied");
+            head = event.seq;
+        }
+        head
+    }
+
+    /// One value claimed to stable, one accepted narrative version anchored to
+    /// that claim, one opened and disposed conflict, and — when `open_review`
+    /// is set — one open migration review that forced the claim into recheck.
+    fn identity_projection(
+        open_review: bool,
+    ) -> (
+        IdentityOwnershipRegistry,
+        IdentityNarrativeChain,
+        IdentityMigrationLedger,
+    ) {
+        let mut registry = IdentityOwnershipRegistry::new();
+        let head = identity_claim_to_stable(&mut registry, 10, 1_000);
+
+        let mut narratives = IdentityNarrativeChain::new();
+        narratives
+            .append(
+                &registry,
+                IdentityNarrativeRequest {
+                    parent_seq: 0,
+                    status: IdentityNarrativeStatus::Accepted,
+                    reason: IdentityReviewReason::NewEvidence,
+                    content_token: 700,
+                    content_fingerprint: 7_000,
+                    value_refs: vec![IdentityNarrativeValueRef {
+                        value_token: 10,
+                        claim_event_seq: head,
+                    }],
+                    fact_refs: vec![800, 801],
+                    rollback_to_seq: 0,
+                    versions: identity_versions(7),
+                    at_ns: 1_400,
+                },
+            )
+            .expect("narrative appended");
+
+        registry
+            .open_conflict(IdentityConflictOpenRequest {
+                value_token: 10,
+                kind: IdentityConflictKind::AlternativeInterpretation,
+                reason: IdentityReviewReason::NewEvidence,
+                support_refs: vec![911],
+                counter_refs: vec![912],
+                versions: identity_versions(7),
+                at_ns: 1_500,
+            })
+            .expect("conflict opened");
+        registry
+            .resolve_conflict(IdentityConflictResolveRequest {
+                conflict_seq: 1,
+                resolution: IdentityConflictResolution::LimitScope,
+                reason: IdentityReviewReason::NewEvidence,
+                support_refs: vec![913],
+                counter_refs: vec![],
+                versions: identity_versions(7),
+                at_ns: 1_600,
+            })
+            .expect("conflict resolved");
+
+        let mut migrations = IdentityMigrationLedger::new();
+        if open_review {
+            migrations
+                .open_review(
+                    &mut registry,
+                    &narratives,
+                    ModelMigrationReviewRequest {
+                        from_versions: identity_versions(7),
+                        to_versions: identity_versions(8),
+                        input_snapshot_fingerprint: 4_242,
+                        affected_value_tokens: vec![10],
+                        evidence_refs: vec![921],
+                        reason: IdentityReviewReason::ModelMigration,
+                        rollback_narrative_seq: 0,
+                        at_ns: 1_700,
+                    },
+                )
+                .expect("review opened");
+        }
+
+        (registry, narratives, migrations)
+    }
+
+    fn identity_file_with_projection() -> (PathBuf, String) {
+        let path = temp_path();
+        let _ = std::fs::remove_file(&path);
+        {
+            let mut store = FileMemoryStore::new(&path).unwrap();
+            let (registry, narratives, migrations) = identity_projection(true);
+            store
+                .replace_runtime_identity_projection(&registry, &narratives, &migrations)
+                .expect("projection persisted");
+        }
+        let raw = std::fs::read_to_string(&path).unwrap();
+        (path, raw)
+    }
+
+    fn rewritten_identity_file(raw: &str, mutate: impl Fn(&str) -> String) -> PathBuf {
+        let path = temp_path();
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, mutate(raw)).unwrap();
+        path
+    }
+
+    fn first_line_with_prefix<'a>(raw: &'a str, prefix: &str) -> &'a str {
+        raw.lines()
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("missing {prefix} row"))
+    }
+
+    fn replace_line_with_prefix(raw: &str, prefix: &str, replacement: &str) -> String {
+        raw.lines()
+            .map(|line| {
+                if line.starts_with(prefix) {
+                    replacement.to_string()
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    }
+
+    #[test]
+    fn identity_iv_ie_ic_in_it_journal_round_trips_through_the_file_store() {
+        let path = temp_path();
+        let _ = std::fs::remove_file(&path);
+        let expected = identity_projection(true);
+        {
+            let mut store = FileMemoryStore::new(&path).unwrap();
+            store
+                .replace_runtime_identity_projection(&expected.0, &expected.1, &expected.2)
+                .expect("projection persisted");
+        }
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        for prefix in ["IV,", "IE,", "IC,", "IN,", "IT,"] {
+            assert!(
+                raw.lines().any(|line| line.starts_with(prefix)),
+                "missing {prefix} row"
+            );
+        }
+
+        let reopened = FileMemoryStore::new(&path).unwrap();
+        assert_eq!(*reopened.runtime_identity_registry(), expected.0);
+        assert_eq!(*reopened.runtime_identity_narratives(), expected.1);
+        assert_eq!(*reopened.runtime_identity_migrations(), expected.2);
+
+        let second = FileMemoryStore::new(&path).unwrap();
+        assert_eq!(
+            second.runtime_identity_registry(),
+            reopened.runtime_identity_registry()
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn identity_rows_fail_closed_on_unknown_prefix_unknown_enum_short_row_and_bad_evidence() {
+        let (_base, raw) = identity_file_with_projection();
+
+        let unknown_prefix = rewritten_identity_file(&raw, |raw| {
+            replace_line_with_prefix(raw, "IN,", "IX,1,0,1,1,700,7000,1,10,3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,7,1,9000,1400")
+        });
+        assert_eq!(
+            FileMemoryStore::new(&unknown_prefix).err(),
+            Some(PortError::Corrupted)
+        );
+        let _ = std::fs::remove_file(&unknown_prefix);
+
+        let unknown_enum = rewritten_identity_file(&raw, |raw| {
+            let row = first_line_with_prefix(raw, "IV,");
+            let mut fields: Vec<String> = row.split(',').map(str::to_string).collect();
+            fields[5] = "99".to_string();
+            replace_line_with_prefix(raw, "IV,", &fields.join(","))
+        });
+        assert_eq!(
+            FileMemoryStore::new(&unknown_enum).err(),
+            Some(PortError::Corrupted)
+        );
+        let _ = std::fs::remove_file(&unknown_enum);
+
+        let short_row = rewritten_identity_file(&raw, |raw| {
+            let row = first_line_with_prefix(raw, "IE,");
+            let fields: Vec<&str> = row.split(',').collect();
+            replace_line_with_prefix(raw, "IE,", &fields[..fields.len() - 1].join(","))
+        });
+        assert_eq!(
+            FileMemoryStore::new(&short_row).err(),
+            Some(PortError::Corrupted)
+        );
+        let _ = std::fs::remove_file(&short_row);
+
+        let bad_evidence = rewritten_identity_file(&raw, |raw| {
+            let row = first_line_with_prefix(raw, "IV,");
+            let mut fields: Vec<String> = row.split(',').map(str::to_string).collect();
+            fields[12] = "0".to_string();
+            replace_line_with_prefix(raw, "IV,", &fields.join(","))
+        });
+        assert_eq!(
+            FileMemoryStore::new(&bad_evidence).err(),
+            Some(PortError::Corrupted)
+        );
+        let _ = std::fs::remove_file(&bad_evidence);
+
+        let padded_slot = rewritten_identity_file(&raw, |raw| {
+            let row = first_line_with_prefix(raw, "IV,");
+            let mut fields: Vec<String> = row.split(',').map(str::to_string).collect();
+            fields[14] = "777".to_string();
+            replace_line_with_prefix(raw, "IV,", &fields.join(","))
+        });
+        assert_eq!(
+            FileMemoryStore::new(&padded_slot).err(),
+            Some(PortError::Corrupted)
+        );
+        let _ = std::fs::remove_file(&padded_slot);
+    }
+
+    #[test]
+    fn identity_rows_fail_closed_on_duplicate_and_out_of_order_sequences() {
+        let (_base, raw) = identity_file_with_projection();
+
+        let duplicated = rewritten_identity_file(&raw, |raw| {
+            let row = first_line_with_prefix(raw, "IE,").to_string();
+            format!("{raw}{row}\n")
+        });
+        assert_eq!(
+            FileMemoryStore::new(&duplicated).err(),
+            Some(PortError::Corrupted)
+        );
+        let _ = std::fs::remove_file(&duplicated);
+
+        let out_of_order = rewritten_identity_file(&raw, |raw| {
+            let rows: Vec<String> = raw.lines().map(str::to_string).collect();
+            let first = rows
+                .iter()
+                .position(|line| line.starts_with("IE,"))
+                .expect("first IE row");
+            let second = rows
+                .iter()
+                .position(|line| line.starts_with("IE,") && line != &rows[first])
+                .expect("second IE row");
+            let mut reordered = rows.clone();
+            reordered.swap(first, second);
+            reordered.join("\n") + "\n"
+        });
+        assert_eq!(
+            FileMemoryStore::new(&out_of_order).err(),
+            Some(PortError::Corrupted)
+        );
+        let _ = std::fs::remove_file(&out_of_order);
+
+        let missing_event = rewritten_identity_file(&raw, |raw| {
+            let rows: Vec<String> = raw
+                .lines()
+                .filter(|line| !line.starts_with("IE,"))
+                .map(str::to_string)
+                .collect();
+            rows.join("\n") + "\n"
+        });
+        assert_eq!(
+            FileMemoryStore::new(&missing_event).err(),
+            Some(PortError::Corrupted)
+        );
+        let _ = std::fs::remove_file(&missing_event);
+    }
+
+    #[test]
+    fn identity_conflict_projection_must_match_the_derived_conflicts() {
+        let (_base, raw) = identity_file_with_projection();
+
+        let drifted = rewritten_identity_file(&raw, |raw| {
+            let row = first_line_with_prefix(raw, "IC,");
+            let mut fields: Vec<String> = row.split(',').map(str::to_string).collect();
+            fields[23] = "0".to_string();
+            replace_line_with_prefix(raw, "IC,", &fields.join(","))
+        });
+        assert_eq!(
+            FileMemoryStore::new(&drifted).err(),
+            Some(PortError::Corrupted)
+        );
+        let _ = std::fs::remove_file(&drifted);
+
+        let dropped = rewritten_identity_file(&raw, |raw| {
+            let rows: Vec<String> = raw
+                .lines()
+                .filter(|line| !line.starts_with("IC,"))
+                .map(str::to_string)
+                .collect();
+            rows.join("\n") + "\n"
+        });
+        assert_eq!(
+            FileMemoryStore::new(&dropped).err(),
+            Some(PortError::Corrupted)
+        );
+        let _ = std::fs::remove_file(&dropped);
+    }
+
+    #[test]
+    fn identity_torn_tail_is_truncated_and_complete_rows_survive() {
+        let (_base, raw) = identity_file_with_projection();
+        let torn = format!("{raw}IT,9,9,1,1,1,1,7,1,9000");
+        let path = rewritten_identity_file(&torn, |content| content.to_string());
+
+        let reopened = FileMemoryStore::new(&path).expect("torn tail truncated");
+        assert_eq!(reopened.runtime_identity_registry().len(), 1);
+        assert_eq!(reopened.runtime_identity_migrations().row_count(), 1);
+
+        let truncated = std::fs::read_to_string(&path).unwrap();
+        assert!(!truncated.lines().any(|line| line.starts_with("IT,9,")));
+        assert!(truncated.lines().any(|line| line.starts_with("IT,1,")));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn identity_projection_replace_rejects_a_projection_that_cannot_be_replayed() {
+        let path = temp_path();
+        let _ = std::fs::remove_file(&path);
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        let (registry, narratives, migrations) = identity_projection(true);
+
+        // A narrative anchored to a value the registry does not hold cannot be
+        // replayed, so the whole projection is refused.
+        let empty_registry = IdentityOwnershipRegistry::new();
+        assert_eq!(
+            store
+                .replace_runtime_identity_projection(&empty_registry, &narratives, &migrations)
+                .err(),
+            Some(PortError::Corrupted)
+        );
+        assert!(store.runtime_identity_registry().is_empty());
+        assert!(store.runtime_identity_narratives().is_empty());
+        assert!(store.runtime_identity_migrations().is_empty());
+
+        // A review row that points at a recheck event the registry never
+        // recorded cannot be replayed either: the three projections are
+        // validated together, not one by one.
+        let (pre_review_registry, pre_review_narratives, _) = identity_projection(false);
+        assert_eq!(
+            store
+                .replace_runtime_identity_projection(
+                    &pre_review_registry,
+                    &pre_review_narratives,
+                    &migrations
+                )
+                .err(),
+            Some(PortError::Corrupted)
+        );
+        assert!(store.runtime_identity_registry().is_empty());
+        assert!(store.runtime_identity_migrations().is_empty());
+
+        // The consistent projection is accepted.
+        store
+            .replace_runtime_identity_projection(&registry, &narratives, &migrations)
+            .expect("consistent projection accepted");
+        assert_eq!(*store.runtime_identity_registry(), registry);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn faulting_store_keeps_the_identity_projection_fail_closed() {
+        let (registry, narratives, migrations) = identity_projection(true);
+        for mode in [
+            FaultMode::None,
+            FaultMode::Unavailable,
+            FaultMode::Corrupted,
+            FaultMode::Timeout,
+            FaultMode::PartialWrite,
+        ] {
+            let mut faulting = FaultingStore::new(mode);
+            assert!(faulting
+                .replace_runtime_identity_projection(&registry, &narratives, &migrations)
+                .is_err());
+            assert!(faulting.runtime_identity_registry().is_empty());
+            assert!(faulting.runtime_identity_narratives().is_empty());
+            assert!(faulting.runtime_identity_migrations().is_empty());
+        }
+    }
+
+    #[test]
+    fn in_memory_store_identity_projection_round_trips_and_validates() {
+        let mut store = InMemoryStore::new(16);
+        let (registry, narratives, migrations) = identity_projection(true);
+        store
+            .replace_runtime_identity_projection(&registry, &narratives, &migrations)
+            .expect("projection accepted");
+        assert_eq!(*store.runtime_identity_registry(), registry);
+        assert_eq!(*store.runtime_identity_narratives(), narratives);
+        assert_eq!(*store.runtime_identity_migrations(), migrations);
+
+        let (other_registry, other_narratives, _) = identity_projection(false);
+        assert_eq!(
+            store
+                .replace_runtime_identity_projection(
+                    &other_registry,
+                    &other_narratives,
+                    &migrations
+                )
+                .err(),
+            Some(PortError::Corrupted)
+        );
+        assert_eq!(*store.runtime_identity_registry(), registry);
     }
 }

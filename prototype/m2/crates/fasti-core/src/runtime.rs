@@ -47,6 +47,16 @@ use crate::growth_registry::{
     GrowthCorrectionProposalRequest, GrowthObservationRequest, GrowthObservationSample,
     GrowthRegistry, GrowthRegistryError,
 };
+use crate::identity_narrative::{
+    IdentityMigrationLedger, IdentityNarrativeChain, IdentityNarrativeRequest,
+    IdentityNarrativeVersion, ModelMigrationResolveRequest, ModelMigrationReview,
+    ModelMigrationReviewRequest,
+};
+use crate::identity_ownership::{
+    IdentityConflict, IdentityConflictOpenRequest, IdentityConflictResolveRequest,
+    IdentityOwnershipEvent, IdentityOwnershipRegistry, IdentityRegistryError,
+    IdentityTransitionRequest, IdentityValueRecord, IdentityValueRegistrationRequest,
+};
 use crate::l6_coordinator::{
     L6CallBudget, L6CallDecision, L6CallReport, L6CircuitState, L6DegradationPosture,
     L6RuntimeCoordinator, L6RuntimeStats,
@@ -376,6 +386,9 @@ pub struct Runtime<
     promotion_event_seqs: BTreeMap<u64, u64>,
     language: LanguageRuntimeSession,
     growth: GrowthRegistry,
+    identity: IdentityOwnershipRegistry,
+    identity_narratives: IdentityNarrativeChain,
+    identity_migrations: IdentityMigrationLedger,
 }
 
 impl Runtime {
@@ -446,7 +459,10 @@ impl<S: MemoryStorePort + RuntimeStableMemoryPort, G: GoalStorePort, L: Learning
         learning_store: L,
     ) -> Self {
         let restored_growth = memory_store.runtime_growth_registry().clone();
-        Self::new_with_growth(
+        let restored_identity = memory_store.runtime_identity_registry().clone();
+        let restored_narratives = memory_store.runtime_identity_narratives().clone();
+        let restored_migrations = memory_store.runtime_identity_migrations().clone();
+        Self::new_with_projections(
             bus_capacity,
             audit_capacity,
             memory_capacity,
@@ -454,6 +470,9 @@ impl<S: MemoryStorePort + RuntimeStableMemoryPort, G: GoalStorePort, L: Learning
             goal_store,
             learning_store,
             restored_growth,
+            restored_identity,
+            restored_narratives,
+            restored_migrations,
         )
     }
 }
@@ -469,6 +488,33 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort>
         goal_store: G,
         learning_store: L,
         growth: GrowthRegistry,
+    ) -> Self {
+        Self::new_with_projections(
+            bus_capacity,
+            audit_capacity,
+            memory_capacity,
+            memory_store,
+            goal_store,
+            learning_store,
+            growth,
+            IdentityOwnershipRegistry::new(),
+            IdentityNarrativeChain::new(),
+            IdentityMigrationLedger::new(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_with_projections(
+        bus_capacity: usize,
+        audit_capacity: usize,
+        memory_capacity: usize,
+        memory_store: S,
+        goal_store: G,
+        learning_store: L,
+        growth: GrowthRegistry,
+        identity: IdentityOwnershipRegistry,
+        identity_narratives: IdentityNarrativeChain,
+        identity_migrations: IdentityMigrationLedger,
     ) -> Self {
         let (publisher, subscriber) = bounded_channel(bus_capacity);
         Runtime {
@@ -510,6 +556,9 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort>
             promotion_event_seqs: BTreeMap::new(),
             language: LanguageRuntimeSession::new(),
             growth,
+            identity,
+            identity_narratives,
+            identity_migrations,
         }
     }
 }
@@ -578,6 +627,9 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             promotion_event_seqs,
             language,
             growth,
+            identity,
+            identity_narratives,
+            identity_migrations,
         } = self;
         Runtime {
             clock,
@@ -618,6 +670,9 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             promotion_event_seqs,
             language,
             growth,
+            identity,
+            identity_narratives,
+            identity_migrations,
         }
     }
 
@@ -678,6 +733,23 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
 
     pub fn growth_registry(&self) -> &GrowthRegistry {
         &self.growth
+    }
+
+    /// Read-only view of the identity ownership registry. Callers cannot write
+    /// through this handle; every identity write goes through the crate-private
+    /// narrow gate below.
+    pub fn identity_registry(&self) -> &IdentityOwnershipRegistry {
+        &self.identity
+    }
+
+    /// Read-only view of the numeric autobiography version chain.
+    pub fn identity_narratives(&self) -> &IdentityNarrativeChain {
+        &self.identity_narratives
+    }
+
+    /// Read-only view of the model migration review ledger.
+    pub fn identity_migrations(&self) -> &IdentityMigrationLedger {
+        &self.identity_migrations
     }
 
     pub fn self_model_snapshot(&self) -> SelfModelSnapshot {
@@ -1125,6 +1197,102 @@ impl<
         request: CapabilityRegistrationRequest,
     ) -> Result<GrowthCapabilityEntry, GrowthRegistryError> {
         self.commit_growth(|growth| growth.register_capability(request))
+    }
+
+    /// Authoritative identity write gate. The registry, the narrative chain and
+    /// the migration ledger move as one projection: a domain error or a storage
+    /// failure restores the whole snapshot, so a rejected write can never leave
+    /// a half-applied identity state behind.
+    fn commit_identity<T>(
+        &mut self,
+        mutate: impl FnOnce(
+            &mut IdentityOwnershipRegistry,
+            &mut IdentityNarrativeChain,
+            &mut IdentityMigrationLedger,
+        ) -> Result<T, IdentityRegistryError>,
+    ) -> Result<T, IdentityRegistryError> {
+        let snapshot = (
+            self.identity.clone(),
+            self.identity_narratives.clone(),
+            self.identity_migrations.clone(),
+        );
+        let result = mutate(
+            &mut self.identity,
+            &mut self.identity_narratives,
+            &mut self.identity_migrations,
+        );
+        match result {
+            Ok(value) => match self.memory_store.replace_runtime_identity_projection(
+                &self.identity,
+                &self.identity_narratives,
+                &self.identity_migrations,
+            ) {
+                Ok(()) => Ok(value),
+                Err(_) => {
+                    self.identity = snapshot.0;
+                    self.identity_narratives = snapshot.1;
+                    self.identity_migrations = snapshot.2;
+                    Err(IdentityRegistryError::PersistenceFailed)
+                }
+            },
+            Err(error) => {
+                self.identity = snapshot.0;
+                self.identity_narratives = snapshot.1;
+                self.identity_migrations = snapshot.2;
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) fn register_identity_value(
+        &mut self,
+        request: IdentityValueRegistrationRequest,
+    ) -> Result<IdentityValueRecord, IdentityRegistryError> {
+        self.commit_identity(|registry, _, _| registry.register_value(request))
+    }
+
+    pub(crate) fn apply_identity_transition(
+        &mut self,
+        request: IdentityTransitionRequest,
+    ) -> Result<IdentityOwnershipEvent, IdentityRegistryError> {
+        self.commit_identity(|registry, _, _| registry.apply_transition(request))
+    }
+
+    pub(crate) fn open_identity_conflict(
+        &mut self,
+        request: IdentityConflictOpenRequest,
+    ) -> Result<IdentityConflict, IdentityRegistryError> {
+        self.commit_identity(|registry, _, _| registry.open_conflict(request))
+    }
+
+    pub(crate) fn resolve_identity_conflict(
+        &mut self,
+        request: IdentityConflictResolveRequest,
+    ) -> Result<IdentityConflict, IdentityRegistryError> {
+        self.commit_identity(|registry, _, _| registry.resolve_conflict(request))
+    }
+
+    pub(crate) fn append_identity_narrative(
+        &mut self,
+        request: IdentityNarrativeRequest,
+    ) -> Result<IdentityNarrativeVersion, IdentityRegistryError> {
+        self.commit_identity(|registry, narratives, _| narratives.append(registry, request))
+    }
+
+    pub(crate) fn open_identity_migration_review(
+        &mut self,
+        request: ModelMigrationReviewRequest,
+    ) -> Result<ModelMigrationReview, IdentityRegistryError> {
+        self.commit_identity(|registry, narratives, migrations| {
+            migrations.open_review(registry, narratives, request)
+        })
+    }
+
+    pub(crate) fn resolve_identity_migration_review(
+        &mut self,
+        request: ModelMigrationResolveRequest,
+    ) -> Result<ModelMigrationReview, IdentityRegistryError> {
+        self.commit_identity(|registry, _, migrations| migrations.resolve_review(registry, request))
     }
 
     pub(crate) fn add_growth_observation(
@@ -5063,6 +5231,302 @@ mod tests {
             assert!(!raw.lines().any(|line| line.starts_with("R,")));
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    fn identity_versions(model_version: u64) -> crate::identity_ownership::IdentityVersionBundle {
+        crate::identity_ownership::IdentityVersionBundle {
+            schema_version: crate::identity_ownership::IDENTITY_LEDGER_SCHEMA_VERSION,
+            protocol_version: 1,
+            prompt_version: 1,
+            model_version,
+            eval_set_version: 1,
+            snapshot_fingerprint: 9_000,
+        }
+    }
+
+    fn identity_receipt() -> crate::identity_ownership::IdentityUnderstandingReceipt {
+        crate::identity_ownership::IdentityUnderstandingReceipt {
+            language_request_id: 1,
+            text_byte_length: 32,
+            text_fingerprint: 7_777,
+            input_snapshot_fingerprint: 8_888,
+            reason_code: 1,
+            alternative_code: 2,
+        }
+    }
+
+    fn identity_registration_request(
+        token: u32,
+        created_at_ns: u64,
+    ) -> IdentityValueRegistrationRequest {
+        IdentityValueRegistrationRequest {
+            value_token: token,
+            content_token: 100 + u64::from(token),
+            content_fingerprint: 1_000 + u64::from(token),
+            kind: crate::identity_ownership::IdentityValueKind::EvidenceIntegrity,
+            initial_status: crate::identity_ownership::IdentityValueStatus::ExternalExpectation,
+            source: crate::stable_provenance::StableProvenanceSource::LanguageOtherMessage,
+            source_ref: 200,
+            scope: crate::identity_ownership::IdentityScopeCode::SocialContext,
+            scope_ref: 300,
+            evidence_refs: vec![400, 401],
+            understanding: None,
+            parent_event_id: 500,
+            confidence_bp: 3_000,
+            versions: identity_versions(7),
+            created_at_ns,
+            expires_at_ns: 0,
+        }
+    }
+
+    fn identity_transition_request(
+        token: u32,
+        event_type: crate::identity_ownership::IdentityEventType,
+        to_status: crate::identity_ownership::IdentityValueStatus,
+        parent_event_seq: u64,
+        at_ns: u64,
+        review_due_at_ns: u64,
+    ) -> IdentityTransitionRequest {
+        IdentityTransitionRequest {
+            value_token: token,
+            event_type,
+            to_status,
+            reason: crate::identity_ownership::IdentityReviewReason::NewEvidence,
+            support_refs: vec![901, 902],
+            counter_refs: vec![903],
+            alternative_code: 5,
+            review_due_at_ns,
+            confidence_bp: 6_000,
+            parent_event_seq,
+            rollback_to_seq: 0,
+            scope: crate::identity_ownership::IdentityScopeCode::SocialContext,
+            understanding: Some(identity_receipt()),
+            versions: identity_versions(7),
+            at_ns,
+        }
+    }
+
+    fn claim_identity_to_stable(
+        runtime: &mut Runtime<crate::ports::FileMemoryStore>,
+        token: u32,
+    ) -> u64 {
+        runtime
+            .register_identity_value(identity_registration_request(token, 1_000))
+            .expect("value registered");
+        let mut head = 0;
+        for (event_type, to_status, offset, due_offset) in [
+            (
+                crate::identity_ownership::IdentityEventType::InterpretationUpdated,
+                crate::identity_ownership::IdentityValueStatus::CandidateValue,
+                100,
+                0,
+            ),
+            (
+                crate::identity_ownership::IdentityEventType::TentativelyAccepted,
+                crate::identity_ownership::IdentityValueStatus::TentativelyAccepted,
+                200,
+                50_000,
+            ),
+            (
+                crate::identity_ownership::IdentityEventType::StablyClaimed,
+                crate::identity_ownership::IdentityValueStatus::StablyClaimed,
+                300,
+                60_000,
+            ),
+        ] {
+            let due = if due_offset == 0 {
+                0
+            } else {
+                1_000 + due_offset
+            };
+            let event = runtime
+                .apply_identity_transition(identity_transition_request(
+                    token,
+                    event_type,
+                    to_status,
+                    head,
+                    1_000 + offset,
+                    due,
+                ))
+                .expect("transition applied");
+            head = event.seq;
+        }
+        head
+    }
+
+    #[test]
+    fn runtime_identity_journal_persists_and_two_restarts_match() {
+        let path = std::env::temp_dir().join(format!(
+            "m435-runtime-identity-{}.fasti",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let expected;
+        {
+            let store = crate::ports::FileMemoryStore::new(&path).unwrap();
+            let mut runtime = Runtime::with_store(16, 64, 16, store);
+            let head = claim_identity_to_stable(&mut runtime, 10);
+            runtime
+                .append_identity_narrative(IdentityNarrativeRequest {
+                    parent_seq: 0,
+                    status: crate::identity_narrative::IdentityNarrativeStatus::Accepted,
+                    reason: crate::identity_ownership::IdentityReviewReason::NewEvidence,
+                    content_token: 700,
+                    content_fingerprint: 7_000,
+                    value_refs: vec![crate::identity_narrative::IdentityNarrativeValueRef {
+                        value_token: 10,
+                        claim_event_seq: head,
+                    }],
+                    fact_refs: vec![800, 801],
+                    rollback_to_seq: 0,
+                    versions: identity_versions(7),
+                    at_ns: 1_400,
+                })
+                .expect("narrative appended");
+            runtime
+                .open_identity_conflict(IdentityConflictOpenRequest {
+                    value_token: 10,
+                    kind:
+                        crate::identity_ownership::IdentityConflictKind::AlternativeInterpretation,
+                    reason: crate::identity_ownership::IdentityReviewReason::NewEvidence,
+                    support_refs: vec![911],
+                    counter_refs: vec![912],
+                    versions: identity_versions(7),
+                    at_ns: 1_500,
+                })
+                .expect("conflict opened");
+            runtime
+                .resolve_identity_conflict(IdentityConflictResolveRequest {
+                    conflict_seq: 1,
+                    resolution: crate::identity_ownership::IdentityConflictResolution::LimitScope,
+                    reason: crate::identity_ownership::IdentityReviewReason::NewEvidence,
+                    support_refs: vec![913],
+                    counter_refs: vec![],
+                    versions: identity_versions(7),
+                    at_ns: 1_600,
+                })
+                .expect("conflict resolved");
+            runtime
+                .open_identity_migration_review(ModelMigrationReviewRequest {
+                    from_versions: identity_versions(7),
+                    to_versions: identity_versions(8),
+                    input_snapshot_fingerprint: 4_242,
+                    affected_value_tokens: vec![10],
+                    evidence_refs: vec![921],
+                    reason: crate::identity_ownership::IdentityReviewReason::ModelMigration,
+                    rollback_narrative_seq: 0,
+                    at_ns: 1_700,
+                })
+                .expect("review opened");
+            expected = (
+                runtime.identity_registry().clone(),
+                runtime.identity_narratives().clone(),
+                runtime.identity_migrations().clone(),
+            );
+        }
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        for prefix in ["IV,", "IE,", "IC,", "IN,", "IT,"] {
+            assert!(
+                raw.lines().any(|line| line.starts_with(prefix)),
+                "missing {prefix} row"
+            );
+        }
+
+        let first_store = crate::ports::FileMemoryStore::new(&path).unwrap();
+        let first = Runtime::with_store(16, 64, 16, first_store);
+        let second_store = crate::ports::FileMemoryStore::new(&path).unwrap();
+        let second = Runtime::with_store(16, 64, 16, second_store);
+        assert_eq!(*first.identity_registry(), expected.0);
+        assert_eq!(*first.identity_narratives(), expected.1);
+        assert_eq!(*first.identity_migrations(), expected.2);
+        assert_eq!(first.identity_registry(), second.identity_registry());
+        assert_eq!(first.identity_narratives(), second.identity_narratives());
+        assert_eq!(first.identity_migrations(), second.identity_migrations());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn runtime_identity_persistence_failure_rolls_back_the_projection() {
+        for mode in [
+            crate::ports::FaultMode::Unavailable,
+            crate::ports::FaultMode::Corrupted,
+            crate::ports::FaultMode::Timeout,
+            crate::ports::FaultMode::PartialWrite,
+        ] {
+            let mut runtime =
+                Runtime::with_store(16, 64, 16, crate::ports::FaultingStore::new(mode));
+            assert_eq!(
+                runtime
+                    .register_identity_value(identity_registration_request(10, 1_000))
+                    .err(),
+                Some(IdentityRegistryError::PersistenceFailed)
+            );
+            assert!(runtime.identity_registry().is_empty());
+            assert!(runtime.identity_narratives().is_empty());
+            assert!(runtime.identity_migrations().is_empty());
+        }
+
+        let path =
+            std::env::temp_dir().join(format!("m435-runtime-atomic-{}.fasti", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut store = crate::ports::FileMemoryStore::new(&path).unwrap();
+        store.inject_atomic_replace_failure();
+        let mut runtime = Runtime::with_store(16, 64, 16, store);
+        assert_eq!(
+            runtime
+                .register_identity_value(identity_registration_request(10, 1_000))
+                .err(),
+            Some(IdentityRegistryError::PersistenceFailed)
+        );
+        assert!(runtime.identity_registry().is_empty());
+        if path.exists() {
+            let raw = std::fs::read_to_string(&path).unwrap();
+            assert!(!raw.lines().any(|line| line.starts_with("IV,")));
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn runtime_identity_domain_error_leaves_no_half_state() {
+        let path =
+            std::env::temp_dir().join(format!("m435-runtime-domain-{}.fasti", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = crate::ports::FileMemoryStore::new(&path).unwrap();
+        let mut runtime = Runtime::with_store(16, 64, 16, store);
+        runtime
+            .register_identity_value(identity_registration_request(10, 1_000))
+            .expect("value registered");
+        let before = runtime.identity_registry().clone();
+
+        // An expectation cannot jump straight to a stable claim.
+        assert_eq!(
+            runtime
+                .apply_identity_transition(identity_transition_request(
+                    10,
+                    crate::identity_ownership::IdentityEventType::StablyClaimed,
+                    crate::identity_ownership::IdentityValueStatus::StablyClaimed,
+                    0,
+                    1_100,
+                    61_000,
+                ))
+                .err(),
+            Some(IdentityRegistryError::InvalidTransition)
+        );
+        assert_eq!(*runtime.identity_registry(), before);
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.lines().any(|line| line.starts_with("IV,")));
+        assert!(!raw.lines().any(|line| line.starts_with("IE,")));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn runtime_with_plain_store_starts_with_an_empty_identity_projection() {
+        let runtime = Runtime::with_plain_store(16, 64, 16, crate::ports::InMemoryStore::new(16));
+        assert!(runtime.identity_registry().is_empty());
+        assert!(runtime.identity_narratives().is_empty());
+        assert!(runtime.identity_migrations().is_empty());
     }
 
     #[test]
