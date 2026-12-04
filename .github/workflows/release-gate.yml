@@ -11,6 +11,7 @@ permissions:
 
 env:
   WORKDIR: prototype/m2
+  SOAK_ARTIFACT_DIR: ${{ runner.temp }}/fasti-soak
 
 jobs:
   linux-release-verify:
@@ -38,3 +39,17 @@ jobs:
       - name: Run full verify script
         working-directory: ${{ env.WORKDIR }}
         run: ./scripts/verify.sh
+
+      - name: Run 1800-second soak and deterministic replay
+        working-directory: ${{ env.WORKDIR }}
+        run: ./scripts/soak.sh
+
+      - name: Upload soak evidence
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: fasti-soak-${{ github.sha }}
+          path: ${{ env.SOAK_ARTIFACT_DIR }}
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
