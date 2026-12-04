@@ -26,6 +26,9 @@ fn cleanup(path: &PathBuf) {
     let mut journal_name = path.as_os_str().to_os_string();
     journal_name.push(".tasks");
     let _ = std::fs::remove_file(PathBuf::from(journal_name));
+    let mut backup_name = path.as_os_str().to_os_string();
+    backup_name.push(".v4-migration-backup");
+    let _ = std::fs::remove_file(PathBuf::from(backup_name));
 }
 
 fn draft_resource() -> GoalDraft {
@@ -258,7 +261,9 @@ fn v2_legacy_migrates_to_episodic_and_v3_invalid_evidence_is_rejected() {
     }
 
     let raw = std::fs::read_to_string(&path).unwrap();
-    assert!(raw.starts_with("FASTI-MEMORY-V3,"));
+    assert!(raw.starts_with("FASTI-MEMORY-V4,3,1,3\n"));
+    assert!(raw.contains("\nM,1,0,0,10,6000,0,0,0,1\n"));
+    assert!(raw.contains("\nM,2,1,1,20,5000,102,2,0,2\n"));
     let reopened = fasti_core::FileMemoryStore::new(&path).unwrap();
     assert_eq!(reopened.len(), 2);
     cleanup(&path);

@@ -5,6 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::memory::{MemoryKind, MemoryRecord};
+use crate::stable_provenance::{
+    StableCorrectionChannel, StableDomain, StableGateReason, StablePriorKind,
+    StableProvenanceDisposition, StableProvenanceError, StableProvenanceEvent,
+    StableProvenanceLedger, StableProvenanceSource, StableScopeKind, StableTargetKind,
+    STABLE_PROVENANCE_SCHEMA_VERSION,
+};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -76,6 +82,7 @@ impl Default for MaintenanceResumeOutcome {
 
 const MAX_STRENGTH_BP: u16 = 10_000;
 const CONSOLIDATION_STEP_BP: u16 = 1_000;
+const MEMORY_V4_BACKUP_SUFFIX: &str = ".v4-migration-backup";
 const MAINTENANCE_JOURNAL_HEADER: &str = "FASTI-MAINTENANCE-V1";
 const MAINTENANCE_JOURNAL_HEADER_V2: &str = "FASTI-MAINTENANCE-V2";
 const MAINTENANCE_JOURNAL_COMPACT_THRESHOLD: usize = 1_024;
@@ -666,6 +673,90 @@ fn truncate_and_sync_path(path: &Path, len: u64) -> Result<(), PortError> {
     file.sync_all().map_err(|_| PortError::Io)
 }
 
+fn domain_for_memory_kind(kind: MemoryKind) -> StableDomain {
+    match kind {
+        MemoryKind::Procedural => StableDomain::Capability,
+        MemoryKind::Episodic | MemoryKind::Semantic | MemoryKind::Relational => {
+            StableDomain::Experience
+        }
+    }
+}
+
+fn provenance_error(_error: StableProvenanceError) -> PortError {
+    PortError::Corrupted
+}
+
+fn make_memory_provenance(
+    record: &MemoryRecord,
+    seq: u64,
+    source: StableProvenanceSource,
+    channel: StableCorrectionChannel,
+    disposition: StableProvenanceDisposition,
+) -> StableProvenanceEvent {
+    let evidence_refs = if record.evidence_id == 0 {
+        Vec::new()
+    } else {
+        vec![record.evidence_id]
+    };
+    let scope_kind = if channel == StableCorrectionChannel::LegacyMigration {
+        StableScopeKind::LegacyUnspecified
+    } else {
+        StableScopeKind::Evidence
+    };
+    StableProvenanceEvent {
+        seq,
+        envelope_id: 0,
+        rollback_id: 0,
+        source,
+        protocol_version: 0,
+        schema_version: STABLE_PROVENANCE_SCHEMA_VERSION,
+        prompt_version: 0,
+        model_version: 0,
+        input_snapshot_fingerprint: 0,
+        parent_event_id: record.parent_event_id,
+        primary_evidence_id: record.evidence_id,
+        evidence_refs,
+        scope_kind,
+        scope_ref: record.evidence_id,
+        domain: domain_for_memory_kind(record.kind),
+        prior_kind: StablePriorKind::None,
+        channel,
+        disposition,
+        reason_code: StableGateReason::None,
+        confidence_bp: record.strength_bp,
+        created_at_ns: record.time_ns,
+        expires_at_ns: 0,
+        counter_seq: 0,
+        rollback_to_seq: 0,
+        target_kind: StableTargetKind::Memory,
+        target_id: u64::from(record.id),
+    }
+}
+
+fn legacy_provenance(
+    record: &MemoryRecord,
+    seq: u64,
+    source: StableProvenanceSource,
+) -> StableProvenanceEvent {
+    make_memory_provenance(
+        record,
+        seq,
+        source,
+        StableCorrectionChannel::LegacyMigration,
+        StableProvenanceDisposition::LegacyEffective,
+    )
+}
+
+fn runtime_provenance(record: &MemoryRecord, seq: u64) -> StableProvenanceEvent {
+    make_memory_provenance(
+        record,
+        seq,
+        StableProvenanceSource::RuntimeNative,
+        StableCorrectionChannel::RuntimeNative,
+        StableProvenanceDisposition::Accepted,
+    )
+}
+
 #[derive(Debug, Clone)]
 pub struct FileMemoryStore {
     path: PathBuf,
@@ -674,6 +765,8 @@ pub struct FileMemoryStore {
     kind_index: BTreeMap<(u16, u64, u32), MemoryRecord>,
     evidence_index: BTreeMap<(u64, u32), MemoryRecord>,
     relation_index: BTreeMap<(u64, u64, u32), MemoryRecord>,
+    provenance: StableProvenanceLedger,
+    on_disk_version: Option<u8>,
     fault_mode: FaultMode,
     last_task_id: u64,
     #[cfg(test)]
@@ -699,6 +792,8 @@ impl FileMemoryStore {
             kind_index: BTreeMap::new(),
             evidence_index: BTreeMap::new(),
             relation_index: BTreeMap::new(),
+            provenance: StableProvenanceLedger::new(),
+            on_disk_version: None,
             fault_mode,
             last_task_id: 0,
             #[cfg(test)]
@@ -722,6 +817,25 @@ impl FileMemoryStore {
 
     pub fn last_task_id(&self) -> u64 {
         self.last_task_id
+    }
+
+    pub fn provenance_events(&self) -> Vec<StableProvenanceEvent> {
+        self.provenance.iter().cloned().collect()
+    }
+
+    pub fn provenance_for_memory(&self, memory_id: u32) -> Option<&StableProvenanceEvent> {
+        self.provenance
+            .by_target(StableTargetKind::Memory, u64::from(memory_id))
+    }
+
+    pub fn on_disk_version(&self) -> Option<u8> {
+        self.on_disk_version
+    }
+
+    pub fn migration_backup_path(&self) -> PathBuf {
+        let mut backup = self.path.as_os_str().to_os_string();
+        backup.push(MEMORY_V4_BACKUP_SUFFIX);
+        PathBuf::from(backup)
     }
 
     /// Synchronously journals accepted task IDs before any consolidation is attempted.
@@ -797,6 +911,8 @@ impl FileMemoryStore {
         self.kind_index.clear();
         self.evidence_index.clear();
         self.relation_index.clear();
+        self.provenance = StableProvenanceLedger::new();
+        self.on_disk_version = None;
         self.last_task_id = 0;
         if !self.path.exists() {
             return Ok(());
@@ -806,14 +922,41 @@ impl FileMemoryStore {
         let text = std::str::from_utf8(&bytes).map_err(|_| PortError::Corrupted)?;
         let mut lines = text.lines();
         let mut header_version: Option<u8> = None;
+        let mut provenance_events = Vec::new();
+        let mut memory_provenance_refs = Vec::new();
+        let mut disk_next_provenance_seq = 1_u64;
+        let mut memory_ids = std::collections::BTreeSet::new();
         if let Some(first) = lines.next() {
-            if let Some(task_id) = first.strip_prefix("FASTI-MEMORY-V3,") {
+            if let Some(header) = first.strip_prefix("FASTI-MEMORY-V4,") {
+                let fields: Vec<&str> = header.split(',').collect();
+                if fields.len() != 3 {
+                    return Err(PortError::Corrupted);
+                }
+                header_version = Some(4);
+                self.on_disk_version = Some(4);
+                self.last_task_id = fields[0].parse::<u64>().map_err(|_| PortError::Corrupted)?;
+                let schema_version = fields[1].parse::<u16>().map_err(|_| PortError::Corrupted)?;
+                if schema_version != STABLE_PROVENANCE_SCHEMA_VERSION {
+                    return Err(PortError::Corrupted);
+                }
+                disk_next_provenance_seq =
+                    fields[2].parse::<u64>().map_err(|_| PortError::Corrupted)?;
+                if disk_next_provenance_seq == 0 {
+                    return Err(PortError::Corrupted);
+                }
+            } else if let Some(task_id) = first.strip_prefix("FASTI-MEMORY-V3,") {
                 header_version = Some(3);
+                self.on_disk_version = Some(3);
                 self.last_task_id = task_id.parse::<u64>().map_err(|_| PortError::Corrupted)?;
             } else if let Some(task_id) = first.strip_prefix("FASTI-MEMORY-V2,") {
                 header_version = Some(2);
+                self.on_disk_version = Some(2);
                 self.last_task_id = task_id.parse::<u64>().map_err(|_| PortError::Corrupted)?;
+            } else if first.starts_with("FASTI-MEMORY-") {
+                return Err(PortError::Corrupted);
             } else if !first.trim().is_empty() {
+                header_version = Some(1);
+                self.on_disk_version = Some(1);
                 let record = parse_legacy_record_line(first)?;
                 self.records.push(record);
             }
@@ -822,14 +965,79 @@ impl FileMemoryStore {
             if line.trim().is_empty() {
                 continue;
             }
-            let record = match header_version {
-                Some(3) => parse_v3_record_line(line)?,
-                Some(2) | None => parse_legacy_record_line(line)?,
-                Some(_) => unreachable!("unsupported memory header version"),
-            };
-            self.records.push(record);
+            match header_version {
+                Some(4) => {
+                    if let Some(payload) = line.strip_prefix("P,") {
+                        let event = StableProvenanceEvent::parse_csv_line(&format!("P,{payload}"))
+                            .map_err(provenance_error)?;
+                        provenance_events.push(event);
+                    } else if let Some(payload) = line.strip_prefix("M,") {
+                        let (record, provenance_seq) = parse_v4_record_line(payload)?;
+                        if !memory_ids.insert(record.id) {
+                            return Err(PortError::Corrupted);
+                        }
+                        memory_provenance_refs.push((record.id, provenance_seq));
+                        self.records.push(record);
+                    } else {
+                        return Err(PortError::Corrupted);
+                    }
+                }
+                Some(3) => self.records.push(parse_v3_record_line(line)?),
+                Some(2) | Some(1) | None => self.records.push(parse_legacy_record_line(line)?),
+                Some(_) => return Err(PortError::Corrupted),
+            }
         }
         self.rebuild_indexes();
+        match header_version {
+            Some(4) => {
+                let restored = self
+                    .provenance
+                    .restore(provenance_events)
+                    .map_err(provenance_error)?;
+                if restored != self.provenance.len()
+                    || self.provenance.next_seq() != disk_next_provenance_seq
+                {
+                    return Err(PortError::Corrupted);
+                }
+                for (memory_id, provenance_seq) in &memory_provenance_refs {
+                    let event = self
+                        .provenance
+                        .get(*provenance_seq)
+                        .ok_or(PortError::Corrupted)?;
+                    if event.target_kind != StableTargetKind::Memory
+                        || event.target_id != u64::from(*memory_id)
+                    {
+                        return Err(PortError::Corrupted);
+                    }
+                }
+                for event in self.provenance.iter() {
+                    if event.target_kind == StableTargetKind::Memory {
+                        let target_id =
+                            u32::try_from(event.target_id).map_err(|_| PortError::Corrupted)?;
+                        if !memory_ids.contains(&target_id) {
+                            return Err(PortError::Corrupted);
+                        }
+                    }
+                }
+            }
+            Some(version @ (1 | 2 | 3)) => {
+                let source = match version {
+                    1 => StableProvenanceSource::LegacyMemoryV1,
+                    2 => StableProvenanceSource::LegacyMemoryV2,
+                    3 => StableProvenanceSource::LegacyMemoryV3,
+                    _ => unreachable!(),
+                };
+                let events = self
+                    .records
+                    .iter()
+                    .enumerate()
+                    .map(|(index, record)| legacy_provenance(record, (index + 1) as u64, source))
+                    .collect();
+                self.provenance.restore(events).map_err(provenance_error)?;
+            }
+            None => {}
+            Some(_) => return Err(PortError::Corrupted),
+        }
         if has_torn_tail {
             self.truncate_and_sync(bytes.len() as u64)?;
         }
@@ -852,35 +1060,49 @@ impl FileMemoryStore {
         }
     }
 
-    fn header_version(&self) -> Option<u8> {
-        if !self.path.exists() {
-            return None;
-        }
-        let bytes = std::fs::read(&self.path).ok()?;
-        let text = std::str::from_utf8(&bytes).ok()?;
-        let first = text.lines().next()?;
-        if first.starts_with("FASTI-MEMORY-V3,") {
-            Some(3)
-        } else if first.starts_with("FASTI-MEMORY-V2,") {
-            Some(2)
-        } else {
-            Some(1)
-        }
-    }
-
-    fn append_and_sync(&self, bytes: &[u8]) -> Result<(), PortError> {
-        append_and_sync_path(&self.path, bytes)
-    }
-
     fn truncate_and_sync(&self, len: u64) -> Result<(), PortError> {
         truncate_and_sync_path(&self.path, len)
     }
 
+    fn create_v4_migration_backup(&self) -> Result<(), PortError> {
+        if self.on_disk_version == Some(4) || !self.path.exists() {
+            return Ok(());
+        }
+        let backup_path = self.migration_backup_path();
+        if backup_path.exists() {
+            return Ok(());
+        }
+        let original = std::fs::read(&self.path).map_err(|_| PortError::Io)?;
+        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let mut temp_name = backup_path.file_name().ok_or(PortError::Io)?.to_os_string();
+        temp_name.push(format!(".tmp.{}.{}", std::process::id(), counter));
+        let temp_path = backup_path.with_file_name(temp_name);
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temp_path)
+            .map_err(|_| PortError::Io)?;
+        let result = (|| {
+            file.write_all(&original).map_err(|_| PortError::Io)?;
+            file.sync_all().map_err(|_| PortError::Io)
+        })();
+        drop(file);
+        if let Err(error) = result {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(error);
+        }
+        std::fs::rename(&temp_path, &backup_path).map_err(|_| {
+            let _ = std::fs::remove_file(&temp_path);
+            PortError::Io
+        })
+    }
+
     fn rewrite_all_atomic(
-        &self,
+        &mut self,
         records: &[MemoryRecord],
         last_task_id: u64,
     ) -> Result<(), PortError> {
+        self.create_v4_migration_backup()?;
         let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let mut temp_name = self.path.file_name().ok_or(PortError::Io)?.to_os_string();
         temp_name.push(format!(".tmp.{}.{}", std::process::id(), counter));
@@ -892,9 +1114,22 @@ impl FileMemoryStore {
             .open(&temp_path)
             .map_err(|_| PortError::Io)?;
         let result = (|| {
-            writeln!(file, "FASTI-MEMORY-V3,{last_task_id}").map_err(|_| PortError::Io)?;
+            writeln!(
+                file,
+                "FASTI-MEMORY-V4,{last_task_id},{schema_version},{next_seq}",
+                schema_version = STABLE_PROVENANCE_SCHEMA_VERSION,
+                next_seq = self.provenance.next_seq()
+            )
+            .map_err(|_| PortError::Io)?;
+            for event in self.provenance.iter() {
+                writeln!(file, "{}", event.to_csv_line()).map_err(|_| PortError::Io)?;
+            }
             for record in records {
-                writeln!(file, "{}", format_record_line(record)).map_err(|_| PortError::Io)?;
+                let event = self
+                    .provenance_for_memory(record.id)
+                    .ok_or(PortError::Corrupted)?;
+                writeln!(file, "M,{},{}", format_record_line(record), event.seq)
+                    .map_err(|_| PortError::Io)?;
             }
             file.sync_all().map_err(|_| PortError::Io)
         })();
@@ -912,6 +1147,7 @@ impl FileMemoryStore {
             let _ = std::fs::remove_file(&temp_path);
             return Err(PortError::Io);
         }
+        self.on_disk_version = Some(4);
         Ok(())
     }
 }
@@ -936,71 +1172,20 @@ impl MemoryStorePort for FileMemoryStore {
     fn write(&mut self, record: MemoryRecord) -> Result<(), PortError> {
         self.ensure_writable()?;
         validate_new_record(&record)?;
-        if self.fault_mode != FaultMode::PartialWrite && self.header_version() != Some(3) {
-            let mut upgraded = self.records.clone();
-            upgraded.push(record);
-            self.rewrite_all_atomic(&upgraded, self.last_task_id)?;
-            self.records = upgraded;
-            self.rebuild_indexes();
-            return Ok(());
+        if self.fault_mode == FaultMode::PartialWrite {
+            return Err(PortError::PartialWrite);
         }
-        let original_len = match std::fs::metadata(&self.path) {
-            Ok(metadata) => metadata.len(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-            Err(_) => return Err(PortError::Io),
-        };
-        if original_len == 0 && !self.path.exists() {
-            let _ = std::fs::write(&self.path, b"");
-        }
-        let (bytes, injected_failure) = match self.fault_mode {
-            FaultMode::None => {
-                if original_len == 0 {
-                    (
-                        format!(
-                            "FASTI-MEMORY-V3,{}\n{}\n",
-                            self.last_task_id,
-                            format_record_line(&record)
-                        ),
-                        None,
-                    )
-                } else {
-                    (format!("{}\n", format_record_line(&record)), None)
-                }
-            }
-            FaultMode::PartialWrite => (
-                format!(
-                    "{},{},{},{},{},{},",
-                    record.id,
-                    record.time_ns,
-                    record.kind.code(),
-                    record.content,
-                    record.strength_bp,
-                    record.evidence_id
-                ),
-                Some(PortError::PartialWrite),
-            ),
-            _ => unreachable!("non-write fault modes returned above"),
-        };
-        if let Err(error) = self.append_and_sync(bytes.as_bytes()) {
-            let _ = self.truncate_and_sync(original_len);
+        let prior_ledger = self.provenance.clone();
+        let event = runtime_provenance(&record, self.provenance.next_seq());
+        self.provenance.record(event).map_err(provenance_error)?;
+        let mut upgraded = self.records.clone();
+        upgraded.push(record);
+        if let Err(error) = self.rewrite_all_atomic(&upgraded, self.last_task_id) {
+            self.provenance = prior_ledger;
             return Err(error);
         }
-        if let Some(error) = injected_failure {
-            if original_len == 0 && !self.path.exists() {
-                let _ = std::fs::write(&self.path, b"");
-            }
-            let _ = self.truncate_and_sync(original_len);
-            return Err(error);
-        }
-        self.records.push(record);
-        self.kind_index
-            .insert((record.kind.code(), record.time_ns, record.id), record);
-        self.evidence_index
-            .insert((record.evidence_id, record.id), record);
-        if record.relation_key != 0 {
-            self.relation_index
-                .insert((record.relation_key, record.time_ns, record.id), record);
-        }
+        self.records = upgraded;
+        self.rebuild_indexes();
         Ok(())
     }
 
@@ -1283,6 +1468,19 @@ fn parse_v3_record_line(line: &str) -> Result<MemoryRecord, PortError> {
     Ok(record)
 }
 
+fn parse_v4_record_line(line: &str) -> Result<(MemoryRecord, u64), PortError> {
+    let fields: Vec<&str> = line.split(',').collect();
+    if fields.len() != 9 {
+        return Err(PortError::Corrupted);
+    }
+    let provenance_seq = fields[8].parse::<u64>().map_err(|_| PortError::Corrupted)?;
+    if provenance_seq == 0 {
+        return Err(PortError::Corrupted);
+    }
+    let record = parse_v3_record_line(&fields[..8].join(","))?;
+    Ok((record, provenance_seq))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1365,6 +1563,182 @@ mod tests {
             20
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_store_tags_legacy_v1_v2_v3_provenance_and_preserves_migration_backup() {
+        let cases = [
+            (
+                "1,0,1,10,6000\n",
+                StableProvenanceSource::LegacyMemoryV1,
+                "v1",
+            ),
+            (
+                "FASTI-MEMORY-V2,0\n1,0,1,10,6000\n",
+                StableProvenanceSource::LegacyMemoryV2,
+                "v2",
+            ),
+            (
+                "FASTI-MEMORY-V3,0\n1,0,0,10,6000,0,0,0\n",
+                StableProvenanceSource::LegacyMemoryV3,
+                "v3",
+            ),
+        ];
+        for (raw_source, expected_source, label) in cases {
+            let path = temp_path();
+            std::fs::write(&path, raw_source).unwrap();
+            let original_bytes = std::fs::read(&path).unwrap();
+            let mut store = FileMemoryStore::new(&path).unwrap();
+            assert_eq!(store.provenance_events()[0].source, expected_source);
+            assert_eq!(
+                store.provenance_events()[0].disposition,
+                StableProvenanceDisposition::LegacyEffective
+            );
+            store.write(record(2, 1, 20)).unwrap();
+            assert_eq!(
+                std::fs::read(store.migration_backup_path()).unwrap(),
+                original_bytes
+            );
+            let raw_v4 = std::fs::read_to_string(&path).unwrap();
+            assert!(raw_v4.starts_with("FASTI-MEMORY-V4,0,1,3\n"), "{label}");
+            drop(store);
+            let reopened = FileMemoryStore::new(&path).unwrap();
+            assert_eq!(reopened.provenance_events().len(), 2);
+            assert_eq!(
+                reopened.provenance_for_memory(1).unwrap().source,
+                expected_source
+            );
+            assert_eq!(
+                reopened.provenance_for_memory(2).unwrap().source,
+                StableProvenanceSource::RuntimeNative
+            );
+            let _ = std::fs::remove_file(&path);
+            let backup = {
+                let store = FileMemoryStore::new(&path).unwrap();
+                store.migration_backup_path()
+            };
+            let _ = std::fs::remove_file(backup);
+        }
+    }
+
+    #[test]
+    fn file_store_failed_legacy_migration_keeps_original_bytes_and_cleans_temp_files() {
+        let path = temp_path();
+        let original = "FASTI-MEMORY-V2,0\n1,0,1,10,6000\n";
+        std::fs::write(&path, original).unwrap();
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        store.fail_atomic_replace = true;
+        assert_eq!(store.write(record(2, 1, 20)), Err(PortError::Io));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.on_disk_version(), Some(2));
+        assert_eq!(store.provenance_events().len(), 1);
+        assert!(store.migration_backup_path().exists());
+        let prefix = path.file_name().unwrap().to_string_lossy().to_string();
+        let memory_temp_leftovers = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!("{prefix}.tmp."))
+            })
+            .count();
+        assert_eq!(memory_temp_leftovers, 0);
+
+        store.fail_atomic_replace = false;
+        store.write(record(2, 1, 20)).unwrap();
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .starts_with("FASTI-MEMORY-V4,0,1,3\n"));
+        let backup = store.migration_backup_path();
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(backup);
+    }
+
+    #[test]
+    fn file_store_v4_truncates_torn_tail_without_losing_complete_journal() {
+        let path = temp_path();
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        store.write(record(1, 7, 10)).unwrap();
+        drop(store);
+        let complete_bytes = std::fs::read(&path).unwrap();
+        let torn = format!(
+            "{}M,2,8,1,20,5000,102,2,0,2",
+            String::from_utf8(complete_bytes.clone()).unwrap()
+        );
+        std::fs::write(&path, torn).unwrap();
+
+        let reopened = FileMemoryStore::new(&path).unwrap();
+        assert_eq!(reopened.len(), 1);
+        assert_eq!(reopened.provenance_events().len(), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), complete_bytes);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_store_v4_native_write_round_trips_closed_provenance_contract() {
+        let path = temp_path();
+        let mut store = FileMemoryStore::new(&path).unwrap();
+        store.write(record(1, 7, 10)).unwrap();
+        let event = store.provenance_for_memory(1).unwrap().clone();
+        assert_eq!(event.source, StableProvenanceSource::RuntimeNative);
+        assert_eq!(event.channel, StableCorrectionChannel::RuntimeNative);
+        assert_eq!(event.disposition, StableProvenanceDisposition::Accepted);
+        assert_eq!(event.domain, StableDomain::Experience);
+        assert_eq!(event.target_kind, StableTargetKind::Memory);
+        assert_eq!(event.target_id, 1);
+        assert_eq!(event.evidence_refs, vec![101]);
+        drop(store);
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.starts_with("FASTI-MEMORY-V4,0,1,2\n"));
+        assert!(raw.contains("\nM,1,7,1,10,5000,101,1,0,1\n"));
+        let reopened = FileMemoryStore::new(&path).unwrap();
+        assert_eq!(reopened.on_disk_version(), Some(4));
+        assert_eq!(reopened.provenance_for_memory(1).unwrap().clone(), event);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_store_v4_rejects_unknown_header_orphan_reference_and_bad_journal() {
+        let unknown_path = temp_path();
+        std::fs::write(&unknown_path, "FASTI-MEMORY-V5,0,1,1\n").unwrap();
+        assert_eq!(
+            FileMemoryStore::new(&unknown_path).err(),
+            Some(PortError::Corrupted)
+        );
+        let _ = std::fs::remove_file(&unknown_path);
+
+        let orphan_path = temp_path();
+        std::fs::write(
+            &orphan_path,
+            "FASTI-MEMORY-V4,0,1,1\nM,1,7,1,10,5000,101,1,0,1\n",
+        )
+        .unwrap();
+        assert_eq!(
+            FileMemoryStore::new(&orphan_path).err(),
+            Some(PortError::Corrupted)
+        );
+        let _ = std::fs::remove_file(&orphan_path);
+
+        let bad_sequence_path = temp_path();
+        let memory_record = record(1, 7, 10);
+        let provenance_event = runtime_provenance(&memory_record, 1);
+        std::fs::write(
+            &bad_sequence_path,
+            format!(
+                "FASTI-MEMORY-V4,0,1,99\n{}\n",
+                provenance_event.to_csv_line()
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            FileMemoryStore::new(&bad_sequence_path).err(),
+            Some(PortError::Corrupted)
+        );
+        let _ = std::fs::remove_file(&bad_sequence_path);
     }
 
     #[test]
@@ -1805,7 +2179,8 @@ mod tests {
         assert_eq!(reopened.replay(0).unwrap()[0].strength_bp, 7_000);
 
         let raw = std::fs::read_to_string(&path).unwrap();
-        assert!(raw.starts_with("FASTI-MEMORY-V3,6\n"));
+        assert!(raw.starts_with("FASTI-MEMORY-V4,6,1,2\n"));
+        assert!(reopened.migration_backup_path().exists());
         let prefix = path.file_name().unwrap().to_string_lossy().to_string();
         let leftovers = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
@@ -1819,6 +2194,7 @@ mod tests {
             .count();
         assert_eq!(leftovers, 0);
         let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(reopened.migration_backup_path());
     }
 
     #[test]
@@ -1928,7 +2304,7 @@ mod tests {
         store.set_fault_mode(FaultMode::PartialWrite);
         assert_eq!(store.write(record(1, 0, 10)), Err(PortError::PartialWrite));
         assert_eq!(store.len(), 0);
-        assert_eq!(std::fs::read(&path).unwrap(), Vec::<u8>::new());
+        assert!(!path.exists());
         drop(store);
 
         assert_eq!(FileMemoryStore::new(&path).unwrap().len(), 0);

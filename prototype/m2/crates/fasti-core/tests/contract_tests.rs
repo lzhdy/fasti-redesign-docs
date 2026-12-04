@@ -444,8 +444,8 @@ fn runtime_isolates_timeout_and_partial_write_faults() {
         match mode {
             FaultMode::Timeout => assert!(!path.exists()),
             FaultMode::PartialWrite => {
+                assert!(!path.exists());
                 assert_eq!(FileMemoryStore::new(&path).unwrap().len(), 0);
-                assert_eq!(std::fs::read(&path).unwrap(), Vec::<u8>::new());
             }
             _ => unreachable!(),
         }

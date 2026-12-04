@@ -29,6 +29,7 @@ pub mod scheduler;
 pub mod self_model;
 pub mod social_mirror;
 pub mod somatic;
+pub mod stable_provenance;
 pub mod world_boundary;
 
 pub use action::{ActionCandidate, ActionGate};
