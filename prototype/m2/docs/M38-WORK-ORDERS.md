@@ -477,4 +477,11 @@ SelfModel、OtherModel、SocialMirror 的口径保持不变：前两者是 Runti
 
 ### 11.3 收口结论
 
-M38.7 后，文档矩阵与 M38.1–M38.6 的代码、测试、CI 和 artifact 使用同一口径：工程证据可引用、可审计、可重放，但不把测试成功写成心理或生物事实，也不把组件注册表中的代理层误升级为完整实物。组件计数不变，语言控制仍 ❌，门槛 8 仍未达成。Git 提交与 CI run 在本轮推送后补录到本节。
+M38.7 后，文档矩阵与 M38.1–M38.6 的代码、测试、CI 和 artifact 使用同一口径：工程证据可引用、可审计、可重放，但不把测试成功写成心理或生物事实，也不把组件注册表中的代理层误升级为完整实物。组件计数不变，语言控制仍 ❌，门槛 8 仍未达成。
+
+### 11.4 Git 与 CI 证据
+
+- M38.7 文档矩阵提交：`90a890a89292ad40134261041303dd0e93be1d22`（`docs: align M38 hardening evidence matrix`）。
+- 对应该提交的 PR CI run：`47282589465`，status=completed，conclusion=success，URL：<https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47282589465>。
+- CI job 在 Rust 1.100.1 上通过 fmt、workspace check、确定性 workspace tests、all-targets build 和短 sandbox/autonomy smoke。
+- M38.7 只修改 Markdown 文档，不改 Rust 代码、脚本、workflow 或持久 DTO；M38.6 Release Gate run `47274448405` 与 artifact `15814169545` 继续作为 30 分钟 soak 的工程证据。
