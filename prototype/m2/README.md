@@ -73,6 +73,7 @@ prototype/m2/
 │   │   │   ├── language_interpreter.rs M41 Placeholder/Scripted 确定性语言解释器与弃权/澄清/拒绝
 │   │   │   ├── language_session.rs M41 容量 32 的易失语言会话、TTL 与 numeric audit
 │   │   │   ├── stable_provenance.rs M42a V4 provenance、六类先验、回滚链与分域卫生报告
+│   │   │   ├── growth_registry.rs M42b 能力/矫正封闭台账、生命周期门控、可塑性软窗口与有界纵向样本
 │   │   │   ├── ports.rs       内存/文件/故障注入端口适配、Memory V1-V4 迁移与原子备份
 │   │   │   ├── port_contracts.rs  十类端口元数据、trait、测试适配器与现有状态适配器
 │   │   │   ├── action.rs      行动候选与门控
@@ -83,7 +84,7 @@ prototype/m2/
 │   │   │   ├── learning_store.rs  学习存储端口、内存/文件假实现与有界压缩
 │   │   │   ├── audit.rs       有界只读审计环
 │   │   │   └── runtime.rs     最小闭环组合根（记忆/目标/学习三存储泛型与 L6 ModelPort 泛型，默认 Placeholder）
-│   │   └── tests/             跨模块契约测试（含 M40 双 Runtime 重放、M41 语言控制八问、M42a 持久 provenance/卷10十问、过载/断连/有界输出/真实进程崩溃）
+│   │   └── tests/             跨模块契约测试（含 M40 双 Runtime 重放、M41 语言控制八问、M42a 持久 provenance/卷10十问、M42b 成长矫正边界/重放/卷10映射、过载/断连/有界输出/真实进程崩溃）
 │   └── fasti-bench/
 │       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal/maintenance-journal-compact/goals/attention/decision/sandbox 十七种基准模式
 │   └── fasti-maintenance/
@@ -102,7 +103,7 @@ prototype/m2/
 │       └── tests/autonomy_tests.rs 确定性重放、恢复、故障注入、学习有效性与预算测试
 ├── benchmarks/                实机基准报告与原始输出
 ├── deploy/systemd/            内置监督器与 systemd 外部监督部署样例
-├── docs/                      运维手册、M26 起路线图、M26–M42a 工单与阶段收口记录
+├── docs/                      运维手册、M26 起路线图、M26–M42b 工单与阶段收口记录
 └── scripts/                   Linux 分层门禁/soak、Windows 验证、Python IPC、维护进程基准与 M19 故障演练脚本
 ```
 
@@ -697,6 +698,18 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【工程约束】Goal 与 Learning 继续保持 V1：本里程碑只升级 Memory V4，避免在没有独立迁移/恢复协议时引入跨文件分布式事务或第四个主状态文件。卫生指标只统计 legacy、零证据、迁移失败、orphan、重复、counter/rollback 不一致、队列淤积和 Learning 误差样本，没有 float、总分、健康布尔或成熟度排名。M42b 才处理能力发展与矫正注册表；M43 才处理价值所有权、身份级自我承诺和身份连续性，且必须另设显式门控。
 
 【脑事实禁区】V4、provenance、tombstone 和 hygiene report 只证明来源链、故障闭合、审计和确定性重放工程成立；不证明人格、自我意识、身份核心、真实成长、真实情绪、读心、关系历史定论、他者模型定论、生物机制或门槛 8。卫生指标不能替代长期外部观察，也不得把 source/confidence/命中率当作真理裁决。
+
+## M42b 成长与矫正注册表冻结（2026-12-04）
+
+【实读】M42b 工单见 [`docs/M42b-WORK-ORDERS.md`](docs/M42b-WORK-ORDERS.md)。`growth_registry.rs` 落地六类能力域、四类触发源、六类情境归因、十类矫正阶段、五类影响范围、六类观察结果和有界纯内存台账；每条候选/事件/样本必须带版本、证据引用、父事件、适用范围、状态和回滚/反例链。Runtime 只暴露 `growth_registry()` 只读访问和 `growth_view()` 只读聚合视图，从既有 Learning、Procedural Memory、OtherModel、SocialMirror 和 M42a provenance 读取有界引用，不复制奖励、记忆正文、关系权重或置信度为能力结论。
+
+【实读】生命周期按 `Triggered → EvidenceCollected → Proposed → Validating → Accepted/Held/Rejected/Countered/RolledBack/Expired` 白名单迁移；`CurrentTask` 只能走 `Immediate`，`CapabilityDomain/ExperienceRecord/RelationVersion` 只能走 `SlowConsolidation`，`IdentitySlot` 未开放。慢通道 Accepted 前至少 2 条观察样本；高效窗口外提高到 3 条但不永久关闭；版本变更必须有匹配重检样本；单次反例不能自动推翻 Validated 能力，Countered 必须有显式反例证据，RolledBack 必须保留旧版本/事件引用。
+
+【实读】M42b.6 新增 `tests/m42b_growth_registry_tests.rs` 9 项集成测试，覆盖空默认、封闭枚举、证据/父事件/范围/反例/回滚链、非 CapabilityGap 归因拒绝、IdentitySlot 关闭、快慢通道样本门槛、registry restore 重放、双 Runtime 只读视图一致、growth_registry 静态禁写/网络/原文边界、空依赖、10 端口、Payload 四槽冻结和卷 10 十问工程映射。代码收口后 `fasti-core` lib 292 项测试、workspace 共 536 项测试、0 失败、0 忽略；ci-smoke trace hash 保持 `10618009838705198424`、`passed=true`。
+
+【工程约束】本里程碑只开放工程能力域候选台账；Goal/Learning 仍保持 V1，不升级 DTO，不新增第四个主状态文件、端口、Publisher、异步、线程、HTTP、SDK、账号或第三方依赖。注册表不是新决策中枢，L6、语言解释器、外部 adapter 和测试脚本不能直写注册表、SelfModel、OtherModel、SocialMirror、GoalLedger 或 LearningLedger；真实成长候选写入链路和持久化协议留后续子工单。
+
+【脑事实禁区】能力域、样本计数、反例/复发/迁移计数、状态码和只读引用只证明矫正制度在工程上可引用、可审计、可重放、可回滚；不输出全局成长分、成熟度排名、人格标签、自我意识、身份核心、价值所有权、真实成长、真实技能毕业、生物机制或门槛 8 证据。价值所有权、身份承诺、自传版本链和身份连续性留 M43。
 
 ## Rust 工具链策略（2026-12-03）
 
