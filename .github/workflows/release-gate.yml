@@ -11,13 +11,14 @@ permissions:
 
 env:
   WORKDIR: prototype/m2
-  SOAK_ARTIFACT_DIR: ${{ runner.temp }}/fasti-soak
 
 jobs:
   linux-release-verify:
     name: Linux full verify gate
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      SOAK_ARTIFACT_DIR: ${{ runner.temp }}/fasti-soak
     steps:
       - name: Check out repository
         uses: actions/checkout@v5
