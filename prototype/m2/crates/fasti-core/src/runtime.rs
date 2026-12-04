@@ -42,6 +42,9 @@ use crate::goal::{
     GoalTransition, GoalTransitionKind,
 };
 use crate::goal_store::{GoalStorePort, InMemoryGoalStore};
+use crate::growth_registry::{
+    CapabilityRegistrationRequest, GrowthCapabilityEntry, GrowthRegistry, GrowthRegistryError,
+};
 use crate::l6_coordinator::{
     L6CallBudget, L6CallDecision, L6CallReport, L6CircuitState, L6DegradationPosture,
     L6RuntimeCoordinator, L6RuntimeStats,
@@ -159,6 +162,34 @@ pub struct MemoryRollbackReceipt {
     pub memory_id: u32,
     pub provenance_seq: u64,
     pub rollback_to_seq: u64,
+}
+
+pub const MAX_GROWTH_VIEW_EVIDENCE_REFS: usize = 32;
+pub const GROWTH_VIEW_LEARNING_REF: u16 = 1;
+pub const GROWTH_VIEW_PROCEDURAL_MEMORY_REF: u16 = 2;
+pub const GROWTH_VIEW_OTHER_REF: u16 = 3;
+pub const GROWTH_VIEW_SOCIAL_REF: u16 = 4;
+pub const GROWTH_VIEW_PROVENANCE_REF: u16 = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrowthEvidenceRef {
+    pub source_code: u16,
+    pub ref_id: u64,
+    pub parent_event_id: u32,
+    pub evidence_id: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrowthRuntimeView {
+    pub registry_len: usize,
+    pub registry_event_len: usize,
+    pub registry_sample_len: usize,
+    pub learning_entries: usize,
+    pub procedural_memory_records: usize,
+    pub other_identities: usize,
+    pub social_propositions: usize,
+    pub provenance_events: usize,
+    pub evidence_refs: Vec<GrowthEvidenceRef>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -342,6 +373,7 @@ pub struct Runtime<
     l6: L6RuntimeCoordinator,
     promotion_event_seqs: BTreeMap<u64, u64>,
     language: LanguageRuntimeSession,
+    growth: GrowthRegistry,
 }
 
 impl Runtime {
@@ -445,6 +477,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort>
             l6: L6RuntimeCoordinator::new(),
             promotion_event_seqs: BTreeMap::new(),
             language: LanguageRuntimeSession::new(),
+            growth: GrowthRegistry::new(),
         }
     }
 }
@@ -491,6 +524,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             l6,
             promotion_event_seqs,
             language,
+            growth,
         } = self;
         Runtime {
             clock,
@@ -530,6 +564,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             l6,
             promotion_event_seqs,
             language,
+            growth,
         }
     }
 
@@ -586,6 +621,21 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
 
     pub fn learning(&self) -> &LearningLedger {
         &self.learning
+    }
+
+    pub fn growth_registry(&self) -> &GrowthRegistry {
+        &self.growth
+    }
+
+    /// Runtime-only authoritative registration entry. Public callers and leaf
+    /// modules cannot hold a writable growth registry handle. The production
+    /// Runtime loop does not call this narrow gate until later M42b wiring.
+    #[allow(dead_code)]
+    pub(crate) fn register_growth_candidate(
+        &mut self,
+        request: CapabilityRegistrationRequest,
+    ) -> Result<GrowthCapabilityEntry, GrowthRegistryError> {
+        self.growth.register_capability(request)
     }
 
     pub fn self_model_snapshot(&self) -> SelfModelSnapshot {
@@ -1009,6 +1059,79 @@ impl<
 {
     pub fn memory_provenance_events(&self) -> Vec<StableProvenanceEvent> {
         self.memory_store.runtime_provenance_events()
+    }
+
+    pub fn growth_view(&self) -> GrowthRuntimeView {
+        let learning_snapshot = self.learning.snapshot();
+        let procedural: Vec<&MemoryRecord> = self
+            .memory
+            .replay(0)
+            .filter(|record| record.kind == MemoryKind::Procedural)
+            .collect();
+        let other_snapshot = self.other_model.snapshot();
+        let social_snapshot = self.social_mirror.snapshot();
+        let provenance_events = self.memory_provenance_events();
+
+        let mut evidence_refs = Vec::new();
+        let mut push_ref =
+            |source_code: u16, ref_id: u64, parent_event_id: u32, evidence_id: u64| {
+                if evidence_refs.len() < MAX_GROWTH_VIEW_EVIDENCE_REFS {
+                    evidence_refs.push(GrowthEvidenceRef {
+                        source_code,
+                        ref_id,
+                        parent_event_id,
+                        evidence_id,
+                    });
+                }
+            };
+
+        for entry in &learning_snapshot.entries {
+            push_ref(GROWTH_VIEW_LEARNING_REF, u64::from(entry.key), 0, 0);
+        }
+        for record in &procedural {
+            push_ref(
+                GROWTH_VIEW_PROCEDURAL_MEMORY_REF,
+                u64::from(record.id),
+                record.parent_event_id,
+                record.evidence_id,
+            );
+        }
+        for identity in &other_snapshot.identities {
+            push_ref(
+                GROWTH_VIEW_OTHER_REF,
+                identity.relation_key,
+                identity.last_parent_event_id,
+                identity.last_evidence_id,
+            );
+        }
+        for proposition in &social_snapshot.propositions {
+            push_ref(
+                GROWTH_VIEW_SOCIAL_REF,
+                proposition.proposition_id,
+                proposition.parent_event_id,
+                proposition.evidence_id,
+            );
+        }
+        for event in &provenance_events {
+            push_ref(
+                GROWTH_VIEW_PROVENANCE_REF,
+                event.target_id,
+                event.parent_event_id,
+                event.primary_evidence_id,
+            );
+        }
+
+        GrowthRuntimeView {
+            registry_len: self.growth.len(),
+            registry_event_len: self.growth.event_len(),
+            registry_sample_len: self.growth.sample_len(),
+            learning_entries: learning_snapshot.entries.len(),
+            procedural_memory_records: procedural.len(),
+            other_identities: other_snapshot.identities.len(),
+            social_propositions: social_snapshot.propositions.len(),
+            provenance_events: provenance_events.len(),
+            evidence_refs,
+        }
     }
 
     pub fn stable_provenance_hygiene_report(&self) -> StableProvenanceHygieneReport {
@@ -4535,6 +4658,11 @@ fn pack_two_f32(first: f32, second: f32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::growth_registry::{
+        CapabilityDomain, CapabilityStatus, ContextAuditClass, CorrectionChannel, CorrectionImpact,
+        CorrectionTrigger, PlasticityProfile, ProvenanceVersionBundle,
+        GROWTH_REGISTRY_SCHEMA_VERSION,
+    };
 
     #[test]
     fn world_event_runs_minimal_closed_loop() {
@@ -4609,6 +4737,74 @@ mod tests {
             runtime.l6_model_status().health,
             crate::l6_model::L6ModelHealth::Unavailable
         );
+    }
+
+    fn growth_registration_request() -> CapabilityRegistrationRequest {
+        CapabilityRegistrationRequest {
+            domain: CapabilityDomain::Skill,
+            capability_token: 201,
+            trigger: CorrectionTrigger::TaskFailure,
+            audit_class: ContextAuditClass::CapabilityGap,
+            channel: CorrectionChannel::SlowConsolidation,
+            impact: CorrectionImpact::CapabilityDomain,
+            scope_ref: 30_001,
+            task_code: 12,
+            condition_code: 3,
+            evidence_refs: vec![401],
+            parent_event_id: 901,
+            confidence_bp: 5_000,
+            versions: ProvenanceVersionBundle {
+                schema_version: GROWTH_REGISTRY_SCHEMA_VERSION,
+                protocol_version: 1,
+                prompt_version: 1,
+                model_version: 1,
+                eval_set_version: 1,
+                snapshot_fingerprint: 42,
+            },
+            failure_code: 5,
+            resource_code: 2,
+            created_at_ns: 1_000,
+            expires_at_ns: 0,
+            plasticity: PlasticityProfile::default(),
+        }
+    }
+
+    #[test]
+    fn growth_view_reads_existing_ledger_refs_without_writing_them() {
+        let mut runtime = runtime_with_memory_drafts(vec![memory_promotion_draft(99, 1_000)]);
+        let receipt = runtime.promote_memory_proposal(1, 0).unwrap();
+        let entry = runtime
+            .register_growth_candidate(growth_registration_request())
+            .unwrap();
+
+        let view = runtime.growth_view();
+        assert_eq!(view.registry_len, 1);
+        assert_eq!(view.registry_event_len, 1);
+        assert_eq!(view.registry_sample_len, 0);
+        assert_eq!(view.provenance_events, 1);
+        assert_eq!(entry.status, CapabilityStatus::CandidateHeld);
+        assert!(view.evidence_refs.iter().any(|reference| {
+            reference.source_code == GROWTH_VIEW_PROVENANCE_REF
+                && reference.ref_id == u64::from(receipt.memory_id)
+                && reference.evidence_id == 42
+        }));
+        assert!(runtime
+            .growth_registry()
+            .get(CapabilityDomain::Skill, 201)
+            .is_some());
+    }
+
+    #[test]
+    fn growth_view_is_deterministic_across_matched_runtimes() {
+        let run = || {
+            let mut runtime = runtime_with_memory_drafts(vec![memory_promotion_draft(99, 1_000)]);
+            runtime.promote_memory_proposal(1, 0).unwrap();
+            runtime
+                .register_growth_candidate(growth_registration_request())
+                .unwrap();
+            runtime.growth_view()
+        };
+        assert_eq!(run(), run());
     }
 
     #[test]

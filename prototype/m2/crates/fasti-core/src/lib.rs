@@ -171,6 +171,11 @@ pub use ports::{
     MaintenanceResumeOutcome, MemoryStorePort, PortError,
 };
 pub use runtime::{
+    GrowthEvidenceRef, GrowthRuntimeView, GROWTH_VIEW_LEARNING_REF, GROWTH_VIEW_OTHER_REF,
+    GROWTH_VIEW_PROCEDURAL_MEMORY_REF, GROWTH_VIEW_PROVENANCE_REF, GROWTH_VIEW_SOCIAL_REF,
+    MAX_GROWTH_VIEW_EVIDENCE_REFS,
+};
+pub use runtime::{
     MemoryPromotionReceipt, MemoryRollbackReceipt, MemoryTerminalReceipt, Runtime,
     RuntimeGoalError, RuntimeMemoryPromotionError, RuntimeSnapshot, RuntimeStats, TickReport,
     WorldEventError, DEFAULT_GOAL_CAPACITY, DEFAULT_GOAL_HISTORY_CAPACITY, DEFAULT_PUMP_BATCH,
