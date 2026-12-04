@@ -13,6 +13,7 @@ pub mod l6_coordinator;
 pub mod l6_model;
 pub mod l6_proposal;
 pub mod language_control;
+pub mod language_interpreter;
 pub mod learning;
 pub mod learning_store;
 pub mod memory;
@@ -99,6 +100,17 @@ pub use language_control::{
     LanguagePayloadClass, LanguageRequestReceipt, LanguageRequestStatus, LanguageSourceDomain,
     LanguageValidationError, LANGUAGE_CONTROL_PROMPT_VERSION, LANGUAGE_CONTROL_PROTOCOL_VERSION,
     LANGUAGE_CONTROL_SCHEMA_VERSION, LANGUAGE_MAX_TEXT_BYTES,
+};
+pub use language_interpreter::{
+    L6LanguageInterpretRequest, L6LanguageInterpreter, LanguageAbstain, LanguageControlDecision,
+    LanguageRejection, LanguageRejectionReason, LanguageStateRead,
+    PlaceholderL6LanguageInterpreter, ScriptedL6LanguageInterpreter,
+    LANGUAGE_CANDIDATE_CONFIDENCE_BP, LANGUAGE_CANDIDATE_RISK_BP,
+    LANGUAGE_CONFIRMATION_CONFIDENCE_BP, LANGUAGE_CONFIRMATION_RISK_BP,
+    LANGUAGE_DEFAULT_TARGET_VALUE, LANGUAGE_PLACEHOLDER_INTERPRETER_VERSION,
+    LANGUAGE_QUESTION_AMBIGUOUS_INTENT, LANGUAGE_QUESTION_MISSING_EVIDENCE,
+    LANGUAGE_QUESTION_PLAN_CONSTRAINTS, LANGUAGE_QUESTION_UNKNOWN_INTENT,
+    LANGUAGE_SCRIPTED_INTERPRETER_VERSION,
 };
 pub use learning::{
     pack_key, LearningApplication, LearningEntryState, LearningError, LearningFallback,

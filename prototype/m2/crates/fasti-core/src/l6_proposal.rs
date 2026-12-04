@@ -5,7 +5,10 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use crate::decision::ActionKind;
+use crate::goal::GoalKind;
 use crate::l6_model::L6_PROTOCOL_VERSION;
+use crate::memory::MemoryKind;
 
 pub const L6_PROMPT_VERSION: u16 = 1;
 pub const L6_MAX_PROPOSALS: usize = 32;
@@ -27,6 +30,12 @@ pub const L6_ABSTAIN_REASON_MAX: u16 = L6_ABSTAIN_ADAPTER_UNAVAILABLE;
 pub enum L6ProposalSourceCategory {
     ScriptedAdapter = 0,
     ReplayAdapter = 1,
+    LanguageUserExpression = 2,
+    LanguageToolResult = 3,
+    LanguageDocument = 4,
+    LanguageWebPage = 5,
+    LanguageOtherMessage = 6,
+    LanguageScriptedTest = 7,
 }
 
 impl L6ProposalSourceCategory {
@@ -466,7 +475,7 @@ fn validate_payload(payload: &L6ProposalPayload) -> Result<(), L6ProposalError> 
             target_value,
             urgency_bp,
         } => {
-            *goal_kind_code != 0
+            GoalKind::from_code(*goal_kind_code).is_some()
                 && *origin_evidence_id != 0
                 && *target_value != 0
                 && bounded_bp(*urgency_bp)
@@ -477,7 +486,7 @@ fn validate_payload(payload: &L6ProposalPayload) -> Result<(), L6ProposalError> 
             expected_reward_bp,
             risk_bp,
         } => {
-            *action_kind_code != 0
+            ActionKind::from_code(*action_kind_code).is_some()
                 && *goal_id != 0
                 && bounded_signed_bp(*expected_reward_bp)
                 && bounded_bp(*risk_bp)
@@ -487,7 +496,11 @@ fn validate_payload(payload: &L6ProposalPayload) -> Result<(), L6ProposalError> 
             content_token,
             strength_bp,
             ..
-        } => *memory_kind_code != 0 && *content_token != 0 && bounded_bp(*strength_bp),
+        } => {
+            MemoryKind::try_from_code(*memory_kind_code).is_ok()
+                && *content_token != 0
+                && bounded_bp(*strength_bp)
+        }
         L6ProposalPayload::SelfRevision {
             target_area_code,
             target_ref_key,
@@ -643,6 +656,37 @@ mod tests {
     }
 
     #[test]
+    fn zero_based_whitelisted_goal_action_and_memory_codes_remain_valid() {
+        let mut queue = BoundedL6ProposalQueue::new();
+        let mut resource_draft = goal_draft();
+        resource_draft.payload = L6ProposalPayload::Goal {
+            goal_kind_code: GoalKind::Resource.code(),
+            origin_evidence_id: 10,
+            target_value: 5,
+            urgency_bp: 2_000,
+        };
+        assert!(queue.submit(0, resource_draft).is_ok());
+
+        let mut observe_draft = goal_draft();
+        observe_draft.payload = L6ProposalPayload::Action {
+            action_kind_code: ActionKind::Observe.code(),
+            goal_id: 10,
+            expected_reward_bp: 0,
+            risk_bp: 0,
+        };
+        assert!(queue.submit(0, observe_draft).is_ok());
+
+        let mut episodic_draft = goal_draft();
+        episodic_draft.payload = L6ProposalPayload::Memory {
+            memory_kind_code: MemoryKind::Episodic.code(),
+            content_token: 10,
+            strength_bp: 2_000,
+            relation_key: 0,
+        };
+        assert!(queue.submit(0, episodic_draft).is_ok());
+    }
+
+    #[test]
     fn invalid_evidence_confidence_ttl_and_payloads_are_rejected() {
         let mut queue = BoundedL6ProposalQueue::new();
         let mut duplicate_evidence = goal_draft();
@@ -675,7 +719,7 @@ mod tests {
 
         let mut bad_payload = goal_draft();
         bad_payload.payload = L6ProposalPayload::Action {
-            action_kind_code: 0,
+            action_kind_code: 99,
             goal_id: 1,
             expected_reward_bp: 0,
             risk_bp: 0,
