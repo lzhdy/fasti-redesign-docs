@@ -163,3 +163,64 @@ M38.2 已完成并推送，源码提交为 `d567c0fc74669355e00a988096622319ccfa
 - M38.2 的 fault 数值是工程遥测，只能回到 `RuntimeStats` 和审计事件；不产生心理标签、人格结论、关系定论或自我意识宣称。
 - M38.3 仍独立处理多速率 lane 同时到期的分派问题，本提交没有修改 Scheduler/Runtime lane 调度策略。
 - M38.4 继续补 M35–M37 多会话显式集成脚本；M38.5/M38.6 再做 CI 分层、30 分钟 soak 和基准归档；M38.7 统一回写运维手册、卷 1/卷 3 文档矩阵与组件注册表。
+
+## 7. M38.3 收口记录（2026-12-04）
+
+### 7.1 实施结论
+
+M38.3 已完成并推送，源码提交为 `2e3ad657b0b70ded73d0af4bc7e4d000c0fb9f23`，提交信息 `fix(core): service due scheduler lanes without starvation`；GitHub Actions CI run `47267486070` 结论为 success：`https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47267486070`。
+
+大白话：旧逻辑每个 tick 虽然能看到所有到期 lane，但只处理优先级最高的第一个，同时调度器已经把其他 lane 的下次到期时间推走，低优先级 lane 会被静默跳过。新逻辑给每个 lane 保留一个固定大小的待办位；高优先级 lane 有活时始终先处理，若它没有可处理事件，就立刻把机会让给排队 lane，队列清空时同一个 tick 内按优先级清空全部待办位。
+
+### 7.2 方案取舍
+
+工单原倾向方案 B（保留 due backlog、每 tick 取一个）。实施前用默认周期复核后确认：严格固定优先级且每 tick 只处理一个 lane 时，只要 L0 持续到期，L1–L6 在数学上仍可能无限等待；若强行让低优先级 lane 越过待处理 L0，又会违反“L0 安全反射不可抢占”。
+
+因此落地为带空转让渡的有界 backlog：
+
+- Scheduler 用固定 `[bool; 7]` 保存 7 个 lane 的待办状态，不做动态队列、不堆多个重复周期；
+- lane 已在 backlog 中时，不推进/重复累计它的新 deadline，多个错过周期合并为一个待办位；
+- Runtime 严格按 `LaneId::ALL` 优先级弹出；
+- 弹出的高优先级 lane 若实际处理到事件，本 tick 立即停止，L0 有活时不会被低优先级抢占；
+- 若高优先级 lane 空转（当前队列无可处理事件），继续尝试下一个待办 lane；
+- 单 tick 最多遍历 7 个固定 lane，且只有一个 lane 会实际处理非空事件，保持有界预算和确定性。
+
+这保留了方案 B 的固定 backlog 与有界单 tick 工作量，同时避开纯固定优先级的饿死缺陷；没有采用每 tick 无条件服务全部 lane 的方案 A，避免在有事件时把单 tick 最大处理预算放大到全部 lane 预算之和。
+
+### 7.3 代码行为
+
+- `MultiRateScheduler` 新增内部 `pending: [bool; 7]`、`refresh()`、`due_lanes()` 和 `pop_due()`；`poll()` 保留为“刷新并返回当前 backlog 快照”的公开入口。
+- `TickReport` 新增 `served_lanes: [Option<LaneId>; 7]`，区分“本 tick 看到哪些到期/待办 lane”和“实际尝试服务了哪些 lane”；`lane` 仍表示最高优先级且第一个尝试的 lane。
+- Runtime 保持每个 scheduler tick 只做一次 attention/progress witness 记录，不新增线程、异步 worker、定时器或网络。
+- overload 仍按 tick 开始时队列水位计算一次；空队列不会误记 overload。L0 原有 256 预算、降级 64 预算和既有测试口径保持不变。
+- `fasti-bench` scheduler 微基准在 `poll()` 后调用 `pop_due()`，让基准覆盖真实入队/出队路径，而不是只测量永久挂起的 backlog 快照。
+
+### 7.4 测试与基准
+
+本地完整验证全部通过：
+
+1. `cargo fmt --all -- --check`；
+2. `cargo check --workspace`；
+3. `cargo test --workspace --no-fail-fast -- --test-threads=1`：401 项测试通过、0 失败、0 忽略；
+4. `cargo build --workspace --all-targets`；
+5. `git diff --check`。
+
+新增/更新测试：
+
+- `backlog_keeps_unserved_lanes_and_preserves_priority`：锁定未服务 lane 留在 backlog、L0 重新到期后仍按优先级先出；
+- `pending_lane_coalesces_repeated_deadlines_into_one_bounded_slot`：锁定待办 lane 的重复周期不会堆积，backlog 固定为 7 个布尔位；
+- `empty_tick_drains_due_backlog_without_silent_lane_skips`：空队列 tick 会尝试全部 7 个到期 lane，不再静默跳过；
+- `l0_keeps_priority_and_backlog_reaches_lower_lanes_after_drain`：300 个事件下 L0 连续两 tick 先处理 256 和 44 个事件，队列排空后 L1–L6 在随后 tick 按优先级全部得到服务；
+- 原 L0 预算与高水位降级测试继续通过，证明安全 lane 预算和过载口径未被放宽。
+
+基准/烟测：
+
+- scheduler 微基准（10,000 tick）通过，`scheduled_tick p99=3.585us`、`max=18.666us`；
+- autonomy 20,000 tick 基准通过，cognitive `p99=4,262ns`（门槛 50ms），regulation `p99=606,434ns`（门槛 100ms）；
+- 1000 tick release autonomy smoke 通过，`restarts=142`、`max_progress_gap_ticks=48`、`stalled_windows=0`、三类模型 fault 为 0、`passed=true`；确定性 trace hash 为 `10618009838705198424`，双 Runtime 一致性由既有 autonomy trace 测试继续锁定。
+
+### 7.5 边界与后续
+
+- 本工单只改调度顺序和有界 backlog，不改事件 DTO、存储 schema、ActionGate/WorldBoundary、Runtime 单一写者或 M35–M37 模型只读边界。
+- 若上层持续制造永不排空的 L0 事件，L0 仍按安全优先级占用处理机会；本工单保证的是正常有界输入和队列可排空条件下，低优先级 lane 不被静默跳过，不会用低优先级任务抢占安全反射。
+- M38.4 继续补 M35–M37 显式多会话集成脚本；M38.5/M38.6 再做 CI 分层和 30 分钟 soak；本工单不把 CI workflow 或长 soak 归档提前混入。
