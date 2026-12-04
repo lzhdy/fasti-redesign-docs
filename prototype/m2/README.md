@@ -74,7 +74,10 @@ prototype/m2/
 │   │   │   ├── language_session.rs M41 容量 32 的易失语言会话、TTL 与 numeric audit
 │   │   │   ├── stable_provenance.rs M42a V4 provenance、六类先验、回滚链与分域卫生报告
 │   │   │   ├── growth_registry.rs M42b/M42c 能力/矫正封闭台账、生命周期门控、可塑性软窗口、有界样本与事件溯源重放
-│   │   │   ├── ports.rs       内存/文件/故障注入端口适配、Memory V1-V4 迁移、R/G/S 成长流水与原子备份
+│   │   │   ├── identity_ownership.rs M43 身份价值注册表、认领/冲突/异议/复审/退出状态机与稳定认领硬门控
+│   │   │   ├── identity_narrative.rs M43 自传数值版本链、换模型迁移重检账本与 live 引用校验
+│   │   │   ├── identity_acceptance_tests.rs M43 卷 12 十二问 in-crate 验收脚本（#[cfg(test)]，不进生产构建）
+│   │   │   ├── ports.rs       内存/文件/故障注入端口适配、Memory V1-V4 迁移、R/G/S 成长流水、IV/IE/IC/IN/IT 身份行与原子备份
 │   │   │   ├── port_contracts.rs  十类端口元数据、trait、测试适配器与现有状态适配器
 │   │   │   ├── action.rs      行动候选与门控
 │   │   │   ├── attention.rs   Appraisal、有界注意工作记忆与进展见证
@@ -83,8 +86,8 @@ prototype/m2/
 │   │   │   ├── learning.rs     情境分桶期望奖励/快慢误差 EMA 账本与有界淘汰
 │   │   │   ├── learning_store.rs  学习存储端口、内存/文件假实现与有界压缩
 │   │   │   ├── audit.rs       有界只读审计环
-│   │   │   └── runtime.rs     最小闭环组合根（记忆/目标/学习三存储泛型、成长注册表启动重建与权威持久窄门，L6 ModelPort 泛型默认 Placeholder）
-│   │   └── tests/             跨模块契约测试（含 M40 双 Runtime 重放、M41 语言控制八问、M42a 持久 provenance、M42b 成长矫正边界、M42c R/G/S 持久重放/故障回滚、过载/断连/有界输出/真实进程崩溃）
+│   │   │   └── runtime.rs     最小闭环组合根（记忆/目标/学习三存储泛型、成长注册表启动重建与权威持久窄门、身份账本七个 crate 私有窄门与只读决策提示，L6 ModelPort 泛型默认 Placeholder）
+│   │   └── tests/             跨模块契约测试（含 M40 双 Runtime 重放、M41 语言控制八问、M42a 持久 provenance、M42b 成长矫正边界、M42c R/G/S 持久重放/故障回滚、M43 身份持久/决策投影/静态边界、过载/断连/有界输出/真实进程崩溃）
 │   └── fasti-bench/
 │       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal/maintenance-journal-compact/goals/attention/decision/sandbox 十七种基准模式
 │   └── fasti-maintenance/
@@ -103,7 +106,7 @@ prototype/m2/
 │       └── tests/autonomy_tests.rs 确定性重放、恢复、故障注入、学习有效性与预算测试
 ├── benchmarks/                实机基准报告与原始输出
 ├── deploy/systemd/            内置监督器与 systemd 外部监督部署样例
-├── docs/                      运维手册、M26 起路线图、M26–M42c 工单与阶段收口记录
+├── docs/                      运维手册、M26 起路线图、M26–M43 工单与阶段收口记录
 └── scripts/                   Linux 分层门禁/soak、Windows 验证、Python IPC、维护进程基准与 M19 故障演练脚本
 ```
 
@@ -724,6 +727,22 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【工程约束】本里程碑只建立有界容量内的成长事件持久底座和 Runtime 重放/回滚契约；生产 loop 自动候选写入、compact/淘汰规则、跨文件事务、动态价值维度、长期外部评测、身份承诺和自传版本链均未开放。Goal/Learning 保持 V1，IdentitySlot 保持关闭，端口总数仍为 10，fasti-core 仍无第三方依赖。
 
 【脑事实禁区】R/G/S 重放只证明工程事件流水可跨重启引用、审计、恢复和回滚；不证明人格、自我意识、身份连续性、价值所有权、成熟度、真实技能毕业、真实成长、生物机制或门槛 8。工程 rollback 只排除当前事实视图，不宣称删除身份、自我、人格或价值所有权；这些语义仍留 M43 单独冻结。
+
+## M43 身份与价值所有权冻结（2026-12-05）
+
+【实读】M43 工单见 [`docs/M43-WORK-ORDERS.md`](docs/M43-WORK-ORDERS.md)，收口记录见 [`docs/M43-CLOSURE-2026-12-05.md`](docs/M43-CLOSURE-2026-12-05.md)。本里程碑沿用同一个 `memory.fasti`，不新增 `identity.fasti` 或第四个主状态文件；在 V4 header、`P,` provenance 行、`M,` 记忆行和 `R,`/`G,`/`S,` 成长行之外追加 `IV,` 身份价值注册行（37 字段）、`IE,` 所有权事件行（47）、`IC,` 冲突行（29）、`IN,` 自传叙事版本行（41）和 `IT,` 换模型迁移审阅行（128），字段数均含前缀。五类行只保存封闭枚举 code、u16/u32/u64、版本指纹、证据 ID 和数值回执，不保存自然语言原文、自传作文或文化材料全文。
+
+【实读】`identity_ownership.rs` 定义七类价值种类、十类状态、六类 scope、十四类事件、五类冲突、六类冲突处置、七类复审原因、十八类错误码和 32/128/32/8 有界容量。注册不产生事件，事件 seq 从 1 单调递增；`apply_event` 按固定顺序校验容量、seq、未知值、from_status、时间、父事件、confidence/alternative/schema、引用列表（支持与反方不得重叠）、理解回执、转移白名单、理由白名单、冲突字段、回滚目标、scope（仅 `Reviewed` 可变）、逾期和事件专属门。稳定认领硬门控要求无 `ExitRequired`、无未决冲突或存活异议、带理解 numeric receipt、`support_refs >= 2` 且 `counter_refs` 非空、`alternative_code != 0`、`review_due_at_ns` 非 0 且晚于当前时间。`identity_narrative.rs` 定义自传数值版本链（父版本链、五类版本状态、`RolledBack` 需 `0 < rollback_to_seq < parent_seq` 且目标 `is_current()` 且 token 集一致）和换模型迁移账本（8 审阅/16 行，`derive_migration_outcome` 必须与声明状态一致否则 `MigrationMismatch`）。
+
+【实读】Runtime 提供七个 `pub(crate)` 权威窄门——注册、转移、开冲突、解冲突、追加叙事、开迁移审阅、解迁移审阅——统一经 `commit_identity` 三件套快照加 `replace_runtime_identity_projection` 原子提交；File/InMemory/Faulting 存储返回故障时立即恢复操作前内存快照并返回 `PersistenceFailed`。L6、语言解释器、外部 adapter、leaf module 和测试脚本仍拿不到身份账本或稳定存储直写句柄。
+
+【实读】`decision.rs` 的 `IdentityValueHint` 是固定槽、`Copy`、零自然语言的只读提示：4 个价值 token 槽、8 个动作槽 bp、1 个一致性 bp，每值 50bp、封顶 200bp，只允许作用于 `Observe`/`RequestConfirmation`/`MitigateThreat`/`Maintain` 四类谨慎动作，`GoalPriority` 与 `SelfDescription` 不映射任何动作槽。提示生效需同时满足稳定认领、scope 匹配、无未解决/保留异议/安全挂起冲突、无未决迁移审阅、模型版本一致、未到复审期；`identity_decision_scope()` 只派生 `SandboxDomain` 或 `SocialContext`。
+
+【实读】M43.7 后 fasti-core lib 381 项测试、workspace 共 653 项测试、0 失败、0 忽略；`src/identity_acceptance_tests.rs` 15 项 in-crate 验收测试（卷 12 十二问 + 迁移提示交互 + 双 Runtime 重放 + 重启续写）经真实权威窄门跑完整条隔离脚本，`tests/m43_identity_acceptance_tests.rs` 6 项静态边界测试、`tests/m43_identity_decision_tests.rs` 10 项、`tests/m43_identity_persistence_tests.rs` 8 项锁定写门私有、身份域无 IO/文本/依赖、端口 10、Payload 四槽、Growth `IdentitySlot` 拒绝和 Goal/Learning V1。代码收口提交 `5e0b40c2ea18d96e50a5f5b0d435dafd70c805f3`，远端 CI run `47419463053` success；ci-smoke trace hash 保持 `10618009838705198424`、`passed=true`。本机缺少 `cargo-clippy` 组件，不声明本地 clippy 通过。
+
+【工程约束】身份写入只经 crate 内窄门、只追加同一 `memory.fasti`、零自然语言原文；冲突不删除不平均，`SafetyHold` 保留异议标记与反方证据；退出、回滚和版本修订都是追加事件。Goal/Learning 保持 V1，Growth `IdentitySlot` 保持关闭，端口总数仍为 10，fasti-core 仍无第三方依赖。身份提示不得创建目标或动作、不得降低 Safety/Maintenance、不得绕过 ActionGate/WorldBoundary/沙箱二次门。
+
+【脑事实禁区】身份状态码、事件链、冲突/异议标记、叙事版本号、迁移审阅状态和决策提示 bp 只证明工程数据对象、协议、日志、回滚点和重放路径可治理；不证明人格、人格权、灵魂、主观体验、自由意志、真实自我、真实文化理解、身份形而上学连续性、身份核心、生物身份机制或门槛 8。十二问全过也只证明个体化可治理。动态长期目标权重未完整成立（提示不进 Goal 账本、不影响 `AdvanceGoal`），身份写入不进入数值审计，决策 scope 只覆盖 `SandboxDomain`/`SocialContext` 且生产默认 Placeholder 模型版本为 0 时提示休眠，`identity_ownership.rs` 2690 行与 `identity_narrative.rs` 2245 行未拆分，M43.5 写出的文件对 M42c 二进制仍 fail-closed。
 
 ## Rust 工具链策略（2026-12-03）
 
