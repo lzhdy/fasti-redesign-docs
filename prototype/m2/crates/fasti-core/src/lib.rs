@@ -10,6 +10,7 @@ pub mod event;
 pub mod goal;
 pub mod goal_store;
 pub mod l6_model;
+pub mod l6_proposal;
 pub mod learning;
 pub mod learning_store;
 pub mod memory;
@@ -76,6 +77,14 @@ pub use l6_model::{
     L6ModelFaultReason, L6ModelHealth, L6ModelOutcome, L6ModelPort, L6ModelRequest,
     L6ModelResponse, L6ModelStatus, L6ReadOnlySnapshot, PlaceholderL6ModelPort,
     L6_PLACEHOLDER_MODEL_VERSION, L6_PROTOCOL_VERSION, L6_SNAPSHOT_SCHEMA_VERSION,
+};
+pub use l6_proposal::{
+    BoundedL6ProposalQueue, L6ExpiryReport, L6ProposalDisposition, L6ProposalDraft,
+    L6ProposalEnvelope, L6ProposalError, L6ProposalKind, L6ProposalPayload, L6ProposalScope,
+    L6ProposalSourceCategory, L6_ABSTAIN_ADAPTER_UNAVAILABLE, L6_ABSTAIN_BUDGET,
+    L6_ABSTAIN_LOW_CONFIDENCE, L6_ABSTAIN_NO_EVIDENCE, L6_ABSTAIN_REASON_MAX, L6_MAX_CONFIDENCE_BP,
+    L6_MAX_EVIDENCE_REFS, L6_MAX_PROPOSALS, L6_MAX_PROPOSAL_TTL_NS, L6_MAX_SIGNED_BP,
+    L6_MAX_TERMINAL_AUDIT, L6_MIN_SIGNED_BP, L6_PROMPT_VERSION,
 };
 pub use learning::{
     pack_key, LearningApplication, LearningEntryState, LearningError, LearningFallback,
