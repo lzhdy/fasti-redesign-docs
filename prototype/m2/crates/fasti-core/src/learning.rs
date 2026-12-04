@@ -402,6 +402,22 @@ impl LearningLedger {
         self.updates_count
     }
 
+    /// 只推进编号水位，不改条目与计数。用于中止已落盘候选：其学习效果被撤销，
+    /// 但编号不复用（避免后续动作再次撞上同一阻塞候选）。水位只增不减。
+    pub fn advance_watermark_to(&mut self, outcome_id: u64) -> Result<(), LearningError> {
+        if outcome_id == 0 || outcome_id == u64::MAX {
+            return Err(LearningError::InvalidOutcome(outcome_id));
+        }
+        if outcome_id <= self.last_outcome_id {
+            return Ok(());
+        }
+        self.last_outcome_id = outcome_id;
+        self.next_outcome_id = outcome_id
+            .checked_add(1)
+            .ok_or(LearningError::InvalidOutcome(outcome_id))?;
+        Ok(())
+    }
+
     /// 有界近期更新窗口（不代表完整历史）。返回完整窗口，含 VecDeque 回绕后的两段。
     pub fn updates(&self) -> Vec<LearningUpdate> {
         let (front, back) = self.recent.as_slices();

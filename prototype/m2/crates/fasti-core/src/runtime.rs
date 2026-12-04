@@ -24,10 +24,10 @@ use crate::event::{
     KIND_ATTENTION_SLEEP, KIND_AUDIT_FAULT, KIND_CLARIFICATION_REQUESTED, KIND_COMMITMENT_SWITCH,
     KIND_DECISION_DENIED, KIND_DECISION_MADE, KIND_DRIVE_CHANGED, KIND_ENDOCRINE_ADVANCED,
     KIND_ENDOCRINE_TRIGGERED, KIND_EXPLORATION, KIND_GOAL_PROPOSED, KIND_GOAL_RESTORED,
-    KIND_GOAL_TRANSITION, KIND_LANGUAGE_CONTROL_DISPOSITION, KIND_LEARNING_UPDATED,
-    KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_EVIDENCE_RECALLED, KIND_MEMORY_PROMOTION_DISPOSITION,
-    KIND_MEMORY_RECALLED, KIND_MEMORY_RELATION_RECALLED, KIND_MEMORY_REPLAYED,
-    KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT,
+    KIND_GOAL_TRANSITION, KIND_LANGUAGE_CONTROL_DISPOSITION, KIND_LEARNING_CANDIDATE_DISPOSITION,
+    KIND_LEARNING_UPDATED, KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_EVIDENCE_RECALLED,
+    KIND_MEMORY_PROMOTION_DISPOSITION, KIND_MEMORY_RECALLED, KIND_MEMORY_RELATION_RECALLED,
+    KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT,
     KIND_MOTIVATION_PRESSURE_RELEASED, KIND_NEURAL_AUTONOMIC_CHANGED, KIND_NEURAL_HANDLER_FAULT,
     KIND_NEURAL_MODE_BROADCAST, KIND_NEURAL_REFLEX, KIND_NEURAL_SALIENCE, KIND_OTHER_MODEL_QUERIED,
     KIND_OTHER_MODEL_UPDATED, KIND_PLAN_SELECTED, KIND_PLAN_STEP, KIND_PLAN_TRUNCATED,
@@ -84,7 +84,10 @@ use crate::learning::{
     LearningFeedback, LearningLedger, LearningRateProfile, LearningUpdate, ACTION_SLOTS,
     FAST_ALPHA_BP, SLOW_ALPHA_BP,
 };
-use crate::learning_store::{InMemoryLearningStore, LearningStorePort};
+use crate::learning_store::{
+    InMemoryLearningStore, LearningDisposition, LearningDispositionReason,
+    LearningDispositionStatus, LearningStorePort,
+};
 use crate::memory::{MemoryHistory, MemoryKind, MemoryRecord, MemoryWriteRequest};
 use crate::motivation::{
     MotivationGoalRequest, MotivationGoalRevision, MotivationOutcomeRequest, MotivationPlanner,
@@ -313,6 +316,12 @@ pub struct RuntimeStats {
     pub learning_updates: u64,
     pub learning_duplicates: u64,
     pub learning_store_failures: u64,
+    /// 后续动作被已落盘候选阻塞（候选 N 窗口）的次数。
+    pub learning_candidate_blocks: u64,
+    /// 显式中止阻塞候选并成功解除阻塞的次数。
+    pub learning_candidate_aborts: u64,
+    /// 候选无法自动处置（已压缩进条目镜像）、需显式重写快照的次数。
+    pub learning_candidate_manual_required: u64,
     pub self_model_faults: u64,
     pub other_model_faults: u64,
     pub social_mirror_faults: u64,
@@ -323,6 +332,17 @@ pub enum RuntimeGoalError {
     Drive(DriveError),
     Goal(GoalError),
     Store(PortError),
+}
+
+/// 只读视图：盘上已落盘但热账本尚未承认的学习候选（候选 N 窗口）。全部为纯数值。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingLearningCandidate {
+    /// 盘上已落盘、热账本未承认的候选编号。
+    pub outcome_id: u64,
+    /// 热账本当前已应用的最后编号（恒为 `outcome_id - 1` 或更早）。
+    pub ledger_last_outcome_id: u64,
+    /// 是否已记录 `Prepared` 处置（没有记录则无法安全中止，需显式重写快照）。
+    pub recorded_prepared: bool,
 }
 
 impl From<DriveError> for RuntimeGoalError {
@@ -4766,6 +4786,12 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             Ok(false) => {
                 // 幂等回放：盘上快照必须与候选更新逐项一致，否则中止，避免盘上/热状态分叉。
                 if !self.learning_store_matches(update) {
+                    if self.learning_candidate_blocked(update) {
+                        // 候选阻塞：盘上水位与候选编号一致但内容不一致，说明先前候选 N 已落盘
+                        // 而目标未提交。记录 Prepared 处置（纯数值），不提交、不推进水位。
+                        self.record_blocked_candidate(update, goal_id, outcome.evidence);
+                        return true;
+                    }
                     self.stats.learning_store_failures += 1;
                     self.record_learning_fault(PortError::Corrupted, update.outcome_id);
                     return true;
@@ -5125,6 +5151,162 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             && entry.slow_error_bp == update.slow_error_bp
             && entry.attempts == update.attempts
             && entry.updated_at_ns == update.time_ns
+    }
+
+    /// 候选阻塞判定：盘上水位与候选编号一致（说明该编号的候选已落盘），但内容与当前
+    /// 候选更新不一致。盘上水位不一致属于回放冲突 / 损坏，走既有 `Corrupted` 口径。
+    fn learning_candidate_blocked(&mut self, update: &LearningUpdate) -> bool {
+        let Ok(Some(snapshot)) = self.learning_store.load_learning() else {
+            return false;
+        };
+        snapshot.last_outcome_id == update.outcome_id
+    }
+
+    /// 记录一次候选阻塞：写 `Prepared` 处置（纯数值）并审计；不提交、不推进水位。
+    fn record_blocked_candidate(
+        &mut self,
+        update: &LearningUpdate,
+        goal_id: Option<u64>,
+        evidence: u64,
+    ) {
+        self.stats.learning_candidate_blocks += 1;
+        let record = LearningDisposition {
+            outcome_id: update.outcome_id,
+            status: LearningDispositionStatus::Prepared,
+            reason: LearningDispositionReason::CandidateMismatch,
+            goal_id: goal_id.unwrap_or(0),
+            action_kind: update.action_kind,
+            goal_kind: update.goal_kind,
+            threat_bp: update.threat_bp,
+            uncertainty_bp: update.uncertainty_bp,
+            energy_bp: update.energy_bp,
+            maintenance_bp: update.maintenance_bp,
+            reward_bp: update.reward_bp,
+            success: update.success,
+            key: update.key,
+            evidence,
+            time_ns: update.time_ns,
+        };
+        if self
+            .learning_store
+            .append_learning_disposition(&record)
+            .is_err()
+        {
+            // 处置记录写不进去（条数上界 / 端口不支持）：阻塞仍在，如实记故障。
+            self.stats.learning_store_failures += 1;
+            self.record_learning_fault(PortError::Capacity, record.outcome_id);
+        }
+        let event = self.clock.make_event(
+            MODULE_LEARNING,
+            MODULE_AUDIT,
+            KIND_LEARNING_CANDIDATE_DISPOSITION,
+            Payload::new(
+                record.outcome_id,
+                record.status.code() as u64,
+                record.reason.code() as u64,
+                record.key as u64,
+            ),
+        );
+        self.audit.push(event);
+    }
+
+    /// 只读：当前是否存在未承认的已落盘学习候选（盘上水位高于热账本水位）。
+    /// 全部字段为纯数值；无阻塞时返回 `None`。不写任何状态。
+    pub fn pending_learning_candidate(&mut self) -> Option<PendingLearningCandidate> {
+        let snapshot = self.learning_store.load_learning().ok()??;
+        let ledger_last = self.learning.last_outcome_id();
+        if snapshot.last_outcome_id <= ledger_last {
+            return None;
+        }
+        let outcome_id = snapshot.last_outcome_id;
+        let recorded_prepared = self
+            .learning_store
+            .learning_dispositions()
+            .iter()
+            .any(|record| {
+                record.outcome_id == outcome_id
+                    && record.status == LearningDispositionStatus::Prepared
+            });
+        Some(PendingLearningCandidate {
+            outcome_id,
+            ledger_last_outcome_id: ledger_last,
+            recorded_prepared,
+        })
+    }
+
+    /// 显式中止当前阻塞的学习候选：撤销其学习效果、推进水位，使后续动作可继续学习。
+    ///
+    /// - `Ok(true)`：已解除阻塞；
+    /// - `Ok(false)`：当前没有可中止的候选；
+    /// - `Err(PortError::InvalidInput)`：没有该候选的 `Prepared` 记录（无法重建纯数值
+    ///   处置行），需显式重写快照；
+    /// - `Err(PortError::Capacity)`：候选已压缩进条目镜像，效果固化、无法自动撤销，
+    ///   已记 `ManualRequired` 并保持阻塞。
+    ///
+    /// 中止只追加处置记录，不删除原候选行。
+    pub fn abort_blocked_learning_candidate(
+        &mut self,
+        reason: LearningDispositionReason,
+    ) -> Result<bool, PortError> {
+        let Some(pending) = self.pending_learning_candidate() else {
+            return Ok(false);
+        };
+        let outcome_id = pending.outcome_id;
+        let Some(prepared) = self
+            .learning_store
+            .learning_dispositions()
+            .into_iter()
+            .find(|record| {
+                record.outcome_id == outcome_id
+                    && record.status == LearningDispositionStatus::Prepared
+            })
+        else {
+            self.stats.learning_candidate_manual_required += 1;
+            self.record_learning_fault(PortError::InvalidInput, outcome_id);
+            return Err(PortError::InvalidInput);
+        };
+        let abort = LearningDisposition {
+            status: LearningDispositionStatus::Aborted,
+            reason,
+            ..prepared
+        };
+        match self.learning_store.append_learning_disposition(&abort) {
+            Ok(true) => {
+                // 盘上已按中止语义重放（效果撤销、水位推进）；热账本同步推进水位，
+                // 条目不变（候选从未被 apply），编号不复用。
+                if self.learning.advance_watermark_to(outcome_id).is_err() {
+                    self.record_learning_fault(PortError::Corrupted, outcome_id);
+                    return Err(PortError::Corrupted);
+                }
+                self.stats.learning_candidate_aborts += 1;
+                let event = self.clock.make_event(
+                    MODULE_LEARNING,
+                    MODULE_AUDIT,
+                    KIND_LEARNING_CANDIDATE_DISPOSITION,
+                    Payload::new(
+                        outcome_id,
+                        abort.status.code() as u64,
+                        abort.reason.code() as u64,
+                        abort.key as u64,
+                    ),
+                );
+                self.audit.push(event);
+                Ok(true)
+            }
+            Ok(false) => Ok(false),
+            Err(error) => {
+                // 候选已压缩进条目镜像：效果无法撤销，保持阻塞并记需人工处置。
+                self.stats.learning_candidate_manual_required += 1;
+                let manual = LearningDisposition {
+                    status: LearningDispositionStatus::ManualRequired,
+                    reason: LearningDispositionReason::ManualIntervention,
+                    ..prepared
+                };
+                let _ = self.learning_store.append_learning_disposition(&manual);
+                self.record_learning_fault(error, outcome_id);
+                Err(error)
+            }
+        }
     }
 
     fn record_learning_fault(&mut self, error: PortError, record_id: u64) {

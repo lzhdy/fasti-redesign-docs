@@ -67,6 +67,7 @@ pub const KIND_SELF_MIRROR_UPDATED: u16 = 46;
 pub const KIND_SELF_MIRROR_QUERIED: u16 = 47;
 pub const KIND_LANGUAGE_CONTROL_DISPOSITION: u16 = 48;
 pub const KIND_MEMORY_PROMOTION_DISPOSITION: u16 = 49;
+pub const KIND_LEARNING_CANDIDATE_DISPOSITION: u16 = 50;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Payload(pub [u64; 4]);
 

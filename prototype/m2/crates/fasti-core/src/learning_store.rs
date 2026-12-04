@@ -4,13 +4,21 @@
 //! - 首行 `FASTI-LEARNING-V1`（纯追加日志形态）或
 //!   `FASTI-LEARNING-V1,<next_outcome_id>,<last_outcome_id>,<updates_count>`（快照形态）；
 //! - `E,<key>,<action>,<goal>,<expected>,<fast>,<slow>,<attempts>,<created>,<updated>`：条目镜像；
-//! - `U,<outcome>,<time>,<action>,<goal>,<threat>,<uncertainty>,<energy>,<maintenance>,<reward>,<success>,<expected>,<fast>,<slow>,<attempts>`：追加更新。
+//! - `U,<outcome>,<time>,<action>,<goal>,<threat>,<uncertainty>,<energy>,<maintenance>,<reward>,<success>,<expected>,<fast>,<slow>,<attempts>`：追加更新；
+//! - `C,<outcome>,<status>,<reason>,<goal_id>,<action>,<goal>,<threat>,<uncertainty>,<energy>,<maintenance>,<reward>,<success>,<key>,<evidence>,<time>`：候选处置记录。
 //!
 //! 追加按行同步；快照替换 / 压缩走临时文件 + 原子 rename；加载时裁掉未完成的撕裂尾行，
 //! 完整但解析失败的行一律报 [`PortError::Corrupted`]。`outcome_id` 单调递增，
 //! 重复判定仅看 `id <= last_outcome_id`，不维护全量 ID 集合。追加日志达到
 //! [`COMPACT_JOURNAL_LINES`] 阈值后自动压缩为 header + 条目镜像，磁盘历史保持有界。
+//!
+//! 候选处置（`C` 行，M39.2）：候选更新落盘但目标提交失败时，后续动作会被该候选阻塞。
+//! `Prepared` 记录该阻塞；`Aborted` 表示显式中止——重放时跳过该编号的 `U` 行效果、
+//! 只把水位推进到该编号，原 `U` 行保留供审计；`ManualRequired` 表示候选已压缩进条目镜像、
+//! 效果无法撤销，需显式重写快照。`C` 行跨压缩保留。**新文件对旧二进制 fail-closed**
+//! （旧加载器把未知前缀判为 `Corrupted`），与 M43.5 同向，不提供向前兼容升级路径。
 
+use std::collections::BTreeSet;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -29,6 +37,99 @@ const LEARNING_HEADER: &str = "FASTI-LEARNING-V1";
 const GOAL_NONE_CODE: u16 = 7;
 /// 追加日志行数阈值：达到后压缩为条目镜像。
 pub const COMPACT_JOURNAL_LINES: usize = 1_024;
+/// 候选处置记录条数硬上界：达到后拒绝追加（fail-closed，不静默丢弃审计记录）。
+pub const MAX_LEARNING_DISPOSITIONS: usize = 64;
+
+/// 候选更新落盘后的处置状态。只保存枚举 code，不含自然语言原文。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LearningDispositionStatus {
+    /// 候选已落盘、目标未提交：后续动作被该候选阻塞。
+    Prepared = 0,
+    /// 候选已显式中止：其学习效果撤销，水位推进，后续动作可继续。
+    Aborted = 1,
+    /// 候选最终被承认（曾 Prepared 后同编号重试成功）。
+    Committed = 2,
+    /// 无法自动处置（例如候选已压缩进条目镜像），需显式重写快照。
+    ManualRequired = 3,
+}
+
+impl LearningDispositionStatus {
+    pub const fn code(self) -> u16 {
+        self as u16
+    }
+
+    pub const fn from_code(code: u16) -> Option<Self> {
+        match code {
+            0 => Some(Self::Prepared),
+            1 => Some(Self::Aborted),
+            2 => Some(Self::Committed),
+            3 => Some(Self::ManualRequired),
+            _ => None,
+        }
+    }
+
+    /// 终态记录在容量不足时优先淘汰；活跃态（Prepared）必须保留。
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::Aborted | Self::Committed | Self::ManualRequired)
+    }
+}
+
+/// 处置原因 code；纯数值，不含自然语言原文。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LearningDispositionReason {
+    Unspecified = 0,
+    /// 目标提交失败导致候选滞留。
+    GoalCommitFailed = 1,
+    /// 后续动作与已落盘候选不一致（候选阻塞）。
+    CandidateMismatch = 2,
+    /// 绑定目标非 Active。
+    GoalNotActive = 3,
+    /// 显式中止。
+    ExplicitAbort = 4,
+    /// 需人工处置。
+    ManualIntervention = 5,
+}
+
+impl LearningDispositionReason {
+    pub const fn code(self) -> u16 {
+        self as u16
+    }
+
+    pub const fn from_code(code: u16) -> Option<Self> {
+        match code {
+            0 => Some(Self::Unspecified),
+            1 => Some(Self::GoalCommitFailed),
+            2 => Some(Self::CandidateMismatch),
+            3 => Some(Self::GoalNotActive),
+            4 => Some(Self::ExplicitAbort),
+            5 => Some(Self::ManualIntervention),
+            _ => None,
+        }
+    }
+}
+
+/// 一条候选处置记录：全部字段为纯数值（编号 / 枚举 code / 基点 / 时间戳）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LearningDisposition {
+    pub outcome_id: u64,
+    pub status: LearningDispositionStatus,
+    pub reason: LearningDispositionReason,
+    /// 绑定目标 ID；0 表示无目标。
+    pub goal_id: u64,
+    pub action_kind: ActionKind,
+    pub goal_kind: Option<GoalKind>,
+    pub threat_bp: u16,
+    pub uncertainty_bp: u16,
+    pub energy_bp: u16,
+    pub maintenance_bp: u16,
+    pub reward_bp: i32,
+    pub success: bool,
+    /// 打包后的情境 key，必须与四区水位一致。
+    pub key: u32,
+    /// 结果证据引用。
+    pub evidence: u64,
+    pub time_ns: u64,
+}
 
 /// 学习持久化端口。
 pub trait LearningStorePort {
@@ -40,12 +141,34 @@ pub trait LearningStorePort {
 
     /// 原子整体替换快照（压缩 / 检查点）。
     fn replace_learning_snapshot(&mut self, snapshot: &LearningSnapshot) -> Result<(), PortError>;
+
+    /// 追加一条候选处置记录（纯数值）。同 `outcome_id` + `status` 已存在时幂等返回
+    /// `Ok(false)`；记录条数达到 [`MAX_LEARNING_DISPOSITIONS`] 或 `Aborted` 目标已压缩
+    /// 进条目镜像（效果无法撤销）时返回 `Err(PortError::Capacity)`。
+    /// 默认实现表示端口不支持处置记录。
+    fn append_learning_disposition(
+        &mut self,
+        record: &LearningDisposition,
+    ) -> Result<bool, PortError> {
+        let _ = record;
+        Ok(false)
+    }
+
+    /// 只读：当前已记录的候选处置（按追加顺序）。
+    fn learning_dispositions(&self) -> Vec<LearningDisposition> {
+        Vec::new()
+    }
 }
 
 /// 纯内存学习存储，用于测试与无持久化部署。
 #[derive(Clone, Debug)]
 pub struct InMemoryLearningStore {
     snapshot: Option<LearningSnapshot>,
+    /// 未折叠的更新日志：保留原始候选行，中止时按编号跳过其效果。
+    journal: Vec<LearningUpdate>,
+    /// 已中止的候选编号；重放时跳过其效果，只推进水位。
+    aborted: BTreeSet<u64>,
+    dispositions: Vec<LearningDisposition>,
 }
 
 impl Default for InMemoryLearningStore {
@@ -56,7 +179,12 @@ impl Default for InMemoryLearningStore {
 
 impl InMemoryLearningStore {
     pub fn new() -> Self {
-        Self { snapshot: None }
+        Self {
+            snapshot: None,
+            journal: Vec::new(),
+            aborted: BTreeSet::new(),
+            dispositions: Vec::new(),
+        }
     }
 
     pub fn snapshot(&self) -> Option<&LearningSnapshot> {
@@ -71,16 +199,77 @@ impl LearningStorePort for InMemoryLearningStore {
 
     fn append_learning_update(&mut self, update: &LearningUpdate) -> Result<bool, PortError> {
         let snapshot = self.snapshot.get_or_insert_with(LearningSnapshot::default);
-        if apply_update(snapshot, update)? {
-            Ok(true)
-        } else {
-            Ok(false)
+        if !apply_update(snapshot, update)? {
+            return Ok(false);
         }
+        self.journal.push(update.clone());
+        if self.journal.len() >= COMPACT_JOURNAL_LINES {
+            // 折叠：效果已在快照内，此后中止这些候选将无法撤销。
+            self.journal.clear();
+            self.aborted.clear();
+        }
+        Ok(true)
     }
 
     fn replace_learning_snapshot(&mut self, snapshot: &LearningSnapshot) -> Result<(), PortError> {
         validate_snapshot(snapshot)?;
         self.snapshot = Some(snapshot.clone());
+        self.journal.clear();
+        self.aborted.clear();
+        Ok(())
+    }
+
+    fn append_learning_disposition(
+        &mut self,
+        record: &LearningDisposition,
+    ) -> Result<bool, PortError> {
+        validate_disposition(record)?;
+        if self.dispositions.iter().any(|existing| {
+            existing.outcome_id == record.outcome_id && existing.status == record.status
+        }) {
+            return Ok(false);
+        }
+        let aborting = record.status == LearningDispositionStatus::Aborted;
+        if aborting {
+            // 候选必须仍在未折叠日志内，否则其效果已固化进快照、无法撤销。
+            if !self
+                .journal
+                .iter()
+                .any(|update| update.outcome_id == record.outcome_id)
+            {
+                return Err(PortError::Capacity);
+            }
+        }
+        if self.dispositions.len() >= MAX_LEARNING_DISPOSITIONS {
+            return Err(PortError::Capacity);
+        }
+        self.dispositions.push(*record);
+        if aborting {
+            self.aborted.insert(record.outcome_id);
+            self.rebuild_from_journal()?;
+        }
+        Ok(true)
+    }
+
+    fn learning_dispositions(&self) -> Vec<LearningDisposition> {
+        self.dispositions.clone()
+    }
+}
+
+impl InMemoryLearningStore {
+    /// 按未折叠日志重放：跳过已中止候选的效果，只把水位推进到该编号。
+    fn rebuild_from_journal(&mut self) -> Result<(), PortError> {
+        let mut snapshot = LearningSnapshot::default();
+        for update in &self.journal {
+            if self.aborted.contains(&update.outcome_id) {
+                continue;
+            }
+            let _ = apply_update(&mut snapshot, update)?;
+        }
+        for outcome_id in &self.aborted {
+            advance_watermark(&mut snapshot, *outcome_id)?;
+        }
+        self.snapshot = Some(snapshot);
         Ok(())
     }
 }
@@ -92,6 +281,9 @@ pub struct FileLearningStore {
     snapshot: Option<LearningSnapshot>,
     /// 自上次压缩以来追加的 `U` 行数。
     journal_lines: usize,
+    /// 自上次压缩以来追加的 `U` 行编号：中止候选时据此判断效果是否仍可撤销。
+    journal_ids: BTreeSet<u64>,
+    dispositions: Vec<LearningDisposition>,
     #[cfg(test)]
     fail_compact: bool,
 }
@@ -103,6 +295,8 @@ impl FileLearningStore {
             path,
             snapshot: None,
             journal_lines: 0,
+            journal_ids: BTreeSet::new(),
+            dispositions: Vec::new(),
             #[cfg(test)]
             fail_compact: false,
         };
@@ -140,12 +334,14 @@ impl FileLearningStore {
             return Ok(None);
         }
         let text = std::str::from_utf8(&bytes[..complete_len]).map_err(|_| PortError::Corrupted)?;
-        let (snapshot, journal_lines) = parse_file(text)?;
+        let parsed = parse_file(text)?;
         if complete_len != bytes.len() {
             truncate_and_sync(&self.path, complete_len as u64)?;
         }
-        self.journal_lines = journal_lines;
-        Ok(Some(snapshot))
+        self.journal_lines = parsed.journal_lines;
+        self.journal_ids = parsed.journal_ids;
+        self.dispositions = parsed.dispositions;
+        Ok(Some(parsed.snapshot))
     }
 
     fn ensure_file(&self) -> Result<(), PortError> {
@@ -194,7 +390,10 @@ impl FileLearningStore {
         if self.fail_compact {
             return Err(PortError::Io);
         }
-        write_atomic(&self.path, serialize_snapshot(snapshot).as_bytes())
+        write_atomic(
+            &self.path,
+            serialize_snapshot(snapshot, &self.dispositions).as_bytes(),
+        )
     }
 }
 
@@ -223,6 +422,7 @@ impl LearningStorePort for FileLearningStore {
         // 先提交内存状态：U 行已落盘并 sync，后续压缩失败不能回滚本次追加。
         self.snapshot = Some(candidate);
         self.journal_lines += 1;
+        self.journal_ids.insert(update.outcome_id);
         if self.journal_lines >= COMPACT_JOURNAL_LINES {
             // Best-effort 压缩：失败时保留高水位 journal_lines，下次追加再次尝试，
             // 不在此处返回 Err（否则重试会重复写 U 行导致回放 Corrupted）。
@@ -231,6 +431,7 @@ impl LearningStorePort for FileLearningStore {
                 .is_ok()
             {
                 self.journal_lines = 0;
+                self.journal_ids.clear();
             }
         }
         Ok(true)
@@ -241,7 +442,40 @@ impl LearningStorePort for FileLearningStore {
         self.compact(snapshot)?;
         self.snapshot = Some(snapshot.clone());
         self.journal_lines = 0;
+        self.journal_ids.clear();
         Ok(())
+    }
+
+    fn append_learning_disposition(
+        &mut self,
+        record: &LearningDisposition,
+    ) -> Result<bool, PortError> {
+        validate_disposition(record)?;
+        if self.dispositions.iter().any(|existing| {
+            existing.outcome_id == record.outcome_id && existing.status == record.status
+        }) {
+            return Ok(false);
+        }
+        let aborting = record.status == LearningDispositionStatus::Aborted;
+        if aborting && !self.journal_ids.contains(&record.outcome_id) {
+            // 候选已压缩进条目镜像：效果固化，无法撤销，需显式重写快照。
+            return Err(PortError::Capacity);
+        }
+        if self.dispositions.len() >= MAX_LEARNING_DISPOSITIONS {
+            return Err(PortError::Capacity);
+        }
+        let mut line = String::from("C,");
+        append_disposition_fields(&mut line, record);
+        line.push('\n');
+        self.append_line(&line)?;
+        // 追加后重新解析整个文件：让内存快照与重放语义（中止候选跳过效果、只推进水位）
+        // 保持一致，避免同进程内盘上/热状态分叉。
+        self.snapshot = self.read_snapshot()?;
+        Ok(true)
+    }
+
+    fn learning_dispositions(&self) -> Vec<LearningDisposition> {
+        self.dispositions.clone()
     }
 }
 
@@ -389,7 +623,7 @@ fn validate_snapshot(snapshot: &LearningSnapshot) -> Result<(), PortError> {
     Ok(())
 }
 
-fn serialize_snapshot(snapshot: &LearningSnapshot) -> String {
+fn serialize_snapshot(snapshot: &LearningSnapshot, dispositions: &[LearningDisposition]) -> String {
     let mut text = String::new();
     text.push_str(LEARNING_HEADER);
     text.push(',');
@@ -404,15 +638,31 @@ fn serialize_snapshot(snapshot: &LearningSnapshot) -> String {
         append_entry_fields(&mut text, entry);
         text.push('\n');
     }
+    // 处置记录跨压缩保留：压缩只折叠 U 行，不抹掉“哪些候选被中止过”的审计痕迹。
+    for record in dispositions {
+        text.push_str("C,");
+        append_disposition_fields(&mut text, record);
+        text.push('\n');
+    }
     text
 }
 
-/// 返回（快照, 未压缩 U 行数）。
-fn parse_file(text: &str) -> Result<(LearningSnapshot, usize), PortError> {
+/// 文件解析产出：快照、未压缩 `U` 行数、未压缩 `U` 行编号、处置记录。
+struct ParsedFile {
+    snapshot: LearningSnapshot,
+    journal_lines: usize,
+    journal_ids: BTreeSet<u64>,
+    dispositions: Vec<LearningDisposition>,
+}
+
+/// 解析整个文件。两遍扫描：第一遍收集处置记录与已中止编号，第二遍按顺序重放
+/// `E` / `U` 行（已中止候选跳过效果、只推进水位），保证追加顺序无关。
+fn parse_file(text: &str) -> Result<ParsedFile, PortError> {
     let mut lines = text.lines();
     let header = lines.next().ok_or(PortError::Corrupted)?;
     let mut snapshot = LearningSnapshot::default();
     let mut journal_lines = 0_usize;
+    let mut journal_ids = BTreeSet::new();
 
     let Some(rest) = header.strip_prefix(LEARNING_HEADER) else {
         return Err(PortError::Corrupted);
@@ -434,6 +684,30 @@ fn parse_file(text: &str) -> Result<(LearningSnapshot, usize), PortError> {
         }
     }
 
+    // 第一遍：只解析处置记录，建立已中止集合。
+    let mut dispositions = Vec::new();
+    let mut aborted: BTreeSet<u64> = BTreeSet::new();
+    for line in text.lines().skip(1) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split(',').collect();
+        if fields.first().copied() != Some("C") {
+            continue;
+        }
+        let record = parse_disposition(&fields[1..])?;
+        if record.status == LearningDispositionStatus::Aborted {
+            aborted.insert(record.outcome_id);
+        }
+        dispositions.push(record);
+    }
+    // 有界化：保留最近 MAX_LEARNING_DISPOSITIONS 条，与条目淘汰同向。
+    if dispositions.len() > MAX_LEARNING_DISPOSITIONS {
+        let overflow = dispositions.len() - MAX_LEARNING_DISPOSITIONS;
+        dispositions.drain(..overflow);
+    }
+
+    // 第二遍：按文件顺序重放条目镜像与追加更新。
     for line in lines {
         if line.trim().is_empty() {
             continue;
@@ -453,16 +727,147 @@ fn parse_file(text: &str) -> Result<(LearningSnapshot, usize), PortError> {
             }
             Some("U") => {
                 let update = parse_update(&fields[1..])?;
-                if apply_update(&mut snapshot, &update)? {
-                    journal_lines += 1;
+                journal_lines += 1;
+                journal_ids.insert(update.outcome_id);
+                if aborted.contains(&update.outcome_id) {
+                    // 已中止候选：原行保留供审计，效果不应用，只把水位推进到该编号。
+                    advance_watermark(&mut snapshot, update.outcome_id)?;
+                } else if apply_update(&mut snapshot, &update)? {
+                    // 计入未压缩行数。
                 }
+            }
+            Some("C") => {
+                // 已在第一遍解析并校验。
             }
             _ => return Err(PortError::Corrupted),
         }
     }
 
+    // 处置记录只能引用已落盘候选；引用未来编号视为损坏（fail-closed）。
+    for record in &dispositions {
+        if record.outcome_id > snapshot.last_outcome_id {
+            return Err(PortError::Corrupted);
+        }
+    }
+
     snapshot.entries.sort_by_key(|entry| entry.key);
-    Ok((snapshot, journal_lines))
+    Ok(ParsedFile {
+        snapshot,
+        journal_lines,
+        journal_ids,
+        dispositions,
+    })
+}
+
+/// 只推进编号水位，不改条目与计数：用于已中止候选（效果撤销、编号不复用）。
+fn advance_watermark(snapshot: &mut LearningSnapshot, outcome_id: u64) -> Result<(), PortError> {
+    if outcome_id == 0 || outcome_id == u64::MAX {
+        return Err(PortError::Corrupted);
+    }
+    if outcome_id <= snapshot.last_outcome_id {
+        return Ok(());
+    }
+    snapshot.last_outcome_id = outcome_id;
+    snapshot.next_outcome_id = outcome_id.checked_add(1).ok_or(PortError::Corrupted)?;
+    Ok(())
+}
+
+fn validate_disposition(record: &LearningDisposition) -> Result<(), PortError> {
+    if record.outcome_id == 0 {
+        return Err(PortError::InvalidTask);
+    }
+    if record.outcome_id == u64::MAX {
+        return Err(PortError::Corrupted);
+    }
+    let expected_key = pack_key(
+        record.action_kind,
+        record.goal_kind,
+        record.threat_bp,
+        record.uncertainty_bp,
+        record.energy_bp,
+        record.maintenance_bp,
+    );
+    if record.threat_bp > BP_MAX
+        || record.uncertainty_bp > BP_MAX
+        || record.energy_bp > BP_MAX
+        || record.maintenance_bp > BP_MAX
+        || record.reward_bp < -REWARD_MAX
+        || record.reward_bp > REWARD_MAX
+        || record.key != expected_key
+    {
+        return Err(PortError::Corrupted);
+    }
+    Ok(())
+}
+
+fn parse_disposition(fields: &[&str]) -> Result<LearningDisposition, PortError> {
+    if fields.len() != 15 {
+        return Err(PortError::Corrupted);
+    }
+    let outcome_id = parse_u64(fields[0])?;
+    let status =
+        LearningDispositionStatus::from_code(parse_u16(fields[1])?).ok_or(PortError::Corrupted)?;
+    let reason =
+        LearningDispositionReason::from_code(parse_u16(fields[2])?).ok_or(PortError::Corrupted)?;
+    let goal_id = parse_u64(fields[3])?;
+    let action_kind = ActionKind::from_code(parse_u16(fields[4])?).ok_or(PortError::Corrupted)?;
+    let goal_kind = parse_goal(fields[5])?;
+    let threat_bp = parse_u16(fields[6])?;
+    let uncertainty_bp = parse_u16(fields[7])?;
+    let energy_bp = parse_u16(fields[8])?;
+    let maintenance_bp = parse_u16(fields[9])?;
+    let reward_bp = parse_i32(fields[10])?;
+    let success = match fields[11] {
+        "1" => true,
+        "0" => false,
+        _ => return Err(PortError::Corrupted),
+    };
+    let key = parse_u32(fields[12])?;
+    let evidence = parse_u64(fields[13])?;
+    let time_ns = parse_u64(fields[14])?;
+    let record = LearningDisposition {
+        outcome_id,
+        status,
+        reason,
+        goal_id,
+        action_kind,
+        goal_kind,
+        threat_bp,
+        uncertainty_bp,
+        energy_bp,
+        maintenance_bp,
+        reward_bp,
+        success,
+        key,
+        evidence,
+        time_ns,
+    };
+    validate_disposition(&record)?;
+    Ok(record)
+}
+
+fn append_disposition_fields(out: &mut String, record: &LearningDisposition) {
+    out.push_str(&record.outcome_id.to_string());
+    push_field(out, record.status.code());
+    push_field(out, record.reason.code());
+    push_field(out, record.goal_id);
+    push_field(out, record.action_kind.code());
+    push_field(
+        out,
+        record
+            .goal_kind
+            .map(GoalKind::code)
+            .unwrap_or(GOAL_NONE_CODE),
+    );
+    push_field(out, record.threat_bp);
+    push_field(out, record.uncertainty_bp);
+    push_field(out, record.energy_bp);
+    push_field(out, record.maintenance_bp);
+    push_field(out, record.reward_bp);
+    push_field(out, u16::from(record.success));
+    push_field(out, record.key);
+    push_field(out, record.evidence);
+    push_field(out, record.time_ns);
 }
 
 fn parse_entry(fields: &[&str]) -> Result<LearningEntryState, PortError> {
@@ -1011,5 +1416,244 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
+    }
+
+    /// 手工拼一条旧格式 `U` 行（key 由四区水位推导，保证 `validate_update` 通过）。
+    fn legacy_update_line(outcome_id: u64) -> String {
+        let key = pack_key(
+            ActionKind::AdvanceGoal,
+            Some(GoalKind::Resource),
+            1_000,
+            2_000,
+            3_000,
+            4_000,
+        );
+        format!(
+            "U,{outcome_id},{},1,0,1000,2000,3000,4000,6000,1,0,5000,5000,1,{key}",
+            outcome_id * 10
+        )
+    }
+
+    /// 与 `build_update` 同一情境的处置记录（key 由四区水位推导）。
+    fn disposition(outcome_id: u64, status: LearningDispositionStatus) -> LearningDisposition {
+        let action_kind = ActionKind::AdvanceGoal;
+        let goal_kind = Some(GoalKind::Resource);
+        let (threat_bp, uncertainty_bp, energy_bp, maintenance_bp) = (1_000, 2_000, 3_000, 4_000);
+        LearningDisposition {
+            outcome_id,
+            status,
+            reason: LearningDispositionReason::CandidateMismatch,
+            goal_id: 1,
+            action_kind,
+            goal_kind,
+            threat_bp,
+            uncertainty_bp,
+            energy_bp,
+            maintenance_bp,
+            reward_bp: 6_000,
+            success: true,
+            key: pack_key(
+                action_kind,
+                goal_kind,
+                threat_bp,
+                uncertainty_bp,
+                energy_bp,
+                maintenance_bp,
+            ),
+            evidence: 42,
+            time_ns: outcome_id * 10,
+        }
+    }
+
+    #[test]
+    fn aborted_candidate_keeps_its_line_but_drops_effect_and_advances_watermark() {
+        let path = temp_path("learning-abort");
+        let mut store = FileLearningStore::new(&path).unwrap();
+        assert!(store.append_learning_update(&build_update(1)).unwrap());
+        assert!(store.append_learning_update(&build_update(2)).unwrap());
+        let before = store.snapshot().unwrap().clone();
+        assert_eq!(before.updates_count, 2);
+
+        // 中止候选 2：效果撤销、水位仍推进到 2、计数回落到 1。
+        assert!(store
+            .append_learning_disposition(&disposition(2, LearningDispositionStatus::Aborted))
+            .unwrap());
+        let after = store.snapshot().unwrap().clone();
+        assert_eq!(after.last_outcome_id, 2, "水位推进到被中止编号");
+        assert_eq!(after.next_outcome_id, 3, "编号不复用");
+        assert_eq!(after.updates_count, 1, "被中止候选不计入成功应用次数");
+        let mut reference = InMemoryLearningStore::new();
+        reference.append_learning_update(&build_update(1)).unwrap();
+        assert_eq!(
+            after.entries,
+            reference.snapshot().unwrap().entries,
+            "中止后条目等于只应用候选 1：被中止候选的效果已撤销"
+        );
+
+        // 原候选行仍在文件里（审计可见），处置行已追加。
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(raw.lines().filter(|line| line.starts_with("U,")).count(), 2);
+        assert_eq!(raw.lines().filter(|line| line.starts_with("C,")).count(), 1);
+
+        // 后续更新使用新编号，不再撞上被中止候选。
+        assert!(store.append_learning_update(&build_update(3)).unwrap());
+        assert_eq!(store.snapshot().unwrap().last_outcome_id, 3);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn aborted_candidate_replays_identically_after_reopen() {
+        let path = temp_path("learning-abort-reopen");
+        let expected = {
+            let mut store = FileLearningStore::new(&path).unwrap();
+            store.append_learning_update(&build_update(1)).unwrap();
+            store.append_learning_update(&build_update(2)).unwrap();
+            store
+                .append_learning_disposition(&disposition(2, LearningDispositionStatus::Aborted))
+                .unwrap();
+            store.append_learning_update(&build_update(3)).unwrap();
+            store.snapshot().unwrap().clone()
+        };
+
+        let reopened = FileLearningStore::new(&path).unwrap();
+        assert_eq!(reopened.snapshot().unwrap(), &expected, "重放语义一致");
+        let records = reopened.learning_dispositions();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].outcome_id, 2);
+        assert_eq!(records[0].status, LearningDispositionStatus::Aborted);
+        assert_eq!(
+            records[0].key,
+            disposition(2, LearningDispositionStatus::Aborted).key
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn in_memory_abort_matches_file_semantics() {
+        let mut store = InMemoryLearningStore::new();
+        store.append_learning_update(&build_update(1)).unwrap();
+        store.append_learning_update(&build_update(2)).unwrap();
+        store
+            .append_learning_disposition(&disposition(2, LearningDispositionStatus::Aborted))
+            .unwrap();
+        let snapshot = store.snapshot().unwrap().clone();
+        assert_eq!(snapshot.last_outcome_id, 2);
+        assert_eq!(snapshot.next_outcome_id, 3);
+        assert_eq!(snapshot.updates_count, 1);
+        assert_eq!(store.learning_dispositions().len(), 1);
+    }
+
+    #[test]
+    fn aborting_a_compacted_candidate_is_rejected() {
+        let path = temp_path("learning-abort-compacted");
+        let mut store = FileLearningStore::new(&path).unwrap();
+        for id in 1..=COMPACT_JOURNAL_LINES {
+            store
+                .append_learning_update(&build_update(id as u64))
+                .unwrap();
+        }
+        // 压缩后 U 行已折叠进条目镜像：候选效果固化，无法撤销。
+        assert_eq!(
+            store.append_learning_disposition(&disposition(1, LearningDispositionStatus::Aborted)),
+            Err(PortError::Capacity)
+        );
+        assert!(store.learning_dispositions().is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn dispositions_are_idempotent_and_bounded() {
+        let mut store = InMemoryLearningStore::new();
+        store.append_learning_update(&build_update(1)).unwrap();
+        let prepared = disposition(1, LearningDispositionStatus::Prepared);
+        assert!(store.append_learning_disposition(&prepared).unwrap());
+        assert!(
+            !store.append_learning_disposition(&prepared).unwrap(),
+            "同编号同状态幂等"
+        );
+        for id in 2..=MAX_LEARNING_DISPOSITIONS as u64 {
+            store
+                .append_learning_disposition(&disposition(id, LearningDispositionStatus::Prepared))
+                .unwrap();
+        }
+        assert_eq!(
+            store.append_learning_disposition(&disposition(
+                MAX_LEARNING_DISPOSITIONS as u64 + 1,
+                LearningDispositionStatus::Prepared
+            )),
+            Err(PortError::Capacity),
+            "达到硬上界后拒绝追加，不静默丢弃"
+        );
+    }
+
+    #[test]
+    fn malformed_disposition_line_is_corrupted() {
+        let path = temp_path("learning-bad-disposition");
+        std::fs::write(
+            &path,
+            format!("{LEARNING_HEADER}\n{}\nC,1,0\n", legacy_update_line(1)),
+        )
+        .unwrap();
+        assert_eq!(
+            FileLearningStore::new(&path).err(),
+            Some(PortError::Corrupted)
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn disposition_referencing_future_outcome_is_corrupted() {
+        let path = temp_path("learning-future-disposition");
+        let mut store = FileLearningStore::new(&path).unwrap();
+        store.append_learning_update(&build_update(1)).unwrap();
+        drop(store);
+        let mut raw = std::fs::read_to_string(&path).unwrap();
+        let key = pack_key(
+            ActionKind::AdvanceGoal,
+            Some(GoalKind::Resource),
+            1_000,
+            2_000,
+            3_000,
+            4_000,
+        );
+        raw.push_str(&format!(
+            "C,9,0,2,1,1,0,1000,2000,3000,4000,6000,1,{key},42,90\n"
+        ));
+        std::fs::write(&path, raw).unwrap();
+        assert_eq!(
+            FileLearningStore::new(&path).err(),
+            Some(PortError::Corrupted)
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn legacy_file_without_dispositions_loads_unchanged() {
+        // 旧文件（无 C 行）→ 新二进制：行为完全不变。
+        let path = temp_path("learning-legacy");
+        std::fs::write(
+            &path,
+            format!("{LEARNING_HEADER}\n{}\n", legacy_update_line(1)),
+        )
+        .unwrap();
+        let store = FileLearningStore::new(&path).unwrap();
+        let snapshot = store.snapshot().unwrap();
+        assert_eq!(snapshot.last_outcome_id, 1);
+        assert_eq!(snapshot.next_outcome_id, 2);
+        assert_eq!(snapshot.updates_count, 1);
+        assert!(store.learning_dispositions().is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn unknown_prefix_still_fails_closed() {
+        // 兼容方向断言：新行类型对旧加载器 fail-closed（同一条未知前缀分支）。
+        let path = temp_path("learning-unknown-prefix");
+        std::fs::write(&path, format!("{LEARNING_HEADER}\nX,1,2,3\n")).unwrap();
+        assert_eq!(
+            FileLearningStore::new(&path).err(),
+            Some(PortError::Corrupted)
+        );
+        let _ = std::fs::remove_file(&path);
     }
 }
