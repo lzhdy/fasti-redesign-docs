@@ -1377,6 +1377,15 @@ mod tests {
     }
 
     #[test]
+    fn file_store_rejects_v3_unknown_memory_kind() {
+        let path = temp_path();
+        std::fs::write(&path, "FASTI-MEMORY-V3,0\n1,1,9,10,5000,101,1,0\n").unwrap();
+        let result = FileMemoryStore::new(&path);
+        assert_eq!(result.err(), Some(PortError::Corrupted));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn file_store_recovers_torn_tail_on_load() {
         let path = temp_path();
         std::fs::write(&path, "FASTI-MEMORY-V2,7\n1,0,1,10,6000\n2,1,1,20,").unwrap();

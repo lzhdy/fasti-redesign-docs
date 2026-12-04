@@ -64,7 +64,9 @@ use crate::sandbox::{
 };
 use crate::scheduler::{LaneId, MultiRateScheduler};
 use crate::self_model::{SelfModel, SelfModelSnapshot, SelfRevisionReason};
-use crate::social_mirror::{MirrorReasonCode, SocialMirrorModel, SocialMirrorSnapshot};
+use crate::social_mirror::{
+    MirrorFaultReason, MirrorReasonCode, SocialMirrorModel, SocialMirrorSnapshot,
+};
 use crate::somatic::{
     SomaticError, SomaticField, SomaticSnapshot, SomaticState, SOMATIC_DAMAGE_STEP,
     SOMATIC_MAINTENANCE_PRESSURE_STEP, SOMATIC_REPAIR_STEP, SOMATIC_SLEEP_PRESSURE_STEP,
@@ -538,7 +540,14 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         let relation_key =
             (u64::from(observer_id) << 16) | u64::from(WorldObserverRole::Other.code());
         let Some(relationship) = self.other_model.relationship_ref(relation_key) else {
-            self.record_social_mirror_fault(evidence_id, observer_id, parent_event_id);
+            self.social_mirror
+                .note_fault(MirrorFaultReason::MissingRelationship);
+            self.record_social_mirror_fault(
+                evidence_id,
+                observer_id,
+                parent_event_id,
+                MirrorFaultReason::MissingRelationship,
+            );
             return false;
         };
         let other_snapshot = self.other_model.snapshot();
@@ -560,7 +569,11 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             &other_snapshot,
             relationship,
         );
-        if recorded {
+        if let Err(reason) = recorded {
+            self.record_social_mirror_fault(evidence_id, observer_id, parent_event_id, reason);
+            return false;
+        }
+        if recorded.is_ok() {
             let reason_code = self
                 .social_mirror
                 .snapshot()
@@ -580,7 +593,6 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             );
             return true;
         }
-        self.record_social_mirror_fault(evidence_id, observer_id, parent_event_id);
         false
     }
 
@@ -602,14 +614,23 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             self.clock.now_ns(),
             fact_continuity,
         );
-        if rolled_back {
+        if let Err(reason) = rolled_back {
+            self.record_social_mirror_fault(evidence_id, 0, parent_event_id, reason);
+            return false;
+        }
+        if rolled_back.is_ok() {
             let snapshot = self.social_mirror.snapshot();
             let Some(proposition) = snapshot.recent_revisions.iter().rev().find(|proposition| {
                 proposition.reason_code == MirrorReasonCode::Rollback.code()
                     && proposition.evidence_id == evidence_id
                     && proposition.parent_event_id == parent_event_id
             }) else {
-                self.record_social_mirror_fault(evidence_id, 0, parent_event_id);
+                self.record_social_mirror_fault(
+                    evidence_id,
+                    0,
+                    parent_event_id,
+                    MirrorFaultReason::UnknownProposition,
+                );
                 return false;
             };
             let relation_key = proposition.source.relation_key;
@@ -624,7 +645,6 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             );
             return true;
         }
-        self.record_social_mirror_fault(evidence_id, 0, parent_event_id);
         false
     }
 
@@ -2088,13 +2108,24 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         self.audit.push(update);
     }
 
-    fn record_social_mirror_fault(&mut self, evidence_id: u64, observer_id: u16, parent_id: u32) {
+    fn record_social_mirror_fault(
+        &mut self,
+        evidence_id: u64,
+        observer_id: u16,
+        parent_id: u32,
+        reason: MirrorFaultReason,
+    ) {
         self.stats.social_mirror_faults += 1;
         let mut fault = self.clock.make_event(
             MODULE_SELF,
             MODULE_AUDIT,
             KIND_AUDIT_FAULT,
-            Payload::new(evidence_id, u64::from(observer_id), u64::from(parent_id), 0),
+            Payload::new(
+                evidence_id,
+                u64::from(observer_id),
+                u64::from(parent_id),
+                u64::from(reason.code()),
+            ),
         );
         if parent_id != 0 {
             fault = fault.with_parent(parent_id);

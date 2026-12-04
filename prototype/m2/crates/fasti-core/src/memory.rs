@@ -607,8 +607,53 @@ mod tests {
 
         for (records, expected) in cases {
             assert_eq!(memory.restore(records), Err(expected));
+            assert_eq!(memory.len(), before.len());
+            assert_eq!(
+                memory.recall(MemoryKind::Episodic, 0, 10),
+                before
+                    .iter()
+                    .filter(|record| record.kind == MemoryKind::Episodic)
+                    .copied()
+                    .collect::<Vec<_>>()
+            );
+            assert!(memory.contains_content(10));
+            assert!(!memory.contains_content(20));
             assert_eq!(memory.replay(0).copied().collect::<Vec<_>>(), before);
         }
+    }
+
+    #[test]
+    fn successful_restore_is_deterministic_across_separate_histories() {
+        let records = vec![
+            MemoryRecord {
+                id: 1,
+                time_ns: 1,
+                kind: MemoryKind::Episodic,
+                content: 10,
+                strength_bp: 5_000,
+                evidence_id: 101,
+                parent_event_id: 11,
+                relation_key: 0,
+            },
+            MemoryRecord {
+                id: 2,
+                time_ns: 2,
+                kind: MemoryKind::Relational,
+                content: 20,
+                strength_bp: 6_000,
+                evidence_id: 102,
+                parent_event_id: 12,
+                relation_key: 77,
+            },
+        ];
+        let mut first = MemoryHistory::new(8);
+        let mut second = MemoryHistory::new(8);
+        assert_eq!(first.restore(records.clone()), Ok(2));
+        assert_eq!(second.restore(records), Ok(2));
+        assert_eq!(
+            first.replay(0).copied().collect::<Vec<_>>(),
+            second.replay(0).copied().collect::<Vec<_>>()
+        );
     }
 
     #[test]

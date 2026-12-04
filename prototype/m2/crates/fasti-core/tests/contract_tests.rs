@@ -581,6 +581,50 @@ fn role_leaves_do_not_hold_social_mirror_writer_or_store_implementations() {
 }
 
 #[test]
+fn decision_context_uses_only_allowed_read_only_references() {
+    let text = source_file("decision.rs");
+    let context_section = section(
+        &text,
+        "pub struct DecisionContext {",
+        "pub struct DecisionPolicy",
+    );
+    for allowed in [
+        "Option<GoalContext>",
+        "LearningHint",
+        "Option<crate::other_model::OtherRelationshipRef>",
+        "Option<crate::social_mirror::SelfMirrorRef>",
+    ] {
+        assert!(
+            context_section.contains(allowed),
+            "DecisionContext must allow {allowed}"
+        );
+    }
+    for forbidden in [
+        "SocialMirrorModel",
+        "SelfModel",
+        "OtherModel",
+        "crate::runtime",
+        "RuntimeSnapshot",
+        "Publisher",
+        "MemoryHistory",
+        "MemoryStorePort",
+        "GoalStorePort",
+        "LearningStorePort",
+        "FileMemoryStore",
+        "InMemoryStore",
+        "record_social_mirror",
+    ] {
+        assert!(
+            !text.contains(forbidden),
+            "decision.rs must not hold mutable entry {forbidden}"
+        );
+    }
+    let production = text.split("#[cfg(test)]").next().unwrap();
+    assert_eq!(production.matches("context.self_mirror").count(), 0);
+    assert_eq!(production.matches("self_mirror:").count(), 1);
+}
+
+#[test]
 fn social_mirror_module_has_no_psychological_label_tokens() {
     let text = source_file("social_mirror.rs");
     for forbidden in [

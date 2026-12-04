@@ -117,6 +117,53 @@ impl MirrorReasonCode {
     }
 }
 
+#[repr(u16)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MirrorFaultReason {
+    InvalidInput = 0,
+    MissingRelationship = 1,
+    MissingEvidence = 2,
+    CapacityRejected = 3,
+    UnknownProposition = 4,
+    RecentEvicted = 5,
+    VersionMismatch = 6,
+    /// Reserved for a future policy that drops an active conflict at the write
+    /// boundary. M37.5 currently holds/counters conflicts instead of dropping them.
+    ConflictRejected = 7,
+}
+
+impl MirrorFaultReason {
+    pub const COUNT: usize = 8;
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::InvalidInput,
+        Self::MissingRelationship,
+        Self::MissingEvidence,
+        Self::CapacityRejected,
+        Self::UnknownProposition,
+        Self::RecentEvicted,
+        Self::VersionMismatch,
+        Self::ConflictRejected,
+    ];
+
+    pub const fn code(self) -> u16 {
+        self as u16
+    }
+
+    pub const fn from_code(code: u16) -> Option<Self> {
+        match code {
+            0 => Some(Self::InvalidInput),
+            1 => Some(Self::MissingRelationship),
+            2 => Some(Self::MissingEvidence),
+            3 => Some(Self::CapacityRejected),
+            4 => Some(Self::UnknownProposition),
+            5 => Some(Self::RecentEvicted),
+            6 => Some(Self::VersionMismatch),
+            7 => Some(Self::ConflictRejected),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MirrorSourceRef {
     pub relation_key: u64,
@@ -177,6 +224,7 @@ pub struct SocialMirrorSnapshot {
     pub held_count: u32,
     pub rejected_count: u32,
     pub conflict_count: u32,
+    pub fault_reason_counts: [u64; MirrorFaultReason::COUNT],
     pub propositions: Vec<MirrorPropositionRef>,
     pub recent_revisions: Vec<MirrorPropositionRef>,
 }
@@ -188,6 +236,8 @@ pub(crate) struct SocialMirrorModel {
     next_proposition_id: u64,
     propositions: BTreeMap<(u16, u64), MirrorPropositionRef>,
     recent_revisions: VecDeque<MirrorPropositionRef>,
+    evicted_revision_ids: VecDeque<u64>,
+    fault_counts: [u64; MirrorFaultReason::COUNT],
 }
 
 impl SocialMirrorModel {
@@ -201,10 +251,22 @@ impl SocialMirrorModel {
         self.next_proposition_id = 0;
         self.propositions.clear();
         self.recent_revisions.clear();
+        self.evicted_revision_ids.clear();
+        self.fault_counts.fill(0);
     }
 
     pub(crate) fn sync_continuity(&mut self, continuity_version: u64) {
         self.continuity_version = self.continuity_version.max(continuity_version);
+    }
+
+    pub(crate) fn note_fault(&mut self, reason: MirrorFaultReason) {
+        self.fault_counts[reason.code() as usize] =
+            self.fault_counts[reason.code() as usize].saturating_add(1);
+    }
+
+    fn reject(&mut self, reason: MirrorFaultReason) -> Result<(), MirrorFaultReason> {
+        self.note_fault(reason);
+        Err(reason)
     }
 
     pub(crate) fn snapshot(&self) -> SocialMirrorSnapshot {
@@ -244,6 +306,7 @@ impl SocialMirrorModel {
             held_count,
             rejected_count,
             conflict_count,
+            fault_reason_counts: self.fault_counts,
             propositions,
             recent_revisions,
         }
@@ -286,9 +349,9 @@ impl SocialMirrorModel {
         fact_continuity_version: u64,
         other_snapshot: &OtherModelSnapshot,
         relationship: OtherRelationshipRef,
-    ) -> bool {
+    ) -> Result<(), MirrorFaultReason> {
         let Some(area) = MirrorTargetArea::from_code(area_code) else {
-            return false;
+            return self.reject(MirrorFaultReason::InvalidInput);
         };
         if observer_id == 0
             || target_ref_key == 0
@@ -296,9 +359,15 @@ impl SocialMirrorModel {
             || direction_bp == 0
             || evidence_id == 0
             || parent_event_id == 0
-            || self.propositions.len() >= MIRROR_MAX_PROPOSITIONS
         {
-            return false;
+            return self.reject(MirrorFaultReason::InvalidInput);
+        }
+
+        let key = (area_code, target_ref_key);
+        if self.propositions.len() >= MIRROR_MAX_PROPOSITIONS
+            && !self.propositions.contains_key(&key)
+        {
+            return self.reject(MirrorFaultReason::CapacityRejected);
         }
 
         let relation_key =
@@ -307,14 +376,14 @@ impl SocialMirrorModel {
             || relationship.last_evidence_id == 0
             || relationship.last_parent_event_id == 0
         {
-            return false;
+            return self.reject(MirrorFaultReason::MissingRelationship);
         }
         if !other_snapshot
             .identities
             .iter()
             .any(|identity| identity.relation_key == relation_key)
         {
-            return false;
+            return self.reject(MirrorFaultReason::MissingRelationship);
         }
 
         let matching_evidence = other_snapshot.recent_evidence.iter().find(|evidence| {
@@ -335,7 +404,7 @@ impl SocialMirrorModel {
             {
                 MirrorSourceGrade::RelationalHistory
             }
-            None => return false,
+            None => return self.reject(MirrorFaultReason::MissingEvidence),
         };
         let countered = relationship.counter_count > 0
             && relationship.counter_count
@@ -405,7 +474,6 @@ impl SocialMirrorModel {
         }
         source_evidence_ids.truncate(MIRROR_MAX_SOURCE_EVIDENCE_REFS);
 
-        let key = (area_code, target_ref_key);
         let prior = self.propositions.get(&key).cloned();
         let mut conflict_code = MirrorConflict::None.code();
         if let Some(prior) = prior.as_ref() {
@@ -467,7 +535,7 @@ impl SocialMirrorModel {
         }
         self.propositions.insert(key, proposition.clone());
         self.push_recent(proposition);
-        true
+        Ok(())
     }
 
     pub(crate) fn rollback_proposition(
@@ -477,9 +545,9 @@ impl SocialMirrorModel {
         parent_event_id: u32,
         now_ns: u64,
         fact_continuity_version: u64,
-    ) -> bool {
+    ) -> Result<(), MirrorFaultReason> {
         if target_proposition_id == 0 || evidence_id == 0 || parent_event_id == 0 {
-            return false;
+            return self.reject(MirrorFaultReason::InvalidInput);
         }
         let Some(target) = self
             .recent_revisions
@@ -488,14 +556,19 @@ impl SocialMirrorModel {
             .find(|proposition| proposition.proposition_id == target_proposition_id)
             .cloned()
         else {
-            return false;
+            let reason = if self.evicted_revision_ids.contains(&target_proposition_id) {
+                MirrorFaultReason::RecentEvicted
+            } else {
+                MirrorFaultReason::UnknownProposition
+            };
+            return self.reject(reason);
         };
         let key = (target.area_code, target.target_ref_key);
         let Some(current) = self.propositions.get(&key).cloned() else {
-            return false;
+            return self.reject(MirrorFaultReason::UnknownProposition);
         };
         if current.proposition_id == target_proposition_id {
-            return false;
+            return self.reject(MirrorFaultReason::VersionMismatch);
         }
 
         self.sync_continuity(fact_continuity_version);
@@ -520,13 +593,20 @@ impl SocialMirrorModel {
         restored.updated_at_ns = now_ns;
         self.propositions.insert(key, restored.clone());
         self.push_recent(restored);
-        true
+        Ok(())
     }
 
     fn push_recent(&mut self, proposition: MirrorPropositionRef) {
         self.recent_revisions.push_back(proposition);
         while self.recent_revisions.len() > MIRROR_MAX_RECENT_REVISIONS {
-            self.recent_revisions.pop_front();
+            if let Some(evicted) = self.recent_revisions.pop_front() {
+                if !self.evicted_revision_ids.contains(&evicted.proposition_id) {
+                    self.evicted_revision_ids.push_back(evicted.proposition_id);
+                }
+                while self.evicted_revision_ids.len() > MIRROR_MAX_RECENT_REVISIONS {
+                    self.evicted_revision_ids.pop_front();
+                }
+            }
         }
     }
 }
@@ -540,12 +620,21 @@ mod tests {
     };
 
     fn relationship(weight: u16, confidence: u16, evidence_count: u32) -> OtherRelationshipRef {
+        relationship_with_counters(weight, confidence, evidence_count, 0)
+    }
+
+    fn relationship_with_counters(
+        weight: u16,
+        confidence: u16,
+        evidence_count: u32,
+        counter_count: u32,
+    ) -> OtherRelationshipRef {
         OtherRelationshipRef {
             relation_key: (7u64 << 16) | u64::from(WorldObserverRole::Other.code()),
             relation_weight_bp: weight,
             confidence_bp: confidence,
             evidence_count,
-            counter_count: 0,
+            counter_count,
             last_evidence_id: 9,
             last_parent_event_id: 8,
         }
@@ -609,7 +698,7 @@ mod tests {
             &other_snapshot(Some(OtherEvidenceLayer::Behavior)),
             relationship(5_000, 5_000, 1),
         );
-        assert!(accepted);
+        assert!(accepted.is_ok());
         let snapshot = model.snapshot();
         assert_eq!(snapshot.continuity_version, 4);
         assert_eq!(snapshot.revision_version, 1);
@@ -643,7 +732,7 @@ mod tests {
             &other_snapshot(Some(OtherEvidenceLayer::Behavior)),
             relationship(2_000, 5_000, 1),
         );
-        assert!(accepted);
+        assert!(accepted.is_ok());
         let snapshot = model.snapshot();
         assert_eq!(snapshot.active_count, 0);
         assert_eq!(snapshot.held_count, 1);
@@ -660,11 +749,28 @@ mod tests {
         let snapshot_data = other_snapshot(Some(OtherEvidenceLayer::Behavior));
         let source = relationship(5_000, 5_000, 6);
         for target in 1..=16u64 {
-            assert!(model.record_proposition(
+            assert!(model
+                .record_proposition(
+                    7,
+                    MirrorTargetArea::CapabilityReference.code(),
+                    target,
+                    10 + target,
+                    250,
+                    9,
+                    8,
+                    10,
+                    4,
+                    &snapshot_data,
+                    source,
+                )
+                .is_ok());
+        }
+        assert_eq!(
+            model.record_proposition(
                 7,
                 MirrorTargetArea::CapabilityReference.code(),
-                target,
-                10 + target,
+                17,
+                27,
                 250,
                 9,
                 8,
@@ -672,38 +778,53 @@ mod tests {
                 4,
                 &snapshot_data,
                 source,
-            ));
-        }
-        assert!(!model.record_proposition(
-            7,
-            MirrorTargetArea::CapabilityReference.code(),
-            17,
-            27,
-            250,
-            9,
-            8,
-            10,
-            4,
-            &snapshot_data,
-            source,
-        ));
+            ),
+            Err(MirrorFaultReason::CapacityRejected)
+        );
         assert_eq!(model.snapshot().propositions.len(), MIRROR_MAX_PROPOSITIONS);
+        assert_eq!(
+            model.snapshot().fault_reason_counts
+                [MirrorFaultReason::CapacityRejected.code() as usize],
+            1
+        );
 
-        let mut bounded = SocialMirrorModel::new();
-        for revision in 1..=33u64 {
-            assert!(bounded.record_proposition(
+        assert!(model
+            .record_proposition(
                 7,
-                MirrorTargetArea::GoalReference.code(),
-                21,
-                10 + revision,
+                MirrorTargetArea::CapabilityReference.code(),
+                1,
+                28,
                 250,
                 9,
                 8,
-                10 + revision,
+                11,
                 4,
                 &snapshot_data,
                 source,
-            ));
+            )
+            .is_ok());
+        let snapshot = model.snapshot();
+        assert_eq!(snapshot.propositions.len(), MIRROR_MAX_PROPOSITIONS);
+        assert_eq!(snapshot.propositions[0].target_ref_key, 1);
+        assert_eq!(snapshot.propositions[0].content_token, 28);
+
+        let mut bounded = SocialMirrorModel::new();
+        for revision in 1..=33u64 {
+            assert!(bounded
+                .record_proposition(
+                    7,
+                    MirrorTargetArea::GoalReference.code(),
+                    21,
+                    10 + revision,
+                    250,
+                    9,
+                    8,
+                    10 + revision,
+                    4,
+                    &snapshot_data,
+                    source,
+                )
+                .is_ok());
         }
         let snapshot = bounded.snapshot();
         assert_eq!(snapshot.revision_version, 33);
@@ -715,33 +836,37 @@ mod tests {
         let mut model = SocialMirrorModel::new();
         let snapshot_data = other_snapshot(Some(OtherEvidenceLayer::Behavior));
         let source = relationship(5_000, 5_000, 6);
-        assert!(model.record_proposition(
-            7,
-            MirrorTargetArea::CapabilityReference.code(),
-            21,
-            11,
-            250,
-            9,
-            8,
-            10,
-            4,
-            &snapshot_data,
-            source,
-        ));
+        assert!(model
+            .record_proposition(
+                7,
+                MirrorTargetArea::CapabilityReference.code(),
+                21,
+                11,
+                250,
+                9,
+                8,
+                10,
+                4,
+                &snapshot_data,
+                source,
+            )
+            .is_ok());
         let first_id = model.snapshot().propositions[0].proposition_id;
-        assert!(model.record_proposition(
-            7,
-            MirrorTargetArea::CapabilityReference.code(),
-            21,
-            12,
-            -250,
-            9,
-            8,
-            11,
-            4,
-            &snapshot_data,
-            source,
-        ));
+        assert!(model
+            .record_proposition(
+                7,
+                MirrorTargetArea::CapabilityReference.code(),
+                21,
+                12,
+                -250,
+                9,
+                8,
+                11,
+                4,
+                &snapshot_data,
+                source,
+            )
+            .is_ok());
 
         let conflicted = model.snapshot();
         assert_eq!(conflicted.conflict_count, 1);
@@ -766,7 +891,7 @@ mod tests {
             MirrorDisposition::PartialAccepted.code()
         );
 
-        assert!(model.rollback_proposition(first_id, 10, 8, 12, 4));
+        assert!(model.rollback_proposition(first_id, 10, 8, 12, 4).is_ok());
         let rolled_back = model.snapshot();
         assert_eq!(rolled_back.propositions.len(), 1);
         assert_eq!(
@@ -788,7 +913,33 @@ mod tests {
     #[test]
     fn rebuild_clears_revision_layer_and_retains_fact_continuity() {
         let mut model = SocialMirrorModel::new();
-        assert!(model.record_proposition(
+        assert!(model
+            .record_proposition(
+                7,
+                MirrorTargetArea::CapabilityReference.code(),
+                21,
+                11,
+                250,
+                9,
+                8,
+                10,
+                4,
+                &other_snapshot(Some(OtherEvidenceLayer::Behavior)),
+                relationship(5_000, 5_000, 1),
+            )
+            .is_ok());
+        model.rebuild(7);
+        let snapshot = model.snapshot();
+        assert_eq!(snapshot.continuity_version, 7);
+        assert_eq!(snapshot.revision_version, 0);
+        assert!(snapshot.propositions.is_empty());
+        assert!(snapshot.recent_revisions.is_empty());
+    }
+
+    #[test]
+    fn accepted_disposition_is_reachable_without_lowering_thresholds() {
+        let mut model = SocialMirrorModel::new();
+        let result = model.record_proposition(
             7,
             MirrorTargetArea::CapabilityReference.code(),
             21,
@@ -799,13 +950,118 @@ mod tests {
             10,
             4,
             &other_snapshot(Some(OtherEvidenceLayer::Behavior)),
-            relationship(5_000, 5_000, 1),
-        ));
-        model.rebuild(7);
+            relationship_with_counters(5_000, 5_000, 3, 1),
+        );
+        assert!(result.is_ok());
         let snapshot = model.snapshot();
-        assert_eq!(snapshot.continuity_version, 7);
-        assert_eq!(snapshot.revision_version, 0);
-        assert!(snapshot.propositions.is_empty());
-        assert!(snapshot.recent_revisions.is_empty());
+        assert_eq!(
+            snapshot.propositions[0].disposition_code,
+            MirrorDisposition::Accepted.code()
+        );
+        assert_eq!(snapshot.propositions[0].bias_flag_mask, 0);
+        assert_eq!(
+            snapshot.propositions[0].reason_code,
+            MirrorReasonCode::DirectCandidate.code()
+        );
+        assert_eq!(snapshot.active_count, 1);
+    }
+
+    #[test]
+    fn invalid_input_and_rollback_faults_are_distinguishable() {
+        let mut model = SocialMirrorModel::new();
+        let snapshot_data = other_snapshot(Some(OtherEvidenceLayer::Behavior));
+        let source = relationship(5_000, 5_000, 6);
+
+        assert_eq!(
+            model.record_proposition(7, 99, 21, 11, 250, 9, 8, 10, 4, &snapshot_data, source,),
+            Err(MirrorFaultReason::InvalidInput)
+        );
+        assert!(model
+            .record_proposition(
+                7,
+                MirrorTargetArea::CapabilityReference.code(),
+                21,
+                11,
+                250,
+                9,
+                8,
+                10,
+                4,
+                &snapshot_data,
+                source,
+            )
+            .is_ok());
+        let current_id = model.snapshot().propositions[0].proposition_id;
+        assert_eq!(
+            model.rollback_proposition(999, 10, 8, 11, 4),
+            Err(MirrorFaultReason::UnknownProposition)
+        );
+        assert_eq!(
+            model.rollback_proposition(current_id, 10, 8, 11, 4),
+            Err(MirrorFaultReason::VersionMismatch)
+        );
+        let snapshot = model.snapshot();
+        assert_eq!(
+            snapshot.fault_reason_counts[MirrorFaultReason::InvalidInput.code() as usize],
+            1
+        );
+        assert_eq!(
+            snapshot.fault_reason_counts[MirrorFaultReason::UnknownProposition.code() as usize],
+            1
+        );
+        assert_eq!(
+            snapshot.fault_reason_counts[MirrorFaultReason::VersionMismatch.code() as usize],
+            1
+        );
+    }
+
+    #[test]
+    fn evicted_recent_revision_reports_distinct_rollback_fault() {
+        let mut model = SocialMirrorModel::new();
+        let snapshot_data = other_snapshot(Some(OtherEvidenceLayer::Behavior));
+        let source = relationship(5_000, 5_000, 6);
+        for revision in 1..=18u64 {
+            assert!(model
+                .record_proposition(
+                    7,
+                    MirrorTargetArea::GoalReference.code(),
+                    21,
+                    10 + revision,
+                    250,
+                    9,
+                    8,
+                    10 + revision,
+                    4,
+                    &snapshot_data,
+                    source,
+                )
+                .is_ok());
+        }
+        assert_eq!(
+            model.snapshot().recent_revisions.len(),
+            MIRROR_MAX_RECENT_REVISIONS
+        );
+        assert!(model.evicted_revision_ids.contains(&1));
+        assert_eq!(
+            model.rollback_proposition(1, 10, 8, 30, 4),
+            Err(MirrorFaultReason::RecentEvicted)
+        );
+        assert_eq!(
+            model.snapshot().fault_reason_counts[MirrorFaultReason::RecentEvicted.code() as usize],
+            1
+        );
+    }
+
+    #[test]
+    fn fault_reason_code_mapping_is_closed() {
+        assert_eq!(MirrorFaultReason::ALL.len(), MirrorFaultReason::COUNT);
+        for reason in MirrorFaultReason::ALL {
+            let code = reason.code();
+            assert_eq!(MirrorFaultReason::from_code(code), Some(reason));
+        }
+        assert_eq!(
+            MirrorFaultReason::from_code(MirrorFaultReason::COUNT as u16),
+            None
+        );
     }
 }

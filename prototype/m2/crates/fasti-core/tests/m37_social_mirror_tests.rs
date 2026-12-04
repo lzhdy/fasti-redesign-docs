@@ -3,9 +3,10 @@
 //! 这里只验证确定性来源引用、候选修订视图和审计因果；不生成读心、人格、声誉或身份结论。
 
 use fasti_core::{
-    FileMemoryStore, MemoryKind, MirrorBiasFlag, MirrorConflict, MirrorDisposition,
-    MirrorReasonCode, MirrorSourceGrade, MirrorTargetArea, Runtime, WorldInputRequest,
-    KIND_AUDIT_FAULT, KIND_SELF_MIRROR_QUERIED, KIND_SELF_MIRROR_UPDATED,
+    FileMemoryStore, MaintenanceOutcome, MemoryKind, MemoryRecord, MemoryStorePort, MirrorBiasFlag,
+    MirrorConflict, MirrorDisposition, MirrorFaultReason, MirrorReasonCode, MirrorSourceGrade,
+    MirrorTargetArea, PortError, Runtime, WorldInputRequest, KIND_AUDIT_FAULT,
+    KIND_SELF_MIRROR_QUERIED, KIND_SELF_MIRROR_UPDATED, MIRROR_MAX_PROPOSITIONS,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -116,10 +117,20 @@ fn missing_other_identity_is_rejected_and_audited_as_fault() {
     assert!(!accepted);
     assert!(runtime.social_mirror_snapshot().propositions.is_empty());
     assert_eq!(runtime.stats().social_mirror_faults, 1);
-    assert!(runtime
+    let fault = runtime
         .audit()
         .iter()
-        .any(|audit_event| audit_event.kind == KIND_AUDIT_FAULT));
+        .find(|audit_event| audit_event.kind == KIND_AUDIT_FAULT)
+        .expect("social mirror fault audit event");
+    assert_eq!(
+        fault.payload.word(3),
+        u64::from(MirrorFaultReason::MissingRelationship.code())
+    );
+    assert_eq!(
+        runtime.social_mirror_snapshot().fault_reason_counts
+            [MirrorFaultReason::MissingRelationship.code() as usize],
+        1
+    );
 }
 
 #[test]
@@ -153,6 +164,90 @@ fn countered_other_source_records_rejected_candidate_without_write_fault() {
         MirrorSourceGrade::Unverified.code()
     );
     assert_eq!(runtime.stats().social_mirror_faults, 0);
+}
+
+#[test]
+fn accepted_mirror_candidate_is_reachable_and_audited_with_version_chain() {
+    let mut runtime = Runtime::new(32, 256, 32);
+    let evidence_id = seed_other_behavior(&mut runtime, 23, 7);
+    assert!(runtime.record_other_counter(23, 608, evidence_id));
+
+    assert!(runtime.record_social_mirror(
+        23,
+        MirrorTargetArea::CapabilityReference.code(),
+        21,
+        700,
+        250,
+        u64::from(evidence_id),
+        evidence_id,
+    ));
+    let snapshot = runtime.social_mirror_snapshot();
+    assert_eq!(
+        snapshot.propositions[0].disposition_code,
+        MirrorDisposition::Accepted.code()
+    );
+    assert_eq!(snapshot.propositions[0].version, 1);
+    assert_eq!(snapshot.propositions[0].prior_version, 0);
+    assert_eq!(snapshot.propositions[0].bias_flag_mask, 0);
+    assert_eq!(snapshot.active_count, 1);
+    assert!(runtime
+        .audit()
+        .iter()
+        .any(|event| event.kind == KIND_SELF_MIRROR_UPDATED));
+}
+
+#[test]
+fn full_capacity_rejects_new_key_but_allows_existing_key_revision() {
+    let mut runtime = Runtime::new(32, 256, 32);
+    let evidence_id = seed_other_behavior(&mut runtime, 23, 7);
+    assert!(runtime.record_other_counter(23, 608, evidence_id));
+
+    for target in 1..=MIRROR_MAX_PROPOSITIONS as u64 {
+        assert!(runtime.record_social_mirror(
+            23,
+            MirrorTargetArea::CapabilityReference.code(),
+            target,
+            700 + target,
+            250,
+            u64::from(evidence_id),
+            evidence_id,
+        ));
+    }
+    assert!(!runtime.record_social_mirror(
+        23,
+        MirrorTargetArea::CapabilityReference.code(),
+        99,
+        800,
+        250,
+        u64::from(evidence_id),
+        evidence_id,
+    ));
+    let audit_events: Vec<_> = runtime.audit().iter().collect();
+    let fault = audit_events
+        .iter()
+        .rev()
+        .find(|event| event.kind == KIND_AUDIT_FAULT)
+        .unwrap();
+    assert_eq!(
+        fault.payload.word(3),
+        u64::from(MirrorFaultReason::CapacityRejected.code())
+    );
+
+    assert!(runtime.record_social_mirror(
+        23,
+        MirrorTargetArea::CapabilityReference.code(),
+        1,
+        801,
+        250,
+        u64::from(evidence_id),
+        evidence_id,
+    ));
+    let snapshot = runtime.social_mirror_snapshot();
+    assert_eq!(snapshot.propositions.len(), MIRROR_MAX_PROPOSITIONS);
+    assert_eq!(snapshot.propositions[0].content_token, 801);
+    assert_eq!(snapshot.propositions[0].version, 17);
+    assert_eq!(snapshot.recent_revisions.len(), 18);
+    assert!(snapshot.recent_revisions.len() <= 32);
 }
 
 #[test]
@@ -356,6 +451,19 @@ fn invalid_rollback_requests_are_rejected_and_audited() {
     assert!(!runtime.rollback_social_mirror(999, u64::from(evidence_id), evidence_id));
     assert!(!runtime.rollback_social_mirror(0, u64::from(evidence_id), evidence_id));
     assert_eq!(runtime.stats().social_mirror_faults, 2);
+    let fault_codes: Vec<u64> = runtime
+        .audit()
+        .iter()
+        .filter(|event| event.kind == KIND_AUDIT_FAULT)
+        .map(|event| event.payload.word(3))
+        .collect();
+    assert_eq!(
+        fault_codes,
+        vec![
+            u64::from(MirrorFaultReason::UnknownProposition.code()),
+            u64::from(MirrorFaultReason::InvalidInput.code()),
+        ]
+    );
     assert!(runtime.social_mirror_snapshot().propositions.is_empty());
 }
 
@@ -556,4 +664,77 @@ fn active_mirror_context_does_not_write_decision_ledgers_during_pump() {
     );
     assert_eq!(runtime.self_model_snapshot(), self_before);
     assert_eq!(runtime.other_model_snapshot(), other_before);
+}
+
+struct InvalidRestoreStore;
+
+impl MemoryStorePort for InvalidRestoreStore {
+    fn write(&mut self, _record: MemoryRecord) -> Result<(), PortError> {
+        Ok(())
+    }
+
+    fn recall(
+        &self,
+        _kind: MemoryKind,
+        _since_ns: u64,
+        _limit: usize,
+    ) -> Result<Vec<MemoryRecord>, PortError> {
+        Ok(Vec::new())
+    }
+
+    fn replay(&self, _since_ns: u64) -> Result<Vec<MemoryRecord>, PortError> {
+        Ok(vec![MemoryRecord {
+            id: 1,
+            time_ns: 1,
+            kind: MemoryKind::Episodic,
+            content: 999,
+            strength_bp: 10_001,
+            evidence_id: 1,
+            parent_event_id: 1,
+            relation_key: 0,
+        }])
+    }
+
+    fn consolidate(&mut self, _task_id: u64) -> Result<MaintenanceOutcome, PortError> {
+        Ok(MaintenanceOutcome {
+            task_id: 1,
+            duplicate: false,
+            records: 0,
+        })
+    }
+
+    fn len(&self) -> usize {
+        0
+    }
+}
+
+#[test]
+fn failed_restore_keeps_hot_memory_and_social_mirror_revision_layer() {
+    let mut runtime = Runtime::with_store(32, 256, 32, InvalidRestoreStore);
+    let event = runtime
+        .inject_world_envelope(WorldInputRequest::other(23, 0.0, 602, 77))
+        .unwrap();
+    runtime.pump();
+    assert!(runtime.record_social_mirror(
+        23,
+        MirrorTargetArea::CapabilityReference.code(),
+        21,
+        700,
+        250,
+        u64::from(event.id),
+        event.id,
+    ));
+
+    let memory_len_before = runtime.snapshot().memory_len;
+    let memory_before = runtime.recall_memory(MemoryKind::Episodic, 0, 32);
+    let mirror_before = runtime.social_mirror_snapshot();
+    assert_eq!(runtime.restore_memory(), Err(PortError::Corrupted));
+    assert_eq!(runtime.snapshot().memory_len, memory_len_before);
+    assert_eq!(
+        runtime.recall_memory(MemoryKind::Episodic, 0, 32),
+        memory_before
+    );
+    assert_eq!(runtime.social_mirror_snapshot(), mirror_before);
+    assert_eq!(runtime.stats().memory_restore_failures, 1);
+    assert_eq!(runtime.stats().social_mirror_faults, 0);
 }

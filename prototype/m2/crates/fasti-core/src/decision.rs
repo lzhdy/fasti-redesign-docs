@@ -40,6 +40,16 @@ pub enum LedgerKind {
 
 impl LedgerKind {
     pub const COUNT: usize = 8;
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::Goal,
+        Self::Information,
+        Self::Capability,
+        Self::Maintenance,
+        Self::Relationship,
+        Self::Consistency,
+        Self::RiskCost,
+        Self::ResourceCost,
+    ];
 
     pub const fn code(self) -> u16 {
         self as u16
@@ -179,16 +189,7 @@ impl ValueLedgers {
 
     pub fn dominates(self, other: Self) -> bool {
         let mut strictly_better = false;
-        for kind in [
-            LedgerKind::Goal,
-            LedgerKind::Information,
-            LedgerKind::Capability,
-            LedgerKind::Maintenance,
-            LedgerKind::Relationship,
-            LedgerKind::Consistency,
-            LedgerKind::RiskCost,
-            LedgerKind::ResourceCost,
-        ] {
+        for kind in LedgerKind::ALL {
             let left = self.get(kind);
             let right = other.get(kind);
             let left_better = if kind.is_cost() {
@@ -2078,5 +2079,38 @@ mod tests {
         assert_eq!(outcome.disposition, DecisionDisposition::Execute);
         assert_eq!(outcome.plan.first_kind(), Some(ActionKind::MitigateThreat));
         assert_eq!(outcome.plan.steps[0].option.goal_id, Some(1));
+    }
+
+    #[test]
+    fn ledger_kind_all_matches_closed_code_mapping() {
+        assert_eq!(LedgerKind::ALL.len(), LedgerKind::COUNT);
+        for (code, kind) in LedgerKind::ALL.iter().enumerate() {
+            assert_eq!(kind.code(), code as u16);
+            assert_eq!(LedgerKind::from_code(code as u16), Some(*kind));
+        }
+        assert_eq!(LedgerKind::from_code(LedgerKind::COUNT as u16), None);
+    }
+
+    #[test]
+    fn self_mirror_reference_does_not_change_options_or_safety_thresholds() {
+        let engine = DecisionEngine::default();
+        let state = PlanState::with_energy(10_000);
+        let without_mirror = engine.generate(context(state), 1);
+        let mut with_mirror = context(state);
+        with_mirror.self_mirror = Some(crate::social_mirror::SelfMirrorRef {
+            revision_version: 3,
+            proposition_id: 7,
+            area_code: crate::social_mirror::MirrorTargetArea::CapabilityReference.code(),
+            target_ref_key: 21,
+            disposition_code: crate::social_mirror::MirrorDisposition::Accepted.code(),
+            conflict_code: crate::social_mirror::MirrorConflict::None.code(),
+            bias_flag_mask: 0,
+            source_grade_code: crate::social_mirror::MirrorSourceGrade::DirectObserved.code(),
+            source_weight_bp: 10_000,
+            confidence_bp: 10_000,
+            evidence_id: 9,
+            parent_event_id: 8,
+        });
+        assert_eq!(engine.generate(with_mirror, 1), without_mirror);
     }
 }
