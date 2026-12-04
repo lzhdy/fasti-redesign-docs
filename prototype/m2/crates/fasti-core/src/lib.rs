@@ -92,15 +92,20 @@ pub use growth_registry::{
     MIN_SLOW_WINDOWED_SAMPLES,
 };
 pub use identity_ownership::{
-    IdentityEventType, IdentityOwnershipRegistry, IdentityOwnershipSnapshot, IdentityRegistryError,
-    IdentityScopeCode, IdentityUnderstandingReceipt, IdentityValueKind, IdentityValueRecord,
+    IdentityConflict, IdentityConflictKind, IdentityConflictOpenRequest,
+    IdentityConflictResolution, IdentityConflictResolveRequest, IdentityEventType,
+    IdentityOwnershipEvent, IdentityOwnershipRegistry, IdentityOwnershipSnapshot,
+    IdentityRegistryError, IdentityReviewReason, IdentityScopeCode, IdentityTransitionRequest,
+    IdentityUnderstandingReceipt, IdentityValueKind, IdentityValueRecord,
     IdentityValueRegistrationRequest, IdentityValueStatus, IdentityVersionBundle,
-    IDENTITY_EVENT_TYPE_COUNT, IDENTITY_LEDGER_SCHEMA_VERSION, IDENTITY_SCOPE_COUNT,
-    IDENTITY_VALUE_KIND_COUNT, IDENTITY_VALUE_STATUS_COUNT, MAX_IDENTITY_CONFLICTS,
-    MAX_IDENTITY_DECISION_REFS, MAX_IDENTITY_EVENTS, MAX_IDENTITY_EVIDENCE_REFS,
-    MAX_IDENTITY_FACT_REFS_PER_NARRATIVE, MAX_IDENTITY_MIGRATION_REVIEWS,
-    MAX_IDENTITY_NARRATIVE_VERSIONS, MAX_IDENTITY_RECEIPT_TEXT_BYTES, MAX_IDENTITY_VALUES,
-    MAX_IDENTITY_VALUE_REFS_PER_NARRATIVE,
+    IDENTITY_CONFLICT_CODE_NONE, IDENTITY_CONFLICT_KIND_COUNT, IDENTITY_CONFLICT_RESOLUTION_COUNT,
+    IDENTITY_EVENT_TYPE_COUNT, IDENTITY_LEDGER_SCHEMA_VERSION, IDENTITY_REVIEW_REASON_COUNT,
+    IDENTITY_SCOPE_COUNT, IDENTITY_VALUE_KIND_COUNT, IDENTITY_VALUE_STATUS_COUNT,
+    MAX_IDENTITY_ALTERNATIVE_CODE, MAX_IDENTITY_CONFLICTS, MAX_IDENTITY_DECISION_REFS,
+    MAX_IDENTITY_EVENTS, MAX_IDENTITY_EVIDENCE_REFS, MAX_IDENTITY_FACT_REFS_PER_NARRATIVE,
+    MAX_IDENTITY_MIGRATION_REVIEWS, MAX_IDENTITY_NARRATIVE_VERSIONS,
+    MAX_IDENTITY_RECEIPT_TEXT_BYTES, MAX_IDENTITY_VALUES, MAX_IDENTITY_VALUE_REFS_PER_NARRATIVE,
+    MIN_IDENTITY_STABLE_SUPPORT_EVIDENCE,
 };
 pub use l6_coordinator::{
     L6CallBudget, L6CallDecision, L6CallReport, L6CircuitState, L6DegradationPosture,
