@@ -1,8 +1,8 @@
 # 组件注册表（component-registry.md）
 
-- 基线日期：2026-12-03
-- 前置基线：`e0b3ab9db6156aa2aac80765cec4ff9ffced27a4`
-- 对应正本：`docs/architecture-design-spec.md`
+- 基线日期：2026-12-04
+- 前置基线：`ff7b640ea9638bcd53dc4bc045e86c7c5915acf5`
+- 对应正本：`docs/architecture-design-spec.md`（v0.43 起跨卷引用优先使用稳定条款 ID）
 - 性质：本注册表是**角色/契约/能力覆盖表**，不是脑区一一解剖映射表；一个角色可由组件、协议、字段或虚拟角色承载（正本 `:37`）。
 - 验收读数：每个里程碑收口必须同时更新本表对应行，并跑通 verify/测试/基准。
 
@@ -17,13 +17,13 @@
 
 > 计数纪律：行状态以本表入库证据为准；不允许把“有字段/有枚举”直接升为 ✅，也不允许把代理实现说成完整语义承载。
 
-## 2. 基线计数（M35 收口后）
+## 2. 基线计数（M37 收口后；v0.43 评审闭环口径）
 
 | 状态 | 数量 | 角色 |
 | --- | ---: | --- |
 | ✅ 实物 | 3 | Maintenance、AuditObserver、WorldBoundary（当前限定为进程内确定性内存边界） |
 | 🟡 代理/部分 | 6 | SomaticState、NeuralPlane、BrainRoles（含 M35 最小自我快照、M36 他者派生视图与 M37 社会镜映修订层子角色）、EndocrinePlane、MemoryHistory、Motivation |
-| ❌ 空白 | 0 | 无；最小角色均已有工程载体或契约位，但多数仍是代理/部分承载 |
+| ❌ 空白 | 0 | 本表统计范围仅限 M26–M37 最小脑角色/内部角色；最小角色均已有工程载体或契约位，但多数仍是代理/部分承载。语言控制是独立控制面，不在本计数表内，下文 3.1 仍标 ❌，不得据此宣称全系统无空白 |
 | 🔌 行级占位 | 1 | SelfSocialPort 外部他者/关系适配器仍为占位；Runtime 内部已由 M36 `OtherModel` 承载身份/关系证据、M37 `SocialMirrorModel` 承载候选修订与回滚，不代表外部社交端口、关系传记或完整社会认知已落地 |
 
 M37 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace --no-fail-fast -- --test-threads=1` 和 `cargo build --workspace --all-targets`，共 381 项测试、0 失败、0 跳过。M37 社会镜映证据集中在 `prototype/m2/crates/fasti-core/src/social_mirror.rs`、`runtime.rs`、`event.rs`、`decision.rs`、`prototype/m2/crates/fasti-core/tests/m37_social_mirror_tests.rs` 与 `contract_tests.rs`；M36 他者证据、M35 自我快照、M34 分层记忆和既有安全门测试继续保留。M37 不接 LLM、向量库、embedding、话语解析、外部账号、社会镜映磁盘家族或身份叙事；BrainRoles/MemoryHistory 仍为 🟡，因为外部社交适配器、自传版本链、话语证据、Projection/Stereotype 主动检测和长期关系反馈行为尚未实现。
@@ -96,7 +96,7 @@ M37 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo che
 | 自我模型 | 🟡 | M35 新增内部 `SelfModel` 与只读 `SelfModelSnapshot`：Runtime 是唯一写入口，快照含当前动作、Active/Suspended goal 引用、LearningLedger 能力情境引用、Episodic/Procedural 经验引用、连续性/修订版本、原因码、证据 ID 和父事件；`self_model.rs:65-89`、`runtime.rs:406-425`、`:1772-1812` | 尚无自传离线汇编、身份核心保护、跨进程修订日志、自我校准权重；快照不进入决策价值账本，不输出人格/情绪/自尊/身份核心结论 |
 | 他者模型 | 🟡 | M36 新增内部 `OtherModel` 与只读 `OtherModelSnapshot`：Runtime 是唯一写入口，按稳定 `relation_key` 归并 Other 行为证据、Observation 假设、支持/反例计数、置信度和关系权重；`other_model.rs:6-114`、`:168-337`；Runtime 暴露 `other_model_snapshot/query_other_model/record_other_counter`，重建从 Relational 记忆取证据：`runtime.rs:432-495`、`:1858-1906`；事件码 `MODULE_OTHER=16`、`KIND_OTHER_MODEL_UPDATED=44`、`KIND_OTHER_MODEL_QUERIED=45`：`event.rs:18`、`:63-64` | 只有 Behavior/Observation 落地；Belief/Desire/Intention/Emotion 为空假设槽位，反例修订不持久化到 Relational，外部 `SelfSocialPort` 仍是占位；缺完整话语证据、共享意图、误解修复和外部社交适配，不形成读心结论、声誉排名或信任/亲近标签 |
 | 社会镜映 | 🟡 | M37 新增内部 `SocialMirrorModel` 与只读 `SocialMirrorSnapshot/SelfMirrorRef`：候选必须核验 Other 身份和证据链，按来源等级、权重、置信度和偏差 mask 得到确定性处置；同 key 冲突保留双方，回滚生成新 revision，Runtime 暴露 snapshot/query/record/rollback/rebuild；事件码复用 `MODULE_SELF=15`，新增 `KIND_SELF_MIRROR_UPDATED=46`、`KIND_SELF_MIRROR_QUERIED=47` | 只实现进程内候选修订层，不新增磁盘 DTO/文件家族，重启后候选链清空；DecisionEngine 不消费该字段调整价值或安全门；Projection/Stereotype 不自动触发，外部 `SelfSocialPort` 仍占位；不输出人格、情绪、信任、亲近、声誉、自尊、自我意识或读心结论 |
-| 语言控制 | ❌ | 当前无语言控制对象、意图信封或语言权限协议 | 待 M41，前置依赖边界、自我、他者和适配器 |
+| 语言控制 | ❌ | 当前无语言控制对象、意图信封或语言权限协议；该项属于独立语言控制面，不计入 §2 的 M26–M37 最小脑角色“空白 0”统计 | 待 M40 冻结 L6 ModelPort/候选协议，M41 落语言控制；前置依赖边界、自我、他者和适配器 |
 
 - 测试口径：角色可由同一实现承载，但契约不得合并到无法独立测试和替换；替换脑角色实现不改变端口契约。
 - 下一里程碑：M38 用最小个体集成场景串联自我、他者与社会镜映引用；语言控制仍待 M41，前置依赖边界、自我/他者引用和适配器。
