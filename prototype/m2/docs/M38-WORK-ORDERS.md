@@ -346,3 +346,113 @@ PR 阻断门禁 `.github/workflows/ci.yml` 在 push/PR 到 `main` 时运行，�
 - MemoryRecord 保持 V3 八字段、MemoryWriteRequest 保持七字段；本次只更新落后的 Python 自测夹具。
 - 活性、fault、trace hash 和 benchmark 都是工程遥测/可重放证据，不输出心理标签、人格结论、关系历史定论、自我意识宣称或伪造生物机制。
 - M38.6 继续实施 1800 秒 soak、命令/环境/commit hash 记录和基准 JSON/artifact 归档；M38.7 再统一回写运维手册、文档矩阵和组件注册表。
+
+## 10. M38.6 收口记录（2026-12-04）
+
+### 10.1 实施结论
+
+M38.6 已完成并推送，工程侧共三个提交，最终远端 HEAD 为 `4894bb9df8207839bee1eb3d0aeaa9def8a01617`，提交信息 `ci: use workspace-relative soak artifact path`：
+
+1. `46efae71ff50b876710d1d0ad964b03a4ca93483`，提交信息 `ci: archive 1800 second soak evidence`，新增 `scripts/soak.sh` 和 Release Gate artifact upload；
+2. `bf3db6eb042fe96aae6b0a3c386461f13a86447f`，提交信息 `ci: scope soak artifact path to runner job`，第一次修正 artifact 路径作用域；
+3. `4894bb9df8207839bee1eb3d0aeaa9def8a01617`，提交信息 `ci: use workspace-relative soak artifact path`，改为静态工作区相对路径并通过手动 dispatch 校验。
+
+大白话：M38.6 把“真跑 30 分钟”和“同一逻辑脚本不睡觉得快速重放”做成一条固定命令。前者证明墙钟长稳和平台抖动可见，后者证明睡眠本身不进入语义状态；两份报告再由脚本逐项比对，并把命令、环境、commit、文件字节数和 SHA-256 一起归档到 GitHub Artifact。
+
+### 10.2 soak 脚本与证据清单
+
+`prototype/m2/scripts/soak.sh` 默认参数固定为：
+
+- `duration-sec=1800`、`tick-ms=100`，即 18,000 个逻辑 tick；
+- `restart-sec=300`、`decision-ms=1000`、`goal-cooldown-sec=45`、`progress-sec=60`；
+- realtime run 使用 `--duration-sec 1800`，按真实 sleep 跑满 1800 秒；
+- deterministic replay 使用 `--ticks 18000`，不睡眠快速执行同一逻辑脚本；
+- 两类运行分别使用独立 state 目录，保留既有 `goals.fasti`、`learning.fasti`、`memory.fasti`，不新增磁盘 DTO 或文件家族。
+
+脚本内嵌 Python 校验器硬断言：
+
+1. 两份报告均 `passed=true` 且 tick 数等于 18,000；
+2. `lost_goals=0`、`duplicate_completions=0`、`completed_goals>0`；
+3. self/other/social 三类模型 fault、audit fault、三类存储 failure、safety denial 均为 0；
+4. `max_progress_gap_ticks <= max_allowed_progress_gap_ticks`；
+5. realtime 与 deterministic 的语义字段、最终 zones 和 `trace_hash` 完全一致；
+6. `manifest.json` 记录 UTC 时间、git commit、tick 参数、两条完整复现命令、Rust/Cargo/uname/Python/平台信息，以及归档文件字节数和 SHA-256。
+
+最终 artifact 包含 10 个证据文件：2 份 JSON 报告、2 份 stderr 日志、两个 state 目录各 3 份持久状态文件；`manifest.json` 在写入自身前枚举这 10 个文件。
+
+### 10.3 活性口径与短测边界
+
+脚本最初把 `stalled_windows == 0` 误设为硬断言。默认 18,000 tick 预跑显示 `stalled_windows=54`，但 `max_progress_gap_ticks=69`，显著小于允许阈值 500，且 Rust `finish()` 的通过条件是最大无进展间隔不得超过 `max_allowed_progress_gap_ticks`，并非要求停滞窗口数量为 0。
+
+因此 M38.6 删除 `stalled_windows == 0` 断言，保留 `max_progress_gap_ticks <= max_allowed_progress_gap_ticks`，并把 stalled window 数量作为观测证据保留。2 秒、1ms tick 等人为压缩时间比例的短测曾出现失败，但它们改变了默认 cadence 和目标节奏，只用于验证失败路径，不作为 M38.6 验收证据。
+
+### 10.4 Workflow 路径修正与审计历史
+
+Release Gate 仍支持手动 `workflow_dispatch` 和 cron `0 18 * * *`（Asia/Shanghai 02:00），job timeout 为 90 分钟。M38.6 后步骤顺序固定为：checkout → Rust 1.100.1 → 环境记录 → 完整 `./scripts/verify.sh` → `./scripts/soak.sh` → 上传 soak evidence。
+
+前两次 workflow 表达式错误保留为审计证据：
+
+- run `47273855746`，HEAD `46efae7...`，event=push，workflow file issue；
+- run `47274109441`，HEAD `bf3db6e...`，event=push，workflow file issue；
+- 手动 dispatch 曾返回 422，关键错误为 `Unrecognized named-value: 'runner'. Located at position 1 within expression: runner.temp`。
+
+最终修法是不在 env 表达式中使用 `runner.temp`，改为静态路径：job env 使用 `SOAK_ARTIFACT_DIR: target/soak-artifacts/release-gate`；由于 `soak.sh` 会先切换到 Rust 工程根，脚本内路径相对于 `prototype/m2`，upload action 从仓库根拼接为 `${{ env.WORKDIR }}/${{ env.SOAK_ARTIFACT_DIR }}`。上传步骤使用 `actions/upload-artifact@v7.0.2`，配置 `if: always()`、`if-no-files-found: error`、`retention-days: 30`、`overwrite: true`。
+
+### 10.5 本地与远端验收结果
+
+最终 HEAD 的 PR CI run `47274373556` 为 success：`https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47274373556`。
+
+手动 Release Gate run `47274448405` 为 success：`https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47274448405`。该 run 于 2026-12-04T05:31:08Z 创建、2026-12-04T06:02:08Z 完成，完整 verify、1800 秒 realtime soak、无睡眠 deterministic replay 和 artifact 上传均通过。
+
+GitHub Artifact 元数据：
+
+- artifact ID：`15814169545`；
+- name：`fasti-soak-4894bb9df8207839bee1eb3d0aeaa9def8a01617`；
+- size：63,592 bytes；
+- expired：false；
+- expires_at：2027-01-03T06:02:03Z；
+- 保留期：30 天。
+
+本地与远端四次运行的共同语义结果如下：
+
+| 指标 | 结果 |
+| --- | --- |
+| logical ticks | 18,000 |
+| restarts | 5 |
+| sandbox actions / learning updates | 866 / 866 |
+| goal proposals / transitions | 40 / 160 |
+| completed goals | 40 |
+| lost goals / duplicate completions | 0 / 0 |
+| last progress tick | 18,000 |
+| max progress gap / allowed gap | 69 / 500 |
+| progress / stalled windows | 306 / 54 |
+| max state bytes | 124,147 |
+| self/other/social faults | 0 / 0 / 0 |
+| audit/store/safety failures | 0 |
+| trace hash | `2679075127728463834` |
+| report passed | true |
+
+平台相关字段按运行环境如实记录：
+
+| 运行 | wall duration | tick overruns | max tick | max RSS |
+| --- | ---: | ---: | ---: | ---: |
+| 本地 realtime | 1,800,001 ms | 0 | 91,936 us | 3,128 KB |
+| 本地 deterministic | 65,641 ms | 0 | 97,522 us | 3,148 KB |
+| GitHub realtime | 1,800,000 ms | 7 | 242,381 us | 5,780 KB |
+| GitHub deterministic | 4,084 ms | 0 | 15,762 us | 5,736 KB |
+
+远端 GitHub runner 的 realtime run 出现 7 次 tick overrun，最大 tick 为 242,381us；这是平台调度抖动观测值，不用 sleep、跳过审计或降低门控掩盖。该 run 仍满足 Rust 与脚本的全部语义/容量/fault 硬断言，且 trace hash、语义计数和持久状态文件与其他三次运行一致。本地 realtime run 的 `tick_overruns=0` 只代表该次本地运行，不外推为所有平台承诺。
+
+四个 state 目录中的同名文件 SHA-256 完全一致：
+
+- `goals.fasti`：`080caae6b5d01c4d174c41425ead8a10e70196fdf9a96c8b4f4beeeb5199ebce`；
+- `learning.fasti`：`d510a6bdc2ea4cc2a7dfdf145fa435f898f2a99c136f977acf92f8010835189d`；
+- `memory.fasti`：`2f0117e7c64e8be25bc08e73acbc82ff1247d8846469d3bf362840141be4458e`。
+
+### 10.6 边界与后续
+
+- M38.6 只固化长稳运行、确定性重放和证据归档，不新增网络服务、线程或异步 worker，不改变逻辑时钟和 Runtime 单一事实写者。
+- soak 继续使用既有 Goal/Learning/Memory 文件；MemoryRecord 保持 V3 八字段，MemoryWriteRequest 保持七字段，SocialMirror 仍是进程内 revision layer。
+- tick overrun、RSS、stalled window 和 trace hash 都是工程遥测；不输出人格、情绪、读心、信任排名、身份核心、关系历史定论、自我意识宣称或伪造生物机制。
+- 30 分钟 soak 通过不等于断电、多租户、真实硬件或长期共处承诺；门槛 8 仍保持外部长期观察，不能由 CI 成功或 soak 通过替代。
+- M38.7 接着回写运维手册、卷 1 工程组件名、卷 3 缺口矩阵、`component-registry.md` 和最终文档矩阵。
