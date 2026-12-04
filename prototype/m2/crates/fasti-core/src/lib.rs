@@ -162,8 +162,9 @@ pub use ports::{
     MaintenanceResumeOutcome, MemoryStorePort, PortError,
 };
 pub use runtime::{
-    Runtime, RuntimeGoalError, RuntimeSnapshot, RuntimeStats, TickReport, WorldEventError,
-    DEFAULT_GOAL_CAPACITY, DEFAULT_GOAL_HISTORY_CAPACITY, DEFAULT_PUMP_BATCH,
+    MemoryPromotionReceipt, MemoryRollbackReceipt, MemoryTerminalReceipt, Runtime,
+    RuntimeGoalError, RuntimeMemoryPromotionError, RuntimeSnapshot, RuntimeStats, TickReport,
+    WorldEventError, DEFAULT_GOAL_CAPACITY, DEFAULT_GOAL_HISTORY_CAPACITY, DEFAULT_PUMP_BATCH,
     OVERLOAD_HIGH_WATERMARK_PERCENT,
 };
 pub use sandbox::{
