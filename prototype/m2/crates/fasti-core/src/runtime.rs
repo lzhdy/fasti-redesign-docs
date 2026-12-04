@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use crate::action::{ActionCandidate, ActionGate};
 use crate::attention::{
     Appraisal, AttentionCandidate, AttentionConfig, AttentionDecision, AttentionDecisionKind,
@@ -22,18 +24,18 @@ use crate::event::{
     KIND_DECISION_DENIED, KIND_DECISION_MADE, KIND_DRIVE_CHANGED, KIND_ENDOCRINE_ADVANCED,
     KIND_ENDOCRINE_TRIGGERED, KIND_EXPLORATION, KIND_GOAL_PROPOSED, KIND_GOAL_RESTORED,
     KIND_GOAL_TRANSITION, KIND_LANGUAGE_CONTROL_DISPOSITION, KIND_LEARNING_UPDATED,
-    KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_EVIDENCE_RECALLED, KIND_MEMORY_RECALLED,
-    KIND_MEMORY_RELATION_RECALLED, KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN,
-    KIND_MOTIVATION_INTERRUPT, KIND_MOTIVATION_PRESSURE_RELEASED, KIND_NEURAL_AUTONOMIC_CHANGED,
-    KIND_NEURAL_HANDLER_FAULT, KIND_NEURAL_MODE_BROADCAST, KIND_NEURAL_REFLEX,
-    KIND_NEURAL_SALIENCE, KIND_OTHER_MODEL_QUERIED, KIND_OTHER_MODEL_UPDATED, KIND_PLAN_SELECTED,
-    KIND_PLAN_STEP, KIND_PLAN_TRUNCATED, KIND_PROGRESS_WITNESS, KIND_SANDBOX_EVENT,
-    KIND_SELF_MIRROR_QUERIED, KIND_SELF_MIRROR_UPDATED, KIND_SELF_MODEL_QUERIED,
-    KIND_SELF_MODEL_UPDATED, KIND_SOMATIC_CHANGED, KIND_VALUE_CONFLICT, KIND_WORLD_ACTION,
-    KIND_WORLD_EVENT, MODULE_ACTION, MODULE_ATTENTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_DECISION,
-    MODULE_ENDOCRINE, MODULE_GOAL, MODULE_LANGUAGE, MODULE_LEARNING, MODULE_MEMORY,
-    MODULE_MOTIVATION, MODULE_NEURAL, MODULE_OTHER, MODULE_SANDBOX, MODULE_SELF, MODULE_SOMATIC,
-    MODULE_WORLD,
+    KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_EVIDENCE_RECALLED, KIND_MEMORY_PROMOTION_DISPOSITION,
+    KIND_MEMORY_RECALLED, KIND_MEMORY_RELATION_RECALLED, KIND_MEMORY_REPLAYED,
+    KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_MOTIVATION_INTERRUPT,
+    KIND_MOTIVATION_PRESSURE_RELEASED, KIND_NEURAL_AUTONOMIC_CHANGED, KIND_NEURAL_HANDLER_FAULT,
+    KIND_NEURAL_MODE_BROADCAST, KIND_NEURAL_REFLEX, KIND_NEURAL_SALIENCE, KIND_OTHER_MODEL_QUERIED,
+    KIND_OTHER_MODEL_UPDATED, KIND_PLAN_SELECTED, KIND_PLAN_STEP, KIND_PLAN_TRUNCATED,
+    KIND_PROGRESS_WITNESS, KIND_SANDBOX_EVENT, KIND_SELF_MIRROR_QUERIED, KIND_SELF_MIRROR_UPDATED,
+    KIND_SELF_MODEL_QUERIED, KIND_SELF_MODEL_UPDATED, KIND_SOMATIC_CHANGED, KIND_VALUE_CONFLICT,
+    KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION, MODULE_ATTENTION, MODULE_AUDIT,
+    MODULE_BRAIN, MODULE_DECISION, MODULE_ENDOCRINE, MODULE_GOAL, MODULE_LANGUAGE, MODULE_LEARNING,
+    MODULE_MEMORY, MODULE_MOTIVATION, MODULE_NEURAL, MODULE_OTHER, MODULE_SANDBOX, MODULE_SELF,
+    MODULE_SOMATIC, MODULE_WORLD,
 };
 use crate::goal::{
     Goal, GoalDraft, GoalError, GoalKind, GoalLedger, GoalLedgerSnapshot, GoalStatus,
@@ -46,9 +48,12 @@ use crate::l6_coordinator::{
 };
 use crate::l6_model::{
     L6ModelFaultReason, L6ModelPort, L6ModelRequest, L6ModelStatus, L6ReadOnlySnapshot,
-    PlaceholderL6ModelPort,
+    PlaceholderL6ModelPort, L6_PROTOCOL_VERSION,
 };
-use crate::l6_proposal::L6ProposalError;
+use crate::l6_proposal::{
+    L6ProposalDisposition, L6ProposalEnvelope, L6ProposalError, L6ProposalKind, L6ProposalPayload,
+    L6ProposalScope, L6ProposalSourceCategory, L6_PROMPT_VERSION,
+};
 use crate::language_control::LanguageControlRequest;
 use crate::language_interpreter::{
     L6LanguageInterpretRequest, L6LanguageInterpreter, LanguageControlDecision,
@@ -76,6 +81,7 @@ use crate::other_model::{OtherModel, OtherModelSnapshot};
 use crate::port_contracts::NeuralSignal;
 use crate::ports::{
     InMemoryStore, MaintenanceOutcome, MaintenanceResumeOutcome, MemoryStorePort, PortError,
+    RuntimeStableMemoryPort,
 };
 use crate::sandbox::{
     DeterministicSandbox, SandboxError, SandboxEventKind, SandboxOutcome, SandboxZoneKind,
@@ -89,6 +95,11 @@ use crate::social_mirror::{
 use crate::somatic::{
     SomaticError, SomaticField, SomaticSnapshot, SomaticState, SOMATIC_DAMAGE_STEP,
     SOMATIC_MAINTENANCE_PRESSURE_STEP, SOMATIC_REPAIR_STEP, SOMATIC_SLEEP_PRESSURE_STEP,
+};
+use crate::stable_provenance::{
+    StableCorrectionChannel, StableDomain, StableGateReason, StablePriorKind,
+    StableProvenanceDisposition, StableProvenanceEvent, StableProvenanceSource, StableScopeKind,
+    StableTargetKind, STABLE_PROVENANCE_SCHEMA_VERSION,
 };
 use crate::world_boundary::{
     decode_world_envelope, WorldBoundary, WorldEnvelopeMeta, WorldInputRequest, WorldObserverRole,
@@ -105,6 +116,49 @@ const M31_HPT_FATIGUE_STEP: f64 = -0.05;
 const M31_HPT_SLEEP_RESTORE_STEP: f64 = 0.1;
 const M31_SOCIAL_TRIGGER_STEP: f64 = 0.05;
 const M31_HIGH_THREAT_HPT_TRIGGER_BP: u16 = 5_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeMemoryPromotionError {
+    KindNotEnabled,
+    UnknownEnvelope,
+    AlreadyTerminal,
+    MissingEvidence,
+    SnapshotExpired,
+    TtlExpired,
+    DuplicateExperience,
+    InvalidRelation,
+    MissingCounterEvidence,
+    RollbackTargetMissing,
+    RollbackMismatch,
+    Port(PortError),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryPromotionReceipt {
+    pub envelope_id: u64,
+    pub rollback_id: u64,
+    pub memory_id: u32,
+    pub provenance_seq: u64,
+    pub disposition: L6ProposalDisposition,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryTerminalReceipt {
+    pub envelope_id: u64,
+    pub rollback_id: u64,
+    pub provenance_seq: u64,
+    pub disposition: L6ProposalDisposition,
+    pub reason: StableGateReason,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryRollbackReceipt {
+    pub envelope_id: u64,
+    pub rollback_id: u64,
+    pub memory_id: u32,
+    pub provenance_seq: u64,
+    pub rollback_to_seq: u64,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RuntimeSnapshot {
@@ -285,6 +339,7 @@ pub struct Runtime<
     social_mirror: SocialMirrorModel,
     l6_model: M,
     l6: L6RuntimeCoordinator,
+    promotion_event_seqs: BTreeMap<u64, u64>,
     language: LanguageRuntimeSession,
 }
 
@@ -387,6 +442,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort>
             social_mirror: SocialMirrorModel::new(),
             l6_model: PlaceholderL6ModelPort::new(),
             l6: L6RuntimeCoordinator::new(),
+            promotion_event_seqs: BTreeMap::new(),
             language: LanguageRuntimeSession::new(),
         }
     }
@@ -432,6 +488,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             social_mirror,
             l6_model: _,
             l6,
+            promotion_event_seqs,
             language,
         } = self;
         Runtime {
@@ -470,6 +527,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             social_mirror,
             l6_model,
             l6,
+            promotion_event_seqs,
             language,
         }
     }
@@ -938,7 +996,600 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
     pub fn l6_proposal_queue(&self) -> &crate::l6_proposal::BoundedL6ProposalQueue {
         self.l6.queue()
     }
+}
 
+#[allow(private_bounds)]
+impl<
+        S: MemoryStorePort + RuntimeStableMemoryPort,
+        G: GoalStorePort,
+        L: LearningStorePort,
+        M: L6ModelPort,
+    > Runtime<S, G, L, M>
+{
+    pub fn memory_provenance_events(&self) -> Vec<StableProvenanceEvent> {
+        self.memory_store.runtime_provenance_events()
+    }
+
+    pub fn promote_memory_proposal(
+        &mut self,
+        envelope_id: u64,
+        now_ns: u64,
+    ) -> Result<MemoryPromotionReceipt, RuntimeMemoryPromotionError> {
+        let envelope = self
+            .l6
+            .queue()
+            .get(envelope_id)
+            .cloned()
+            .ok_or(RuntimeMemoryPromotionError::UnknownEnvelope)?;
+        let (kind, content_token, strength_bp, relation_key) = Self::memory_payload(&envelope)?;
+        self.validate_memory_envelope(&envelope, now_ns)?;
+        if envelope.disposition != L6ProposalDisposition::Pending {
+            return Err(RuntimeMemoryPromotionError::AlreadyTerminal);
+        }
+        if self.memory.contains_content(content_token) {
+            let event = self.record_memory_terminal_event(
+                &envelope,
+                kind,
+                StableProvenanceDisposition::Rejected,
+                StableGateReason::DuplicateExperience,
+                envelope.evidence_refs.clone(),
+                0,
+                0,
+            )?;
+            self.l6
+                .reject_memory_for_runtime(envelope_id)
+                .map_err(Self::map_proposal_error)?;
+            self.promotion_event_seqs.insert(envelope_id, event.seq);
+            self.record_promotion_audit(
+                &envelope,
+                event.disposition,
+                event.reason_code,
+                event.target_id,
+            );
+            return Err(RuntimeMemoryPromotionError::DuplicateExperience);
+        }
+
+        let request = MemoryWriteRequest {
+            time_ns: now_ns,
+            kind,
+            content: content_token,
+            strength_bp,
+            evidence_id: envelope.evidence_refs[0],
+            parent_event_id: envelope.parent_event_id,
+            relation_key,
+        };
+        let record = self.memory.write(request);
+        let mut event = self.build_provenance_event(
+            &envelope,
+            kind,
+            StableProvenanceDisposition::Accepted,
+            StableGateReason::None,
+            envelope.evidence_refs.clone(),
+            StableCorrectionChannel::RuntimeNative,
+        );
+        event.created_at_ns = now_ns;
+        event.target_kind = StableTargetKind::Memory;
+        event.target_id = u64::from(record.id);
+        let stored = match self
+            .memory_store
+            .record_runtime_memory_event(Some(record), event)
+        {
+            Ok(event) => event,
+            Err(error) => {
+                self.memory.mark_rolled_back(record.id);
+                return Err(RuntimeMemoryPromotionError::Port(error));
+            }
+        };
+        self.l6
+            .accept_memory_for_runtime(envelope_id)
+            .map_err(Self::map_proposal_error)?;
+        self.promotion_event_seqs.insert(envelope_id, stored.seq);
+        self.stats.memory_writes = self.stats.memory_writes.saturating_add(1);
+        self.record_promotion_audit(
+            &envelope,
+            stored.disposition,
+            stored.reason_code,
+            stored.target_id,
+        );
+        self.rebuild_self_model();
+        self.rebuild_other_model();
+        self.rebuild_social_mirror();
+        Ok(MemoryPromotionReceipt {
+            envelope_id,
+            rollback_id: envelope.rollback_id,
+            memory_id: record.id,
+            provenance_seq: stored.seq,
+            disposition: L6ProposalDisposition::Accepted,
+        })
+    }
+
+    pub fn hold_memory_proposal(
+        &mut self,
+        envelope_id: u64,
+        reason: StableGateReason,
+    ) -> Result<MemoryTerminalReceipt, RuntimeMemoryPromotionError> {
+        self.terminate_memory_proposal(
+            envelope_id,
+            reason,
+            StableProvenanceDisposition::Held,
+            Vec::new(),
+        )
+    }
+
+    pub fn reject_memory_proposal(
+        &mut self,
+        envelope_id: u64,
+        reason: StableGateReason,
+    ) -> Result<MemoryTerminalReceipt, RuntimeMemoryPromotionError> {
+        self.terminate_memory_proposal(
+            envelope_id,
+            reason,
+            StableProvenanceDisposition::Rejected,
+            Vec::new(),
+        )
+    }
+
+    pub fn counter_memory_proposal(
+        &mut self,
+        envelope_id: u64,
+        reason: StableGateReason,
+        counter_evidence_refs: Vec<u64>,
+    ) -> Result<MemoryTerminalReceipt, RuntimeMemoryPromotionError> {
+        Self::validate_evidence_refs(&counter_evidence_refs)
+            .map_err(|_| RuntimeMemoryPromotionError::MissingCounterEvidence)?;
+        self.terminate_memory_proposal(
+            envelope_id,
+            reason,
+            StableProvenanceDisposition::Countered,
+            counter_evidence_refs,
+        )
+    }
+
+    pub fn sweep_expired_memory_proposals(
+        &mut self,
+        now_ns: u64,
+    ) -> Result<Vec<MemoryTerminalReceipt>, RuntimeMemoryPromotionError> {
+        let expired = self
+            .l6
+            .queue()
+            .iter_ordered()
+            .filter(|envelope| {
+                envelope.kind() == L6ProposalKind::Memory
+                    && envelope.expires_at_ns <= now_ns
+                    && matches!(
+                        envelope.disposition,
+                        L6ProposalDisposition::Pending | L6ProposalDisposition::Held
+                    )
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut receipts = Vec::with_capacity(expired.len());
+        for envelope in expired {
+            let (kind, ..) = Self::memory_payload(&envelope)?;
+            let event = self.record_memory_terminal_event(
+                &envelope,
+                kind,
+                StableProvenanceDisposition::Expired,
+                StableGateReason::TtlExpired,
+                envelope.evidence_refs.clone(),
+                0,
+                0,
+            )?;
+            self.promotion_event_seqs
+                .insert(envelope.envelope_id, event.seq);
+            self.record_promotion_audit(
+                &envelope,
+                event.disposition,
+                event.reason_code,
+                event.target_id,
+            );
+            receipts.push(self.terminal_receipt(&envelope, event));
+        }
+        self.l6.sweep_expired_for_runtime(now_ns);
+        Ok(receipts)
+    }
+
+    pub fn rollback_memory_promotion(
+        &mut self,
+        rollback_id: u64,
+        counter_evidence_refs: Vec<u64>,
+        reason: StableGateReason,
+    ) -> Result<MemoryRollbackReceipt, RuntimeMemoryPromotionError> {
+        if !counter_evidence_refs.is_empty() {
+            Self::validate_evidence_refs(&counter_evidence_refs)
+                .map_err(|_| RuntimeMemoryPromotionError::MissingCounterEvidence)?;
+        }
+        let accepted = self
+            .memory_store
+            .runtime_provenance_events()
+            .into_iter()
+            .find(|event| {
+                event.rollback_id == rollback_id
+                    && event.disposition == StableProvenanceDisposition::Accepted
+                    && event.target_kind == StableTargetKind::Memory
+            })
+            .ok_or(RuntimeMemoryPromotionError::RollbackTargetMissing)?;
+        let latest = self
+            .memory_store
+            .runtime_provenance_by_rollback(rollback_id)
+            .ok_or(RuntimeMemoryPromotionError::RollbackTargetMissing)?;
+        if latest.disposition == StableProvenanceDisposition::RolledBack {
+            return Err(RuntimeMemoryPromotionError::AlreadyTerminal);
+        }
+        if !matches!(
+            latest.disposition,
+            StableProvenanceDisposition::Accepted | StableProvenanceDisposition::Countered
+        ) {
+            return Err(RuntimeMemoryPromotionError::RollbackMismatch);
+        }
+        let memory_id = u32::try_from(accepted.target_id)
+            .map_err(|_| RuntimeMemoryPromotionError::RollbackMismatch)?;
+        let evidence_refs = if counter_evidence_refs.is_empty() {
+            accepted.evidence_refs.clone()
+        } else {
+            counter_evidence_refs
+        };
+        let mut event = self.build_provenance_event_from_event(
+            &accepted,
+            StableProvenanceDisposition::RolledBack,
+            reason,
+            evidence_refs,
+        );
+        event.target_kind = StableTargetKind::Memory;
+        event.target_id = accepted.target_id;
+        event.counter_seq = latest.seq;
+        event.rollback_to_seq = accepted.seq;
+        let stored = self
+            .memory_store
+            .record_runtime_memory_event(None, event)
+            .map_err(RuntimeMemoryPromotionError::Port)?;
+        self.memory.mark_rolled_back(memory_id);
+        if let Some(envelope) = self.l6.queue().get_by_rollback(rollback_id).cloned() {
+            if envelope.kind() != L6ProposalKind::Memory {
+                return Err(RuntimeMemoryPromotionError::KindNotEnabled);
+            }
+            self.l6
+                .rollback_memory_for_runtime(rollback_id)
+                .map_err(Self::map_proposal_error)?;
+        }
+        self.rebuild_self_model();
+        self.rebuild_other_model();
+        self.rebuild_social_mirror();
+        Ok(MemoryRollbackReceipt {
+            envelope_id: accepted.envelope_id,
+            rollback_id,
+            memory_id,
+            provenance_seq: stored.seq,
+            rollback_to_seq: accepted.seq,
+        })
+    }
+
+    fn terminate_memory_proposal(
+        &mut self,
+        envelope_id: u64,
+        reason: StableGateReason,
+        disposition: StableProvenanceDisposition,
+        counter_evidence_refs: Vec<u64>,
+    ) -> Result<MemoryTerminalReceipt, RuntimeMemoryPromotionError> {
+        let envelope = self
+            .l6
+            .queue()
+            .get(envelope_id)
+            .cloned()
+            .ok_or(RuntimeMemoryPromotionError::UnknownEnvelope)?;
+        let (kind, ..) = Self::memory_payload(&envelope)?;
+        if reason == StableGateReason::None {
+            return Err(RuntimeMemoryPromotionError::Port(PortError::Corrupted));
+        }
+        let evidence_refs = if counter_evidence_refs.is_empty() {
+            envelope.evidence_refs.clone()
+        } else {
+            counter_evidence_refs
+        };
+        let previous_seq = self
+            .promotion_event_seqs
+            .get(&envelope_id)
+            .copied()
+            .unwrap_or(0);
+        let event = self.record_memory_terminal_event(
+            &envelope,
+            kind,
+            disposition,
+            reason,
+            evidence_refs,
+            previous_seq,
+            0,
+        )?;
+        match disposition {
+            StableProvenanceDisposition::Held => self.l6.hold_memory_for_runtime(envelope_id),
+            StableProvenanceDisposition::Rejected => self.l6.reject_memory_for_runtime(envelope_id),
+            StableProvenanceDisposition::Countered => {
+                self.l6.counter_memory_for_runtime(envelope_id)
+            }
+            _ => Err(L6ProposalError::InvalidRequest),
+        }
+        .map_err(Self::map_proposal_error)?;
+        self.promotion_event_seqs.insert(envelope_id, event.seq);
+        self.record_promotion_audit(&envelope, event.disposition, event.reason_code, 0);
+        Ok(self.terminal_receipt(&envelope, event))
+    }
+
+    fn record_memory_terminal_event(
+        &mut self,
+        envelope: &L6ProposalEnvelope,
+        kind: MemoryKind,
+        disposition: StableProvenanceDisposition,
+        reason: StableGateReason,
+        evidence_refs: Vec<u64>,
+        counter_seq: u64,
+        rollback_to_seq: u64,
+    ) -> Result<StableProvenanceEvent, RuntimeMemoryPromotionError> {
+        let mut event = self.build_provenance_event(
+            envelope,
+            kind,
+            disposition,
+            reason,
+            evidence_refs,
+            StableCorrectionChannel::ImmediateCorrection,
+        );
+        event.counter_seq = counter_seq;
+        event.rollback_to_seq = rollback_to_seq;
+        self.memory_store
+            .record_runtime_memory_event(None, event)
+            .map_err(RuntimeMemoryPromotionError::Port)
+    }
+
+    fn terminal_receipt(
+        &self,
+        envelope: &L6ProposalEnvelope,
+        event: StableProvenanceEvent,
+    ) -> MemoryTerminalReceipt {
+        MemoryTerminalReceipt {
+            envelope_id: envelope.envelope_id,
+            rollback_id: envelope.rollback_id,
+            provenance_seq: event.seq,
+            disposition: Self::l6_terminal_disposition(event.disposition),
+            reason: event.reason_code,
+        }
+    }
+
+    fn l6_terminal_disposition(disposition: StableProvenanceDisposition) -> L6ProposalDisposition {
+        match disposition {
+            StableProvenanceDisposition::Held => L6ProposalDisposition::Held,
+            StableProvenanceDisposition::Rejected => L6ProposalDisposition::Rejected,
+            StableProvenanceDisposition::Expired => L6ProposalDisposition::Expired,
+            StableProvenanceDisposition::Countered => L6ProposalDisposition::Countered,
+            StableProvenanceDisposition::RolledBack => L6ProposalDisposition::RolledBack,
+            StableProvenanceDisposition::Accepted => L6ProposalDisposition::Accepted,
+            StableProvenanceDisposition::LegacyEffective
+            | StableProvenanceDisposition::RegisteredPrior
+            | StableProvenanceDisposition::Consolidated
+            | StableProvenanceDisposition::Deduplicated => L6ProposalDisposition::Rejected,
+        }
+    }
+
+    fn validate_memory_envelope(
+        &self,
+        envelope: &L6ProposalEnvelope,
+        now_ns: u64,
+    ) -> Result<(), RuntimeMemoryPromotionError> {
+        if envelope.kind() != L6ProposalKind::Memory {
+            return Err(RuntimeMemoryPromotionError::KindNotEnabled);
+        }
+        Self::validate_evidence_refs(&envelope.evidence_refs)
+            .map_err(|_| RuntimeMemoryPromotionError::MissingEvidence)?;
+        if envelope.parent_event_id == 0 {
+            return Err(RuntimeMemoryPromotionError::MissingEvidence);
+        }
+        if envelope.expires_at_ns <= now_ns {
+            return Err(RuntimeMemoryPromotionError::TtlExpired);
+        }
+        let snapshot = L6ReadOnlySnapshot::new(
+            envelope.created_at_ns,
+            self.snapshot(),
+            self.self_model_snapshot(),
+            self.other_model_snapshot(),
+            self.social_mirror_snapshot(),
+        );
+        if envelope.input_snapshot_fingerprint != snapshot.fingerprint() {
+            return Err(RuntimeMemoryPromotionError::SnapshotExpired);
+        }
+        let (kind, _, _, relation_key) = Self::memory_payload(envelope)?;
+        let relation_valid = matches!(
+            (kind, relation_key),
+            (MemoryKind::Relational, key) if key != 0
+        ) || matches!(
+            (kind, relation_key),
+            (
+                MemoryKind::Episodic | MemoryKind::Semantic | MemoryKind::Procedural,
+                0
+            )
+        );
+        if !relation_valid {
+            return Err(RuntimeMemoryPromotionError::InvalidRelation);
+        }
+        Ok(())
+    }
+
+    fn memory_payload(
+        envelope: &L6ProposalEnvelope,
+    ) -> Result<(MemoryKind, u64, u16, u64), RuntimeMemoryPromotionError> {
+        match envelope.payload {
+            L6ProposalPayload::Memory {
+                memory_kind_code,
+                content_token,
+                strength_bp,
+                relation_key,
+            } => MemoryKind::try_from_code(memory_kind_code)
+                .map(|kind| (kind, content_token, strength_bp, relation_key))
+                .map_err(|_| RuntimeMemoryPromotionError::KindNotEnabled),
+            _ => Err(RuntimeMemoryPromotionError::KindNotEnabled),
+        }
+    }
+
+    fn validate_evidence_refs(evidence_refs: &[u64]) -> Result<(), ()> {
+        if evidence_refs.is_empty() || evidence_refs.len() > 8 {
+            return Err(());
+        }
+        for (index, evidence_id) in evidence_refs.iter().enumerate() {
+            if *evidence_id == 0 || evidence_refs[..index].contains(evidence_id) {
+                return Err(());
+            }
+        }
+        Ok(())
+    }
+
+    fn build_provenance_event(
+        &self,
+        envelope: &L6ProposalEnvelope,
+        kind: MemoryKind,
+        disposition: StableProvenanceDisposition,
+        reason: StableGateReason,
+        evidence_refs: Vec<u64>,
+        channel: StableCorrectionChannel,
+    ) -> StableProvenanceEvent {
+        let (scope_kind, scope_ref) = Self::map_scope(envelope.scope);
+        StableProvenanceEvent {
+            seq: 0,
+            envelope_id: envelope.envelope_id,
+            rollback_id: envelope.rollback_id,
+            source: Self::map_source(envelope.source),
+            protocol_version: L6_PROTOCOL_VERSION,
+            schema_version: STABLE_PROVENANCE_SCHEMA_VERSION,
+            prompt_version: L6_PROMPT_VERSION,
+            model_version: envelope.model_version,
+            input_snapshot_fingerprint: envelope.input_snapshot_fingerprint,
+            parent_event_id: envelope.parent_event_id,
+            primary_evidence_id: evidence_refs.first().copied().unwrap_or(0),
+            evidence_refs,
+            scope_kind,
+            scope_ref,
+            domain: Self::map_domain(kind),
+            prior_kind: StablePriorKind::None,
+            channel,
+            disposition,
+            reason_code: reason,
+            confidence_bp: envelope.confidence_bp,
+            created_at_ns: envelope.created_at_ns,
+            expires_at_ns: envelope.expires_at_ns,
+            counter_seq: 0,
+            rollback_to_seq: 0,
+            target_kind: StableTargetKind::None,
+            target_id: 0,
+        }
+    }
+
+    fn build_provenance_event_from_event(
+        &self,
+        accepted: &StableProvenanceEvent,
+        disposition: StableProvenanceDisposition,
+        reason: StableGateReason,
+        evidence_refs: Vec<u64>,
+    ) -> StableProvenanceEvent {
+        StableProvenanceEvent {
+            seq: 0,
+            envelope_id: accepted.envelope_id,
+            rollback_id: accepted.rollback_id,
+            source: accepted.source,
+            protocol_version: accepted.protocol_version,
+            schema_version: accepted.schema_version,
+            prompt_version: accepted.prompt_version,
+            model_version: accepted.model_version,
+            input_snapshot_fingerprint: accepted.input_snapshot_fingerprint,
+            parent_event_id: accepted.parent_event_id,
+            primary_evidence_id: evidence_refs.first().copied().unwrap_or(0),
+            evidence_refs,
+            scope_kind: accepted.scope_kind,
+            scope_ref: accepted.scope_ref,
+            domain: accepted.domain,
+            prior_kind: StablePriorKind::None,
+            channel: StableCorrectionChannel::ImmediateCorrection,
+            disposition,
+            reason_code: reason,
+            confidence_bp: accepted.confidence_bp,
+            created_at_ns: self.clock.now_ns(),
+            expires_at_ns: 0,
+            counter_seq: 0,
+            rollback_to_seq: 0,
+            target_kind: accepted.target_kind,
+            target_id: accepted.target_id,
+        }
+    }
+
+    fn map_source(source: L6ProposalSourceCategory) -> StableProvenanceSource {
+        match source {
+            L6ProposalSourceCategory::ScriptedAdapter => StableProvenanceSource::ScriptedAdapter,
+            L6ProposalSourceCategory::ReplayAdapter => StableProvenanceSource::ReplayAdapter,
+            L6ProposalSourceCategory::LanguageUserExpression => {
+                StableProvenanceSource::LanguageUserExpression
+            }
+            L6ProposalSourceCategory::LanguageToolResult => {
+                StableProvenanceSource::LanguageToolResult
+            }
+            L6ProposalSourceCategory::LanguageDocument => StableProvenanceSource::LanguageDocument,
+            L6ProposalSourceCategory::LanguageWebPage => StableProvenanceSource::LanguageWebPage,
+            L6ProposalSourceCategory::LanguageOtherMessage => {
+                StableProvenanceSource::LanguageOtherMessage
+            }
+            L6ProposalSourceCategory::LanguageScriptedTest => {
+                StableProvenanceSource::LanguageScriptedTest
+            }
+        }
+    }
+
+    fn map_scope(scope: L6ProposalScope) -> (StableScopeKind, u64) {
+        match scope {
+            L6ProposalScope::CurrentTick => (StableScopeKind::CurrentTick, 1),
+            L6ProposalScope::ActiveGoal(id) => (StableScopeKind::ActiveGoal, id),
+            L6ProposalScope::Evidence(id) => (StableScopeKind::Evidence, id),
+            L6ProposalScope::MaintenanceWindow(id) => (StableScopeKind::MaintenanceWindow, id),
+        }
+    }
+
+    fn map_domain(kind: MemoryKind) -> StableDomain {
+        match kind {
+            MemoryKind::Procedural => StableDomain::Capability,
+            MemoryKind::Episodic | MemoryKind::Semantic | MemoryKind::Relational => {
+                StableDomain::Experience
+            }
+        }
+    }
+
+    fn map_proposal_error(error: L6ProposalError) -> RuntimeMemoryPromotionError {
+        match error {
+            L6ProposalError::UnknownEnvelope => RuntimeMemoryPromotionError::UnknownEnvelope,
+            L6ProposalError::AlreadyTerminal | L6ProposalError::AcceptForbidden => {
+                RuntimeMemoryPromotionError::AlreadyTerminal
+            }
+            _ => RuntimeMemoryPromotionError::Port(PortError::Corrupted),
+        }
+    }
+
+    fn record_promotion_audit(
+        &mut self,
+        envelope: &L6ProposalEnvelope,
+        disposition: StableProvenanceDisposition,
+        reason: StableGateReason,
+        target_id: u64,
+    ) {
+        let event = self.clock.make_event(
+            MODULE_MEMORY,
+            MODULE_AUDIT,
+            KIND_MEMORY_PROMOTION_DISPOSITION,
+            Payload::new(
+                envelope.envelope_id,
+                u64::from(disposition.code()),
+                u64::from(reason.code()),
+                target_id,
+            ),
+        );
+        self.audit.push(event);
+    }
+}
+
+impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
+    Runtime<S, G, L, M>
+{
     pub fn language_session(&self) -> &LanguageRuntimeSession {
         &self.language
     }
@@ -1394,6 +2045,18 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
         };
         match self.memory.restore(records) {
             Ok(count) => {
+                self.promotion_event_seqs.clear();
+                for provenance_event in self.memory_store.provenance_events() {
+                    self.promotion_event_seqs
+                        .insert(provenance_event.envelope_id, provenance_event.seq);
+                    if provenance_event.disposition == StableProvenanceDisposition::RolledBack
+                        && provenance_event.target_kind == StableTargetKind::Memory
+                    {
+                        if let Ok(memory_id) = u32::try_from(provenance_event.target_id) {
+                            self.memory.mark_rolled_back(memory_id);
+                        }
+                    }
+                }
                 let event = self.clock.make_event(
                     MODULE_MEMORY,
                     MODULE_AUDIT,
@@ -4072,5 +4735,241 @@ mod tests {
         assert_eq!(report.queue_len_before, 800);
         assert_eq!(report.queue_len_after, 736);
         assert_eq!(runtime.stats().overload_ticks, 1);
+    }
+
+    fn memory_promotion_draft(
+        content_token: u64,
+        ttl_ns: u64,
+    ) -> crate::l6_proposal::L6ProposalDraft {
+        crate::l6_proposal::L6ProposalDraft {
+            source: crate::l6_proposal::L6ProposalSourceCategory::ReplayAdapter,
+            prompt_version: L6_PROMPT_VERSION,
+            model_version: 1,
+            input_snapshot_fingerprint: 0,
+            evidence_refs: vec![42],
+            parent_event_id: 7,
+            confidence_bp: 6_500,
+            scope: crate::l6_proposal::L6ProposalScope::Evidence(42),
+            ttl_ns,
+            payload: crate::l6_proposal::L6ProposalPayload::Memory {
+                memory_kind_code: MemoryKind::Episodic.code(),
+                content_token,
+                strength_bp: 5_000,
+                relation_key: 0,
+            },
+        }
+    }
+
+    fn runtime_with_memory_drafts(
+        drafts: Vec<crate::l6_proposal::L6ProposalDraft>,
+    ) -> Runtime<
+        InMemoryStore,
+        InMemoryGoalStore,
+        InMemoryLearningStore,
+        crate::l6_model::ScriptedL6ModelPort,
+    > {
+        let base = Runtime::new(16, 64, 16);
+        let request = l6_test_request(&base);
+        let response = crate::l6_model::L6ModelResponse::proposals(
+            &request,
+            1,
+            crate::l6_model::L6ModelHealth::Healthy,
+            drafts,
+        );
+        let mut runtime =
+            base.with_l6_model(crate::l6_model::ScriptedL6ModelPort::scripted(vec![Ok(
+                response,
+            )]));
+        runtime.tick(0);
+        runtime
+    }
+
+    #[test]
+    fn runtime_memory_promotion_writes_stable_accepted_event_and_rollback_tombstone() {
+        let mut runtime = runtime_with_memory_drafts(vec![memory_promotion_draft(99, 1_000)]);
+
+        let receipt = runtime.promote_memory_proposal(1, 0).unwrap();
+        assert_eq!(receipt.memory_id, 1);
+        assert_eq!(
+            runtime.l6_proposal_queue().get(1).unwrap().disposition,
+            L6ProposalDisposition::Accepted
+        );
+        assert_eq!(runtime.recall_memory(MemoryKind::Episodic, 0, 8).len(), 1);
+        let accepted = runtime
+            .memory_provenance_events()
+            .into_iter()
+            .find(|event| event.disposition == StableProvenanceDisposition::Accepted)
+            .unwrap();
+        assert_eq!(accepted.target_kind, StableTargetKind::Memory);
+        assert_eq!(accepted.target_id, u64::from(receipt.memory_id));
+        assert_eq!(accepted.envelope_id, 1);
+        assert_eq!(accepted.evidence_refs, vec![42]);
+
+        let rollback = runtime
+            .rollback_memory_promotion(receipt.rollback_id, vec![77], StableGateReason::None)
+            .unwrap();
+        assert_eq!(rollback.rollback_to_seq, accepted.seq);
+        assert_eq!(
+            runtime.l6_proposal_queue().get(1).unwrap().disposition,
+            L6ProposalDisposition::RolledBack
+        );
+        assert!(runtime.recall_memory(MemoryKind::Episodic, 0, 8).is_empty());
+        let rolled_back = runtime
+            .memory_provenance_events()
+            .into_iter()
+            .find(|event| event.disposition == StableProvenanceDisposition::RolledBack)
+            .unwrap();
+        assert_eq!(rolled_back.target_id, u64::from(receipt.memory_id));
+        assert_eq!(rolled_back.counter_seq, accepted.seq);
+        assert_eq!(rolled_back.evidence_refs, vec![77]);
+    }
+
+    #[test]
+    fn runtime_memory_terminal_dispositions_persist_without_creating_memory() {
+        let mut runtime = runtime_with_memory_drafts(vec![
+            memory_promotion_draft(101, 1_000),
+            memory_promotion_draft(102, 1_000),
+            memory_promotion_draft(103, 1),
+        ]);
+
+        let held = runtime
+            .hold_memory_proposal(1, StableGateReason::SnapshotExpired)
+            .unwrap();
+        assert_eq!(held.disposition, L6ProposalDisposition::Held);
+        let countered = runtime
+            .counter_memory_proposal(2, StableGateReason::MissingCounterEvidence, vec![88])
+            .unwrap();
+        assert_eq!(countered.disposition, L6ProposalDisposition::Countered);
+        let expired = runtime.sweep_expired_memory_proposals(1).unwrap();
+        assert_eq!(expired.len(), 1);
+        assert_eq!(expired[0].disposition, L6ProposalDisposition::Expired);
+
+        assert_eq!(runtime.snapshot().memory_len, 0);
+        let dispositions = runtime
+            .memory_provenance_events()
+            .iter()
+            .map(|event| event.disposition)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            dispositions,
+            vec![
+                StableProvenanceDisposition::Held,
+                StableProvenanceDisposition::Countered,
+                StableProvenanceDisposition::Expired,
+            ]
+        );
+        assert!(runtime
+            .memory_provenance_events()
+            .iter()
+            .all(|event| event.target_kind == StableTargetKind::None));
+    }
+
+    #[test]
+    fn runtime_rejects_non_memory_promotion_and_public_accept_stays_forbidden() {
+        let draft = crate::l6_proposal::L6ProposalDraft {
+            source: crate::l6_proposal::L6ProposalSourceCategory::ScriptedAdapter,
+            prompt_version: L6_PROMPT_VERSION,
+            model_version: 1,
+            input_snapshot_fingerprint: 0,
+            evidence_refs: vec![42],
+            parent_event_id: 7,
+            confidence_bp: 5_000,
+            scope: crate::l6_proposal::L6ProposalScope::CurrentTick,
+            ttl_ns: 1_000,
+            payload: crate::l6_proposal::L6ProposalPayload::Goal {
+                goal_kind_code: GoalKind::Safety.code(),
+                origin_evidence_id: 42,
+                target_value: 10,
+                urgency_bp: 5_000,
+            },
+        };
+        let mut runtime = runtime_with_memory_drafts(vec![draft]);
+
+        assert_eq!(
+            runtime.promote_memory_proposal(1, 0),
+            Err(RuntimeMemoryPromotionError::KindNotEnabled)
+        );
+        assert_eq!(runtime.snapshot().memory_len, 0);
+        assert_eq!(
+            runtime.l6_proposal_queue().get(1).unwrap().disposition,
+            L6ProposalDisposition::Pending
+        );
+    }
+
+    #[test]
+    fn runtime_promotion_still_rejects_a_semantically_stale_snapshot() {
+        let mut runtime = runtime_with_memory_drafts(vec![memory_promotion_draft(150, 1_000)]);
+        runtime.inject_world_event(0.2, 50);
+        runtime.pump();
+
+        assert_eq!(
+            runtime.promote_memory_proposal(1, 0),
+            Err(RuntimeMemoryPromotionError::SnapshotExpired)
+        );
+        assert_eq!(
+            runtime.l6_proposal_queue().get(1).unwrap().disposition,
+            L6ProposalDisposition::Pending
+        );
+        assert!(runtime.memory_provenance_events().is_empty());
+    }
+
+    #[test]
+    fn file_runtime_promotion_rollback_survives_reopen_and_restores_tombstone_view() {
+        let path = std::env::temp_dir().join(format!(
+            "m42a-runtime-promotion-{}.fasti",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let rollback_id;
+        let memory_id;
+        {
+            let store = crate::ports::FileMemoryStore::new(&path).unwrap();
+            let base = Runtime::with_store(16, 64, 16, store);
+            let request = {
+                let snapshot = crate::l6_model::L6ReadOnlySnapshot::new(
+                    0,
+                    base.snapshot(),
+                    base.self_model_snapshot(),
+                    base.other_model_snapshot(),
+                    base.social_mirror_snapshot(),
+                );
+                crate::l6_model::L6ModelRequest::new(snapshot, 2, 1)
+            };
+            let response = crate::l6_model::L6ModelResponse::proposals(
+                &request,
+                1,
+                crate::l6_model::L6ModelHealth::Healthy,
+                vec![memory_promotion_draft(199, 1_000)],
+            );
+            let mut runtime = base.with_l6_model(crate::l6_model::ScriptedL6ModelPort::scripted(
+                vec![Ok(response)],
+            ));
+            runtime.tick(0);
+            let receipt = runtime.promote_memory_proposal(1, 0).unwrap();
+            rollback_id = receipt.rollback_id;
+            memory_id = receipt.memory_id;
+            runtime
+                .rollback_memory_promotion(rollback_id, Vec::new(), StableGateReason::None)
+                .unwrap();
+        }
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("FASTI-MEMORY-V4"));
+        assert!(raw.contains(&format!(",{memory_id},")));
+        let store = crate::ports::FileMemoryStore::new(&path).unwrap();
+        let mut restored = Runtime::with_store(16, 64, 16, store);
+        assert_eq!(restored.restore_memory().unwrap(), 1);
+        assert!(restored
+            .recall_memory(MemoryKind::Episodic, 0, 8)
+            .is_empty());
+        assert!(restored.l6_proposal_queue().is_empty());
+        assert!(restored
+            .memory_provenance_events()
+            .iter()
+            .any(
+                |event| event.disposition == StableProvenanceDisposition::RolledBack
+                    && event.target_id == u64::from(memory_id)
+            ));
+        let _ = std::fs::remove_file(&path);
     }
 }

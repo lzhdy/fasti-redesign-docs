@@ -76,6 +76,19 @@ impl L6ProposalDisposition {
     pub const fn code(self) -> u16 {
         self as u16
     }
+
+    pub fn from_code(code: u16) -> Option<Self> {
+        Some(match code {
+            0 => Self::Pending,
+            1 => Self::Held,
+            2 => Self::Rejected,
+            3 => Self::Expired,
+            4 => Self::Countered,
+            5 => Self::RolledBack,
+            6 => Self::Accepted,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -385,7 +398,8 @@ impl BoundedL6ProposalQueue {
         match envelope.disposition {
             L6ProposalDisposition::Pending
             | L6ProposalDisposition::Held
-            | L6ProposalDisposition::Countered => {
+            | L6ProposalDisposition::Countered
+            | L6ProposalDisposition::Accepted => {
                 envelope.disposition = L6ProposalDisposition::RolledBack;
                 Ok(envelope_id)
             }
@@ -395,6 +409,20 @@ impl BoundedL6ProposalQueue {
 
     pub fn accept(&mut self, _envelope_id: u64) -> Result<(), L6ProposalError> {
         Err(L6ProposalError::AcceptForbidden)
+    }
+
+    pub(crate) fn accept_for_runtime(&mut self, envelope_id: u64) -> Result<(), L6ProposalError> {
+        let envelope = self
+            .proposals
+            .get_mut(&envelope_id)
+            .ok_or(L6ProposalError::UnknownEnvelope)?;
+        match envelope.disposition {
+            L6ProposalDisposition::Pending => {
+                envelope.disposition = L6ProposalDisposition::Accepted;
+                Ok(())
+            }
+            _ => Err(L6ProposalError::AlreadyTerminal),
+        }
     }
 
     fn transition(

@@ -209,6 +209,22 @@ pub trait MemoryStorePort {
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    fn provenance_events(&self) -> Vec<StableProvenanceEvent> {
+        Vec::new()
+    }
+}
+
+pub(crate) trait RuntimeStableMemoryPort {
+    fn record_runtime_memory_event(
+        &mut self,
+        record: Option<MemoryRecord>,
+        event: StableProvenanceEvent,
+    ) -> Result<StableProvenanceEvent, PortError>;
+
+    fn runtime_provenance_events(&self) -> Vec<StableProvenanceEvent>;
+
+    fn runtime_provenance_by_rollback(&self, rollback_id: u64) -> Option<StableProvenanceEvent>;
 }
 
 #[derive(Debug, Clone)]
@@ -369,6 +385,12 @@ impl MemoryStorePort for InMemoryStore {
         for record in self.records.values_mut() {
             record.strength_bp = consolidate_strength(record.strength_bp, 1);
         }
+        let event = slow_consolidation_provenance(
+            task_id,
+            self.provenance.next_seq(),
+            StableProvenanceDisposition::Consolidated,
+        );
+        self.provenance.record(event).map_err(provenance_error)?;
         self.last_task_id = task_id;
         Ok(MaintenanceOutcome {
             task_id,
@@ -403,13 +425,54 @@ impl MemoryStorePort for InMemoryStore {
             for record in self.records.values_mut() {
                 record.strength_bp = consolidate_strength(record.strength_bp, applied);
             }
+            for outcome in outcomes.iter().filter(|outcome| !outcome.duplicate) {
+                let event = slow_consolidation_provenance(
+                    outcome.task_id,
+                    self.provenance.next_seq(),
+                    StableProvenanceDisposition::Consolidated,
+                );
+                self.provenance.record(event).map_err(provenance_error)?;
+            }
             self.last_task_id = last_task_id;
         }
         Ok(outcomes)
     }
 
+    fn provenance_events(&self) -> Vec<StableProvenanceEvent> {
+        self.provenance.iter().cloned().collect()
+    }
+
     fn len(&self) -> usize {
         self.records.len()
+    }
+}
+
+impl RuntimeStableMemoryPort for InMemoryStore {
+    fn record_runtime_memory_event(
+        &mut self,
+        record: Option<MemoryRecord>,
+        event: StableProvenanceEvent,
+    ) -> Result<StableProvenanceEvent, PortError> {
+        if let Some(record) = record {
+            self.write(record)?;
+        }
+        let mut event = event;
+        event.seq = self.provenance.next_seq();
+        let seq = event.seq;
+        self.provenance.record(event).map_err(provenance_error)?;
+        Ok(self
+            .provenance
+            .get(seq)
+            .ok_or(PortError::Corrupted)?
+            .clone())
+    }
+
+    fn runtime_provenance_events(&self) -> Vec<StableProvenanceEvent> {
+        self.provenance_events()
+    }
+
+    fn runtime_provenance_by_rollback(&self, rollback_id: u64) -> Option<StableProvenanceEvent> {
+        self.provenance.by_rollback_id(rollback_id).cloned()
     }
 }
 
@@ -793,6 +856,41 @@ fn runtime_provenance(record: &MemoryRecord, seq: u64) -> StableProvenanceEvent 
     )
 }
 
+fn slow_consolidation_provenance(
+    task_id: u64,
+    seq: u64,
+    disposition: StableProvenanceDisposition,
+) -> StableProvenanceEvent {
+    StableProvenanceEvent {
+        seq,
+        envelope_id: task_id,
+        rollback_id: 0,
+        source: StableProvenanceSource::RuntimeMaintenance,
+        protocol_version: 0,
+        schema_version: STABLE_PROVENANCE_SCHEMA_VERSION,
+        prompt_version: 0,
+        model_version: 0,
+        input_snapshot_fingerprint: 0,
+        parent_event_id: 0,
+        primary_evidence_id: 0,
+        evidence_refs: Vec::new(),
+        scope_kind: StableScopeKind::MaintenanceWindow,
+        scope_ref: task_id,
+        domain: StableDomain::General,
+        prior_kind: StablePriorKind::None,
+        channel: StableCorrectionChannel::SlowConsolidation,
+        disposition,
+        reason_code: StableGateReason::None,
+        confidence_bp: 0,
+        created_at_ns: 0,
+        expires_at_ns: 0,
+        counter_seq: 0,
+        rollback_to_seq: 0,
+        target_kind: StableTargetKind::None,
+        target_id: 0,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FileMemoryStore {
     path: PathBuf,
@@ -864,6 +962,87 @@ impl FileMemoryStore {
     pub fn provenance_for_memory(&self, memory_id: u32) -> Option<&StableProvenanceEvent> {
         self.provenance
             .by_target(StableTargetKind::Memory, u64::from(memory_id))
+    }
+
+    pub(crate) fn record_runtime_memory_event(
+        &mut self,
+        record: Option<MemoryRecord>,
+        mut event: StableProvenanceEvent,
+    ) -> Result<StableProvenanceEvent, PortError> {
+        self.ensure_writable()?;
+        if self.fault_mode == FaultMode::PartialWrite {
+            return Err(PortError::PartialWrite);
+        }
+        if let Some(record) = record {
+            validate_new_record(&record)?;
+        }
+        let snapshot = self.runtime_mutation_snapshot();
+        event.seq = self.provenance.next_seq();
+        if let Err(error) = self
+            .provenance
+            .record(event.clone())
+            .map_err(provenance_error)
+        {
+            self.restore_runtime_mutation_snapshot(snapshot);
+            return Err(error);
+        }
+        let mut updated = self.records.clone();
+        if let Some(record) = record {
+            updated.push(record);
+        }
+        if let Err(error) = self.rewrite_all_atomic(&updated, self.last_task_id) {
+            self.restore_runtime_mutation_snapshot(snapshot);
+            return Err(error);
+        }
+        self.records = updated;
+        self.rebuild_indexes();
+        self.provenance
+            .get(event.seq)
+            .cloned()
+            .ok_or(PortError::Corrupted)
+    }
+
+    fn runtime_mutation_snapshot(
+        &self,
+    ) -> (
+        StableProvenanceLedger,
+        Vec<MemoryRecord>,
+        BTreeMap<(u16, u64, u32), MemoryRecord>,
+        BTreeMap<(u64, u32), MemoryRecord>,
+        BTreeMap<(u64, u64, u32), MemoryRecord>,
+        u64,
+        Option<u8>,
+    ) {
+        (
+            self.provenance.clone(),
+            self.records.clone(),
+            self.kind_index.clone(),
+            self.evidence_index.clone(),
+            self.relation_index.clone(),
+            self.last_task_id,
+            self.on_disk_version,
+        )
+    }
+
+    fn restore_runtime_mutation_snapshot(
+        &mut self,
+        snapshot: (
+            StableProvenanceLedger,
+            Vec<MemoryRecord>,
+            BTreeMap<(u16, u64, u32), MemoryRecord>,
+            BTreeMap<(u64, u32), MemoryRecord>,
+            BTreeMap<(u64, u64, u32), MemoryRecord>,
+            u64,
+            Option<u8>,
+        ),
+    ) {
+        self.provenance = snapshot.0;
+        self.records = snapshot.1;
+        self.kind_index = snapshot.2;
+        self.evidence_index = snapshot.3;
+        self.relation_index = snapshot.4;
+        self.last_task_id = snapshot.5;
+        self.on_disk_version = snapshot.6;
     }
 
     pub fn prior_registrations(&self) -> Vec<StablePriorRegistration> {
@@ -1285,6 +1464,24 @@ impl FileMemoryStore {
     }
 }
 
+impl RuntimeStableMemoryPort for FileMemoryStore {
+    fn record_runtime_memory_event(
+        &mut self,
+        record: Option<MemoryRecord>,
+        event: StableProvenanceEvent,
+    ) -> Result<StableProvenanceEvent, PortError> {
+        FileMemoryStore::record_runtime_memory_event(self, record, event)
+    }
+
+    fn runtime_provenance_events(&self) -> Vec<StableProvenanceEvent> {
+        self.provenance_events()
+    }
+
+    fn runtime_provenance_by_rollback(&self, rollback_id: u64) -> Option<StableProvenanceEvent> {
+        self.provenance.by_rollback_id(rollback_id).cloned()
+    }
+}
+
 impl MemoryStorePort for FileMemoryStore {
     fn accept_maintenance_batch(&mut self, task_ids: &[u64]) -> Result<(), PortError> {
         FileMemoryStore::accept_maintenance_batch(self, task_ids)
@@ -1400,12 +1597,26 @@ impl MemoryStorePort for FileMemoryStore {
                 records: self.records.len(),
             });
         }
+        let snapshot = self.runtime_mutation_snapshot();
         let mut updated = self.records.clone();
         for record in &mut updated {
             record.strength_bp = consolidate_strength(record.strength_bp, 1);
         }
-        self.rewrite_all_atomic(&updated, task_id)?;
+        let event = slow_consolidation_provenance(
+            task_id,
+            self.provenance.next_seq(),
+            StableProvenanceDisposition::Consolidated,
+        );
+        if let Err(error) = self.provenance.record(event).map_err(provenance_error) {
+            self.restore_runtime_mutation_snapshot(snapshot);
+            return Err(error);
+        }
+        if let Err(error) = self.rewrite_all_atomic(&updated, task_id) {
+            self.restore_runtime_mutation_snapshot(snapshot);
+            return Err(error);
+        }
         self.records = updated;
+        self.rebuild_indexes();
         self.last_task_id = task_id;
         Ok(MaintenanceOutcome {
             task_id,
@@ -1439,14 +1650,34 @@ impl MemoryStorePort for FileMemoryStore {
             });
         }
         if applied > 0 {
+            let snapshot = self.runtime_mutation_snapshot();
             for record in &mut updated {
                 record.strength_bp = consolidate_strength(record.strength_bp, applied);
             }
-            self.rewrite_all_atomic(&updated, last_task_id)?;
+            for outcome in outcomes.iter().filter(|outcome| !outcome.duplicate) {
+                let event = slow_consolidation_provenance(
+                    outcome.task_id,
+                    self.provenance.next_seq(),
+                    StableProvenanceDisposition::Consolidated,
+                );
+                if let Err(error) = self.provenance.record(event).map_err(provenance_error) {
+                    self.restore_runtime_mutation_snapshot(snapshot);
+                    return Err(error);
+                }
+            }
+            if let Err(error) = self.rewrite_all_atomic(&updated, last_task_id) {
+                self.restore_runtime_mutation_snapshot(snapshot);
+                return Err(error);
+            }
             self.records = updated;
+            self.rebuild_indexes();
             self.last_task_id = last_task_id;
         }
         Ok(outcomes)
+    }
+
+    fn provenance_events(&self) -> Vec<StableProvenanceEvent> {
+        self.provenance.iter().cloned().collect()
     }
 
     fn len(&self) -> usize {
@@ -1530,6 +1761,30 @@ impl MemoryStorePort for FaultingStore {
 
     fn len(&self) -> usize {
         0
+    }
+}
+
+impl RuntimeStableMemoryPort for FaultingStore {
+    fn record_runtime_memory_event(
+        &mut self,
+        _record: Option<MemoryRecord>,
+        _event: StableProvenanceEvent,
+    ) -> Result<StableProvenanceEvent, PortError> {
+        match self.mode {
+            FaultMode::None => Err(PortError::Unavailable),
+            FaultMode::Unavailable => Err(PortError::Unavailable),
+            FaultMode::Corrupted => Err(PortError::Corrupted),
+            FaultMode::Timeout => Err(PortError::Timeout),
+            FaultMode::PartialWrite => Err(PortError::PartialWrite),
+        }
+    }
+
+    fn runtime_provenance_events(&self) -> Vec<StableProvenanceEvent> {
+        Vec::new()
+    }
+
+    fn runtime_provenance_by_rollback(&self, _rollback_id: u64) -> Option<StableProvenanceEvent> {
+        None
     }
 }
 
@@ -2452,7 +2707,19 @@ mod tests {
         assert_eq!(reopened.replay(0).unwrap()[0].strength_bp, 7_000);
 
         let raw = std::fs::read_to_string(&path).unwrap();
-        assert!(raw.starts_with("FASTI-MEMORY-V4,6,1,2\n"));
+        assert!(raw.starts_with("FASTI-MEMORY-V4,6,1,4\n"));
+        assert_eq!(
+            reopened
+                .provenance_events()
+                .iter()
+                .map(|event| event.disposition)
+                .collect::<Vec<_>>(),
+            vec![
+                StableProvenanceDisposition::LegacyEffective,
+                StableProvenanceDisposition::Consolidated,
+                StableProvenanceDisposition::Consolidated,
+            ]
+        );
         assert!(reopened.migration_backup_path().exists());
         let prefix = path.file_name().unwrap().to_string_lossy().to_string();
         let leftovers = std::fs::read_dir(path.parent().unwrap())

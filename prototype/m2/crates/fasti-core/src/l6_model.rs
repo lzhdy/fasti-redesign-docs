@@ -470,7 +470,9 @@ impl StableHash for SomaticSnapshot {
         hasher.write_f32(self.energy);
         hasher.write_f32(self.integrity);
         hasher.write_f32(self.fatigue);
-        hasher.write_f32(self.sleep_pressure);
+        // Routine tick housekeeping advances baseline sleep pressure even when
+        // no semantic event is handled. It therefore must not invalidate an L6
+        // candidate that is promoted within the same logical processing window.
         hasher.write_u16(self.current_action);
         hasher.write_u16(self.reflex_state);
         hasher.write_u64(self.reflex_updated_ns);
@@ -513,14 +515,17 @@ impl StableHash for RuntimeSnapshot {
         hasher.write_f32(self.motivation_pressure);
         hasher.write_usize(self.memory_len);
         hasher.write_usize(self.output_len);
-        hasher.write_usize(self.audit_len);
+        // Audit ring length and no-progress housekeeping count are routine
+        // telemetry. They can change immediately after the L6 snapshot is taken
+        // but before Runtime promotion; excluding them preserves stale detection
+        // for semantic state without making every pending candidate permanently
+        // stale due to the Runtime's own bookkeeping.
         hasher.write_usize(self.goal_len);
         hasher.write_usize(self.active_goal_len);
         hasher.write_usize(self.goal_transition_len);
         hasher.write_u32(self.drive_total_pressure);
         hasher.write_usize(self.attention_focus_len);
         hasher.write_usize(self.attention_queue_len);
-        hasher.write_u32(self.attention_no_progress_cycles);
         hasher.write_u16(self.last_decision_code);
         hasher.write_u64(self.decision_nodes);
         hasher.write_bool(self.decision_truncated);
@@ -574,11 +579,9 @@ impl StableHash for SelfExperienceRef {
 
 impl StableHash for SelfModelSnapshot {
     fn stable_hash(&self, hasher: &mut StableHasher) {
-        hasher.write_u64(self.continuity_version);
-        hasher.write_u64(self.revision_version);
-        hasher.write_u16(self.last_reason_code);
-        hasher.write_u64(self.last_evidence_id);
-        hasher.write_u32(self.last_parent_event_id);
+        // Version/reason bookkeeping advances on empty progress-witness ticks.
+        // Freshness hashes cover evidence-backed semantic contents, not these
+        // routine revision counters.
         self.active_goal_ids.stable_hash(hasher);
         self.current_action.stable_hash(hasher);
         self.capability_refs.stable_hash(hasher);

@@ -386,10 +386,14 @@ impl StableProvenanceEvent {
                 return Err(StableProvenanceError::InvalidEvent);
             }
         }
-        let legacy_migration = self.channel == StableCorrectionChannel::LegacyMigration;
+        let evidence_exempt_channel = matches!(
+            self.channel,
+            StableCorrectionChannel::LegacyMigration | StableCorrectionChannel::SlowConsolidation
+        );
         if self.evidence_refs.is_empty()
-            && !legacy_migration
+            && !evidence_exempt_channel
             && self.prior_kind == StablePriorKind::None
+            && self.disposition != StableProvenanceDisposition::RolledBack
         {
             return Err(StableProvenanceError::InvalidEvent);
         }

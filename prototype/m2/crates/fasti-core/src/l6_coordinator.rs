@@ -8,8 +8,8 @@ use crate::l6_model::{
     L6ModelFaultReason, L6ModelHealth, L6ModelRequest, L6ModelResponse, L6_PROTOCOL_VERSION,
 };
 use crate::l6_proposal::{
-    BoundedL6ProposalQueue, L6ProposalDraft, L6ProposalError, L6ProposalSourceCategory,
-    L6_PROMPT_VERSION,
+    BoundedL6ProposalQueue, L6ExpiryReport, L6ProposalDraft, L6ProposalError,
+    L6ProposalSourceCategory, L6_PROMPT_VERSION,
 };
 
 pub const L6_CIRCUIT_FAILURE_THRESHOLD: u32 = 3;
@@ -185,6 +185,45 @@ impl L6RuntimeCoordinator {
 
     pub fn queue(&self) -> &BoundedL6ProposalQueue {
         &self.queue
+    }
+
+    pub(crate) fn accept_memory_for_runtime(
+        &mut self,
+        envelope_id: u64,
+    ) -> Result<(), L6ProposalError> {
+        self.queue.accept_for_runtime(envelope_id)
+    }
+
+    pub(crate) fn hold_memory_for_runtime(
+        &mut self,
+        envelope_id: u64,
+    ) -> Result<(), L6ProposalError> {
+        self.queue.hold(envelope_id)
+    }
+
+    pub(crate) fn reject_memory_for_runtime(
+        &mut self,
+        envelope_id: u64,
+    ) -> Result<(), L6ProposalError> {
+        self.queue.reject(envelope_id)
+    }
+
+    pub(crate) fn counter_memory_for_runtime(
+        &mut self,
+        envelope_id: u64,
+    ) -> Result<(), L6ProposalError> {
+        self.queue.counter(envelope_id)
+    }
+
+    pub(crate) fn rollback_memory_for_runtime(
+        &mut self,
+        rollback_id: u64,
+    ) -> Result<u64, L6ProposalError> {
+        self.queue.rollback_by_id(rollback_id)
+    }
+
+    pub(crate) fn sweep_expired_for_runtime(&mut self, now_ns: u64) -> L6ExpiryReport {
+        self.queue.sweep_expired(now_ns)
     }
 
     pub fn record_language_success(&mut self) {

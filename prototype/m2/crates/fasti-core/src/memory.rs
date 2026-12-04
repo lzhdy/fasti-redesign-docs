@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
 #[repr(u16)]
@@ -89,6 +89,7 @@ pub struct MemoryHistory {
     evidence_index: BTreeMap<(u64, u32), u64>,
     parent_index: BTreeMap<(u32, u32), ()>,
     relation_index: BTreeMap<(u64, u64, u32), ()>,
+    rollback_tombstones: BTreeSet<u32>,
     next_id: u32,
 }
 
@@ -102,6 +103,7 @@ impl MemoryHistory {
             evidence_index: BTreeMap::new(),
             parent_index: BTreeMap::new(),
             relation_index: BTreeMap::new(),
+            rollback_tombstones: BTreeSet::new(),
             next_id: 1,
         }
     }
@@ -157,6 +159,7 @@ impl MemoryHistory {
         self.evidence_index.clear();
         self.parent_index.clear();
         self.relation_index.clear();
+        self.rollback_tombstones.clear();
         for record in records.into_iter().skip(keep_from).take(self.capacity) {
             self.insert_record_indexes(&record);
             self.records.insert((record.time_ns, record.id), record);
@@ -193,6 +196,31 @@ impl MemoryHistory {
 
     pub fn contains_content(&self, content: u64) -> bool {
         self.content_index.contains_key(&content)
+    }
+
+    pub fn is_rolled_back(&self, id: u32) -> bool {
+        self.rollback_tombstones.contains(&id)
+    }
+
+    pub fn rollback_tombstones(&self) -> impl Iterator<Item = u32> + '_ {
+        self.rollback_tombstones.iter().copied()
+    }
+
+    pub fn mark_rolled_back(&mut self, id: u32) -> bool {
+        let Some((time_ns, record)) =
+            self.records
+                .iter()
+                .find_map(|((time_ns, record_id), record)| {
+                    (*record_id == id).then_some((*time_ns, *record))
+                })
+        else {
+            return false;
+        };
+        if !self.rollback_tombstones.insert(id) {
+            return false;
+        }
+        self.remove_record_indexes(&record, time_ns, id);
+        true
     }
 
     pub fn recall(&self, kind: MemoryKind, since_ns: u64, limit: usize) -> Vec<MemoryRecord> {
