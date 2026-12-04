@@ -27,11 +27,12 @@ use crate::event::{
     KIND_MOTIVATION_PRESSURE_RELEASED, KIND_NEURAL_AUTONOMIC_CHANGED, KIND_NEURAL_HANDLER_FAULT,
     KIND_NEURAL_MODE_BROADCAST, KIND_NEURAL_REFLEX, KIND_NEURAL_SALIENCE, KIND_OTHER_MODEL_QUERIED,
     KIND_OTHER_MODEL_UPDATED, KIND_PLAN_SELECTED, KIND_PLAN_STEP, KIND_PLAN_TRUNCATED,
-    KIND_PROGRESS_WITNESS, KIND_SANDBOX_EVENT, KIND_SELF_MODEL_QUERIED, KIND_SELF_MODEL_UPDATED,
-    KIND_SOMATIC_CHANGED, KIND_VALUE_CONFLICT, KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION,
-    MODULE_ATTENTION, MODULE_AUDIT, MODULE_BRAIN, MODULE_DECISION, MODULE_ENDOCRINE, MODULE_GOAL,
-    MODULE_LEARNING, MODULE_MEMORY, MODULE_MOTIVATION, MODULE_NEURAL, MODULE_OTHER, MODULE_SANDBOX,
-    MODULE_SELF, MODULE_SOMATIC, MODULE_WORLD,
+    KIND_PROGRESS_WITNESS, KIND_SANDBOX_EVENT, KIND_SELF_MIRROR_QUERIED, KIND_SELF_MIRROR_UPDATED,
+    KIND_SELF_MODEL_QUERIED, KIND_SELF_MODEL_UPDATED, KIND_SOMATIC_CHANGED, KIND_VALUE_CONFLICT,
+    KIND_WORLD_ACTION, KIND_WORLD_EVENT, MODULE_ACTION, MODULE_ATTENTION, MODULE_AUDIT,
+    MODULE_BRAIN, MODULE_DECISION, MODULE_ENDOCRINE, MODULE_GOAL, MODULE_LEARNING, MODULE_MEMORY,
+    MODULE_MOTIVATION, MODULE_NEURAL, MODULE_OTHER, MODULE_SANDBOX, MODULE_SELF, MODULE_SOMATIC,
+    MODULE_WORLD,
 };
 use crate::goal::{
     Goal, GoalDraft, GoalError, GoalKind, GoalLedger, GoalLedgerSnapshot, GoalStatus,
@@ -63,6 +64,7 @@ use crate::sandbox::{
 };
 use crate::scheduler::{LaneId, MultiRateScheduler};
 use crate::self_model::{SelfModel, SelfModelSnapshot, SelfRevisionReason};
+use crate::social_mirror::{SocialMirrorModel, SocialMirrorSnapshot};
 use crate::somatic::{
     SomaticError, SomaticField, SomaticSnapshot, SomaticState, SOMATIC_DAMAGE_STEP,
     SOMATIC_MAINTENANCE_PRESSURE_STEP, SOMATIC_REPAIR_STEP, SOMATIC_SLEEP_PRESSURE_STEP,
@@ -191,6 +193,7 @@ pub struct RuntimeStats {
     pub learning_store_failures: u64,
     pub self_model_faults: u64,
     pub other_model_faults: u64,
+    pub social_mirror_faults: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,6 +259,7 @@ pub struct Runtime<
     last_learning_progress_bp: u16,
     self_model: SelfModel,
     other_model: OtherModel,
+    social_mirror: SocialMirrorModel,
 }
 
 impl Runtime {
@@ -350,6 +354,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             last_learning_progress_bp: 0,
             self_model: SelfModel::new(),
             other_model: OtherModel::new(),
+            social_mirror: SocialMirrorModel::new(),
         }
     }
 
@@ -496,6 +501,85 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             observer_id as u64,
             parent_event_id,
         );
+        false
+    }
+
+    pub fn social_mirror_snapshot(&self) -> SocialMirrorSnapshot {
+        self.social_mirror.snapshot()
+    }
+
+    pub fn query_social_mirror(&mut self, query_key: u64) -> SocialMirrorSnapshot {
+        let snapshot = self.social_mirror.snapshot();
+        let event = self.clock.make_event(
+            MODULE_SELF,
+            MODULE_AUDIT,
+            KIND_SELF_MIRROR_QUERIED,
+            Payload::new(
+                query_key,
+                u64::from(snapshot.active_count),
+                u64::from(snapshot.held_count),
+                u64::from(snapshot.conflict_count),
+            ),
+        );
+        self.audit.push(event);
+        snapshot
+    }
+
+    pub fn record_social_mirror(
+        &mut self,
+        observer_id: u16,
+        area_code: u16,
+        target_ref_key: u64,
+        content_token: u64,
+        direction_bp: i16,
+        evidence_id: u64,
+        parent_event_id: u32,
+    ) -> bool {
+        let relation_key =
+            (u64::from(observer_id) << 16) | u64::from(WorldObserverRole::Other.code());
+        let Some(relationship) = self.other_model.relationship_ref(relation_key) else {
+            self.record_social_mirror_fault(evidence_id, observer_id, parent_event_id);
+            return false;
+        };
+        let other_snapshot = self.other_model.snapshot();
+        let fact_continuity = self
+            .self_model
+            .snapshot()
+            .continuity_version
+            .max(other_snapshot.continuity_version);
+        let recorded = self.social_mirror.record_proposition(
+            observer_id,
+            area_code,
+            target_ref_key,
+            content_token,
+            direction_bp,
+            evidence_id,
+            parent_event_id,
+            self.clock.now_ns(),
+            fact_continuity,
+            &other_snapshot,
+            relationship,
+        );
+        if recorded {
+            let snapshot = self.social_mirror.snapshot();
+            let mut update = self.clock.make_event(
+                MODULE_SELF,
+                MODULE_AUDIT,
+                KIND_SELF_MIRROR_UPDATED,
+                Payload::new(
+                    snapshot.revision_version,
+                    relation_key,
+                    u64::from(area_code),
+                    snapshot.propositions.len() as u64,
+                ),
+            );
+            if parent_event_id != 0 {
+                update = update.with_parent(parent_event_id);
+            }
+            self.audit.push(update);
+            return true;
+        }
+        self.record_social_mirror_fault(evidence_id, observer_id, parent_event_id);
         false
     }
 
@@ -1116,6 +1200,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
                 self.audit.push(event);
                 self.rebuild_self_model();
                 self.rebuild_other_model();
+                self.rebuild_social_mirror();
                 Ok(count)
             }
             Err(_) => {
@@ -1863,6 +1948,15 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         }
     }
 
+    fn rebuild_social_mirror(&mut self) {
+        let continuity = self
+            .self_model
+            .snapshot()
+            .continuity_version
+            .max(self.other_model.snapshot().continuity_version);
+        self.social_mirror.rebuild(continuity);
+    }
+
     fn record_other_world_event(&mut self, event: Event, world_meta: Option<&WorldEnvelopeMeta>) {
         let Some(meta) = world_meta else {
             return;
@@ -1912,6 +2006,20 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             MODULE_AUDIT,
             KIND_AUDIT_FAULT,
             Payload::new(evidence_id, observer_id, parent_id as u64, 0),
+        );
+        if parent_id != 0 {
+            fault = fault.with_parent(parent_id);
+        }
+        self.audit.push(fault);
+    }
+
+    fn record_social_mirror_fault(&mut self, evidence_id: u64, observer_id: u16, parent_id: u32) {
+        self.stats.social_mirror_faults += 1;
+        let mut fault = self.clock.make_event(
+            MODULE_SELF,
+            MODULE_AUDIT,
+            KIND_AUDIT_FAULT,
+            Payload::new(evidence_id, u64::from(observer_id), u64::from(parent_id), 0),
         );
         if parent_id != 0 {
             fault = fault.with_parent(parent_id);
@@ -2099,6 +2207,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             state.maintenance_bp,
         );
         let other_relationship = self.other_model.latest_relationship();
+        let self_mirror = self.social_mirror.latest_context_ref();
         DecisionContext {
             now_ns: self.clock.now_ns(),
             state,
@@ -2109,6 +2218,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             abandon_recommended,
             learning,
             other_relationship,
+            self_mirror,
         }
     }
 

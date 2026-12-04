@@ -559,6 +559,9 @@ fn brain_role_leaves_do_not_depend_on_memory_or_store_implementations() {
         "MemoryHistory",
         "FileMemoryStore",
         "InMemoryStore",
+        "SocialMirrorModel",
+        "record_social_mirror",
+        "KIND_SELF_MIRROR_UPDATED",
     ];
 
     for source in ["attention.rs", "decision.rs", "action.rs", "neural.rs"] {

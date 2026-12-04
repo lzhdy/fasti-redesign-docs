@@ -388,6 +388,7 @@ fn default_hint_keeps_m23_decision_baseline() {
         abandon_recommended: false,
         learning: LearningHint::default(),
         other_relationship: None,
+        self_mirror: None,
     };
     let outcome = DecisionEngine::new(DecisionPolicy::default()).decide(context);
 
@@ -505,6 +506,7 @@ fn learned_hint_raises_advance_goal_goal_ledger() {
         abandon_recommended: false,
         learning: hint,
         other_relationship: None,
+        self_mirror: None,
     };
     let outcome = DecisionEngine::new(DecisionPolicy::default()).decide(context);
     let advance = outcome

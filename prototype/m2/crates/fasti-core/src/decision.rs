@@ -491,6 +491,7 @@ pub struct DecisionContext {
     pub abandon_recommended: bool,
     pub learning: LearningHint,
     pub other_relationship: Option<crate::other_model::OtherRelationshipRef>,
+    pub self_mirror: Option<crate::social_mirror::SelfMirrorRef>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1503,6 +1504,7 @@ mod tests {
             abandon_recommended: false,
             learning: LearningHint::default(),
             other_relationship: None,
+            self_mirror: None,
         }
     }
 

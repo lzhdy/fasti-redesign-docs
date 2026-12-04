@@ -62,6 +62,8 @@ pub const KIND_SELF_MODEL_UPDATED: u16 = 42;
 pub const KIND_SELF_MODEL_QUERIED: u16 = 43;
 pub const KIND_OTHER_MODEL_UPDATED: u16 = 44;
 pub const KIND_OTHER_MODEL_QUERIED: u16 = 45;
+pub const KIND_SELF_MIRROR_UPDATED: u16 = 46;
+pub const KIND_SELF_MIRROR_QUERIED: u16 = 47;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Payload(pub [u64; 4]);
 
