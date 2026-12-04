@@ -433,6 +433,7 @@ fn bench_scheduler(iterations: usize) -> Stats {
     let mut scheduler = MultiRateScheduler::default();
     for index in 0..1_000_u64 {
         black_box(scheduler.poll(index * 1_000_000));
+        black_box(scheduler.pop_due());
     }
 
     let mut samples = Vec::with_capacity(iterations);
@@ -440,6 +441,7 @@ fn bench_scheduler(iterations: usize) -> Stats {
     for index in 0..iterations as u64 {
         let tick = Instant::now();
         black_box(scheduler.poll(index * 1_000_000));
+        black_box(scheduler.pop_due());
         samples.push(tick.elapsed().as_nanos());
     }
     let elapsed = start.elapsed().as_nanos();

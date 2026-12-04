@@ -125,6 +125,7 @@ pub const DEFAULT_GOAL_HISTORY_CAPACITY: usize = 256;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TickReport {
     pub due_lanes: [Option<LaneId>; 7],
+    pub served_lanes: [Option<LaneId>; 7],
     pub lane: Option<LaneId>,
     pub budget: usize,
     pub handled: usize,
@@ -1726,30 +1727,46 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
 
     pub fn tick(&mut self, now_ns: u64) -> TickReport {
         let due_lanes = self.scheduler.poll(now_ns);
-        let lane = due_lanes.iter().flatten().next().copied();
         let queue_len_before = self.queue_len();
-        let mut budget = match lane {
-            Some(LaneId::L0Reflex) => 256,
-            Some(LaneId::L1Neural) => 128,
-            Some(LaneId::L2Cognitive) => 64,
-            Some(_) => 16,
-            None => 0,
-        };
-        let degraded = budget > 0
+        let degraded = queue_len_before > 0
             && queue_len_before.saturating_mul(100)
                 >= self
                     .queue_capacity()
                     .saturating_mul(OVERLOAD_HIGH_WATERMARK_PERCENT);
         if degraded {
-            budget = (budget / 4).max(1);
             self.stats.overload_ticks += 1;
         }
+
+        let mut served_lanes = [None; 7];
+        let mut served_count = 0;
+        let mut budget = 0;
+        let mut handled = 0;
+        while let Some(lane) = self.scheduler.pop_due() {
+            served_lanes[served_count] = Some(lane);
+            served_count += 1;
+
+            if self.queue_len() == 0 {
+                continue;
+            }
+            let mut lane_budget = match lane {
+                LaneId::L0Reflex => 256,
+                LaneId::L1Neural => 128,
+                LaneId::L2Cognitive => 64,
+                _ => 16,
+            };
+            if degraded {
+                lane_budget = (lane_budget / 4).max(1);
+            }
+            budget += lane_budget;
+            let lane_handled = self.pump_batch(lane_budget);
+            handled += lane_handled;
+            if lane_handled > 0 {
+                break;
+            }
+        }
+        let lane = served_lanes[0];
+
         let witness_generation_before = self.progress_witness_generation;
-        let handled = if budget == 0 {
-            0
-        } else {
-            self.pump_batch(budget)
-        };
         self.stats.scheduler_ticks += 1;
         let attention_now = now_ns.max(self.clock.now_ns());
         let attention_decisions = self.maintain_attention_at(attention_now);
@@ -1768,6 +1785,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         }
         TickReport {
             due_lanes,
+            served_lanes,
             lane,
             budget,
             handled,
@@ -3454,6 +3472,71 @@ mod tests {
         assert_eq!(report.queue_len_after, 44);
         assert!(!report.degraded);
         assert_eq!(runtime.stats().scheduler_ticks, 1);
+    }
+
+    #[test]
+    fn empty_tick_drains_due_backlog_without_silent_lane_skips() {
+        let mut runtime = Runtime::new(1_024, 64, 16);
+        let report = runtime.tick(0);
+
+        assert_eq!(report.due_lanes.iter().flatten().count(), LaneId::ALL.len());
+        assert_eq!(
+            report
+                .served_lanes
+                .iter()
+                .flatten()
+                .copied()
+                .collect::<Vec<_>>(),
+            LaneId::ALL.to_vec()
+        );
+        assert_eq!(report.lane, Some(LaneId::L0Reflex));
+        assert_eq!(report.budget, 0);
+        assert_eq!(report.handled, 0);
+    }
+
+    #[test]
+    fn l0_keeps_priority_and_backlog_reaches_lower_lanes_after_drain() {
+        let mut runtime = Runtime::new(1_024, 64, 16);
+        let publisher = runtime.publisher();
+        for id in 0..300 {
+            publisher
+                .publish(Event::new(
+                    id,
+                    0,
+                    MODULE_WORLD,
+                    MODULE_NEURAL,
+                    KIND_WORLD_ACTION,
+                    Payload::default(),
+                ))
+                .unwrap();
+        }
+
+        let first = runtime.tick(0);
+        assert_eq!(first.lane, Some(LaneId::L0Reflex));
+        assert_eq!(first.served_lanes[0], Some(LaneId::L0Reflex));
+        assert_eq!(first.served_lanes[1], None);
+        assert_eq!(first.handled, 256);
+        assert_eq!(first.queue_len_after, 44);
+        assert!(first.due_lanes[2..].iter().all(Option::is_some));
+
+        let second = runtime.tick(1_000_000);
+        assert_eq!(second.lane, Some(LaneId::L0Reflex));
+        assert_eq!(second.handled, 44);
+        assert_eq!(second.queue_len_after, 0);
+        assert!(second.due_lanes[2..].iter().all(Option::is_some));
+
+        let third = runtime.tick(2_000_000);
+        assert_eq!(
+            third
+                .served_lanes
+                .iter()
+                .flatten()
+                .copied()
+                .collect::<Vec<_>>(),
+            LaneId::ALL.to_vec()
+        );
+        assert_eq!(third.handled, 0);
+        assert_eq!(third.queue_len_after, 0);
     }
 
     #[test]
