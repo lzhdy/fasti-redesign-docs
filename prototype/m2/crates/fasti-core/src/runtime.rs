@@ -98,8 +98,9 @@ use crate::somatic::{
 };
 use crate::stable_provenance::{
     StableCorrectionChannel, StableDomain, StableGateReason, StablePriorKind,
-    StableProvenanceDisposition, StableProvenanceEvent, StableProvenanceSource, StableScopeKind,
-    StableTargetKind, STABLE_PROVENANCE_SCHEMA_VERSION,
+    StableProvenanceDisposition, StableProvenanceEvent, StableProvenanceHygieneReport,
+    StableProvenanceLearningHygiene, StableProvenanceQueueHygiene, StableProvenanceSource,
+    StableScopeKind, StableTargetKind, STABLE_PROVENANCE_SCHEMA_VERSION,
 };
 use crate::world_boundary::{
     decode_world_envelope, WorldBoundary, WorldEnvelopeMeta, WorldInputRequest, WorldObserverRole,
@@ -1008,6 +1009,75 @@ impl<
 {
     pub fn memory_provenance_events(&self) -> Vec<StableProvenanceEvent> {
         self.memory_store.runtime_provenance_events()
+    }
+
+    pub fn stable_provenance_hygiene_report(&self) -> StableProvenanceHygieneReport {
+        let events = self.memory_store.runtime_provenance_events();
+        let mut report = StableProvenanceHygieneReport::from_events(&events);
+        let queue = self.l6.queue();
+        let mut queue_hygiene = StableProvenanceQueueHygiene {
+            capacity: crate::l6_proposal::L6_MAX_PROPOSALS as u64,
+            terminal_audit_capacity: crate::l6_proposal::L6_MAX_TERMINAL_AUDIT as u64,
+            current_len: queue.len() as u64,
+            active_len: queue.active_len() as u64,
+            terminal_len: queue.len().saturating_sub(queue.active_len()) as u64,
+            ..StableProvenanceQueueHygiene::default()
+        };
+        for envelope in queue.iter_ordered() {
+            match envelope.disposition {
+                L6ProposalDisposition::Pending => queue_hygiene.pending += 1,
+                L6ProposalDisposition::Held => queue_hygiene.held += 1,
+                L6ProposalDisposition::Rejected => queue_hygiene.rejected += 1,
+                L6ProposalDisposition::Expired => queue_hygiene.expired += 1,
+                L6ProposalDisposition::Countered => queue_hygiene.countered += 1,
+                L6ProposalDisposition::RolledBack => queue_hygiene.rolled_back += 1,
+                L6ProposalDisposition::Accepted => queue_hygiene.accepted += 1,
+            }
+        }
+
+        let snapshot = self.learning.snapshot();
+        let mut learning_hygiene = StableProvenanceLearningHygiene {
+            entries: snapshot.entries.len() as u64,
+            updates: snapshot.updates_count,
+            duplicates: self.stats.learning_duplicates,
+            ..StableProvenanceLearningHygiene::default()
+        };
+        for entry in &snapshot.entries {
+            learning_hygiene.attempts = learning_hygiene
+                .attempts
+                .saturating_add(u64::from(entry.attempts));
+            learning_hygiene.fast_error_sum_bp = learning_hygiene
+                .fast_error_sum_bp
+                .saturating_add(u64::from(entry.fast_error_bp));
+            learning_hygiene.fast_error_sample_count =
+                learning_hygiene.fast_error_sample_count.saturating_add(1);
+            learning_hygiene.slow_error_sum_bp = learning_hygiene
+                .slow_error_sum_bp
+                .saturating_add(u64::from(entry.slow_error_bp));
+            learning_hygiene.slow_error_sample_count =
+                learning_hygiene.slow_error_sample_count.saturating_add(1);
+        }
+
+        let stored_memory_ids: std::collections::BTreeSet<u32> =
+            self.memory.replay(0).map(|record| record.id).collect();
+        for event in &events {
+            if event.disposition == StableProvenanceDisposition::Accepted
+                && event.target_kind == StableTargetKind::Memory
+                && u32::try_from(event.target_id)
+                    .map(|id| !stored_memory_ids.contains(&id))
+                    .unwrap_or(true)
+            {
+                report.orphan_journal_events = report.orphan_journal_events.saturating_add(1);
+            }
+        }
+        let rollback_tombstones = self.memory.rollback_tombstones().count() as u64;
+        report.apply_runtime_observations(
+            queue_hygiene,
+            learning_hygiene,
+            self.stats.memory_restore_failures,
+            rollback_tombstones,
+        );
+        report
     }
 
     pub fn promote_memory_proposal(
@@ -4911,6 +4981,81 @@ mod tests {
             L6ProposalDisposition::Pending
         );
         assert!(runtime.memory_provenance_events().is_empty());
+    }
+
+    #[test]
+    fn hygiene_report_starts_zero_without_a_score_or_personality_label() {
+        let runtime = Runtime::new(16, 64, 16);
+        let report = runtime.stable_provenance_hygiene_report();
+        assert_eq!(report.total_events, 0);
+        assert_eq!(
+            report.queue.capacity,
+            crate::l6_proposal::L6_MAX_PROPOSALS as u64
+        );
+        assert_eq!(
+            report.queue.terminal_audit_capacity,
+            crate::l6_proposal::L6_MAX_TERMINAL_AUDIT as u64
+        );
+        assert_eq!(report.queue.current_len, 0);
+        assert_eq!(report.learning.entries, 0);
+        assert_eq!(report.rollback_tombstones, 0);
+        assert_eq!(report.migration_failures, 0);
+        assert_eq!(report.domain_reports.len(), 4);
+    }
+
+    #[test]
+    fn hygiene_report_aggregates_promotion_rollback_queue_and_learning_counts() {
+        let mut runtime = runtime_with_memory_drafts(vec![memory_promotion_draft(99, 1_000)]);
+        let receipt = runtime.promote_memory_proposal(1, 0).unwrap();
+        let application = runtime
+            .learning
+            .apply_with_rate(
+                &LearningFeedback {
+                    outcome_id: 1,
+                    time_ns: 1,
+                    action_kind: ActionKind::Observe,
+                    goal_kind: Some(GoalKind::Safety),
+                    threat_bp: 0,
+                    uncertainty_bp: 0,
+                    energy_bp: 8_000,
+                    maintenance_bp: 0,
+                    reward_bp: -300,
+                    success: false,
+                },
+                LearningRateProfile::default(),
+            )
+            .unwrap();
+        assert!(application.update.is_some());
+
+        runtime
+            .rollback_memory_promotion(receipt.rollback_id, Vec::new(), StableGateReason::None)
+            .unwrap();
+        let report = runtime.stable_provenance_hygiene_report();
+
+        assert_eq!(report.total_events, 2);
+        assert_eq!(
+            report.disposition_counts[StableProvenanceDisposition::Accepted.code() as usize],
+            1
+        );
+        assert_eq!(
+            report.disposition_counts[StableProvenanceDisposition::RolledBack.code() as usize],
+            1
+        );
+        assert_eq!(report.rollback_events, 1);
+        assert_eq!(report.rollback_success, 1);
+        assert_eq!(report.rollback_inconsistencies, 0);
+        assert_eq!(report.orphan_journal_events, 0);
+        assert_eq!(report.rollback_tombstones, 1);
+        assert_eq!(report.queue.current_len, 1);
+        assert_eq!(report.queue.active_len, 0);
+        assert_eq!(report.queue.terminal_len, 1);
+        assert_eq!(report.queue.rolled_back, 1);
+        assert_eq!(report.learning.entries, 1);
+        assert_eq!(report.learning.attempts, 1);
+        assert_eq!(report.learning.updates, 1);
+        assert_eq!(report.learning.fast_error_sample_count, 1);
+        assert_eq!(report.learning.slow_error_sample_count, 1);
+        assert!(report.learning.fast_error_sum_bp > 0 || report.learning.slow_error_sum_bp > 0);
     }
 
     #[test]

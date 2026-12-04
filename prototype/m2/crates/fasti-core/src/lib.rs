@@ -189,6 +189,10 @@ pub use somatic::{
     SOMATIC_MAINTENANCE_PRESSURE_STEP, SOMATIC_REPAIR_STEP, SOMATIC_SLEEP_PRESSURE_STEP,
     SOMATIC_SLEEP_TRIGGER,
 };
+pub use stable_provenance::{
+    StableProvenanceDimensionReport, StableProvenanceHygieneReport,
+    StableProvenanceLearningHygiene, StableProvenanceQueueHygiene,
+};
 pub use world_boundary::{
     decode_world_envelope, encode_world_payload, WorldAction, WorldActionReceipt, WorldBoundary,
     WorldEnvelopeMeta, WorldInput, WorldInputRequest, WorldObserverRole, WorldOutcome, WorldPort,

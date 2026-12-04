@@ -11,6 +11,11 @@ pub const MAX_STABLE_EVIDENCE_REFS: usize = 8;
 pub const MAX_STABLE_PRIOR_REGISTRATIONS: usize = 32;
 pub const MAX_STABLE_PRIOR_TERMINAL_EVENTS: usize = 8;
 pub const MAX_STABLE_CONFIDENCE_BP: u16 = 10_000;
+pub const STABLE_SOURCE_COUNT: usize = 14;
+pub const STABLE_CHANNEL_COUNT: usize = 5;
+pub const STABLE_DISPOSITION_COUNT: usize = 10;
+pub const STABLE_DOMAIN_COUNT: usize = 4;
+pub const STABLE_LEGACY_SOURCE_COUNT: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StableProvenanceError {
@@ -525,6 +530,220 @@ impl StableProvenanceEvent {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StableProvenanceDimensionReport {
+    pub total: u64,
+    pub source_counts: [u64; STABLE_SOURCE_COUNT],
+    pub channel_counts: [u64; STABLE_CHANNEL_COUNT],
+    pub disposition_counts: [u64; STABLE_DISPOSITION_COUNT],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StableProvenanceQueueHygiene {
+    pub capacity: u64,
+    pub terminal_audit_capacity: u64,
+    pub current_len: u64,
+    pub active_len: u64,
+    pub terminal_len: u64,
+    pub pending: u64,
+    pub held: u64,
+    pub rejected: u64,
+    pub expired: u64,
+    pub countered: u64,
+    pub rolled_back: u64,
+    pub accepted: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StableProvenanceLearningHygiene {
+    pub entries: u64,
+    pub attempts: u64,
+    pub updates: u64,
+    pub duplicates: u64,
+    pub fast_error_sum_bp: u64,
+    pub fast_error_sample_count: u64,
+    pub slow_error_sum_bp: u64,
+    pub slow_error_sample_count: u64,
+}
+
+/// Integer-only hygiene observations. It intentionally has no weighted score,
+/// maturity label, personality label, consciousness claim, or floating-point ratio.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StableProvenanceHygieneReport {
+    pub schema_version: u16,
+    pub total_events: u64,
+    pub next_seq: u64,
+    pub source_counts: [u64; STABLE_SOURCE_COUNT],
+    pub channel_counts: [u64; STABLE_CHANNEL_COUNT],
+    pub disposition_counts: [u64; STABLE_DISPOSITION_COUNT],
+    pub domain_reports: [StableProvenanceDimensionReport; STABLE_DOMAIN_COUNT],
+    pub legacy_memory_counts: [u64; STABLE_LEGACY_SOURCE_COUNT],
+    pub legacy_total: u64,
+    pub legacy_zero_evidence: u64,
+    pub zero_evidence_events: u64,
+    pub migration_failures: u64,
+    pub orphan_journal_events: u64,
+    pub duplicate_experiences: u64,
+    pub counter_adoptions: u64,
+    pub counter_inconsistencies: u64,
+    pub rollback_events: u64,
+    pub rollback_success: u64,
+    pub rollback_inconsistencies: u64,
+    pub rollback_tombstones: u64,
+    pub queue: StableProvenanceQueueHygiene,
+    pub learning: StableProvenanceLearningHygiene,
+}
+
+impl StableProvenanceHygieneReport {
+    pub fn from_events(events: &[StableProvenanceEvent]) -> Self {
+        let mut ordered: Vec<&StableProvenanceEvent> = events.iter().collect();
+        ordered.sort_by_key(|event| event.seq);
+        let next_seq = ordered
+            .last()
+            .map_or(1, |event| event.seq.saturating_add(1));
+        let mut report = Self {
+            schema_version: STABLE_PROVENANCE_SCHEMA_VERSION,
+            next_seq,
+            ..Self::default()
+        };
+        let mut by_seq = BTreeMap::new();
+        let mut accepted_memory_targets = std::collections::BTreeSet::new();
+        let mut registered_prior_targets = std::collections::BTreeSet::new();
+
+        for event in &ordered {
+            report.total_events = report.total_events.saturating_add(1);
+            report.source_counts[event.source.code() as usize] =
+                report.source_counts[event.source.code() as usize].saturating_add(1);
+            report.channel_counts[event.channel.code() as usize] =
+                report.channel_counts[event.channel.code() as usize].saturating_add(1);
+            report.disposition_counts[event.disposition.code() as usize] =
+                report.disposition_counts[event.disposition.code() as usize].saturating_add(1);
+
+            let domain = &mut report.domain_reports[event.domain.code() as usize];
+            domain.total = domain.total.saturating_add(1);
+            domain.source_counts[event.source.code() as usize] =
+                domain.source_counts[event.source.code() as usize].saturating_add(1);
+            domain.channel_counts[event.channel.code() as usize] =
+                domain.channel_counts[event.channel.code() as usize].saturating_add(1);
+            domain.disposition_counts[event.disposition.code() as usize] =
+                domain.disposition_counts[event.disposition.code() as usize].saturating_add(1);
+
+            if event.evidence_refs.is_empty() {
+                report.zero_evidence_events = report.zero_evidence_events.saturating_add(1);
+            }
+            if matches!(
+                event.source,
+                StableProvenanceSource::LegacyMemoryV1
+                    | StableProvenanceSource::LegacyMemoryV2
+                    | StableProvenanceSource::LegacyMemoryV3
+            ) {
+                let legacy_index =
+                    (event.source.code() - StableProvenanceSource::LegacyMemoryV1.code()) as usize;
+                report.legacy_memory_counts[legacy_index] =
+                    report.legacy_memory_counts[legacy_index].saturating_add(1);
+                report.legacy_total = report.legacy_total.saturating_add(1);
+                if event.evidence_refs.is_empty() {
+                    report.legacy_zero_evidence = report.legacy_zero_evidence.saturating_add(1);
+                }
+            }
+            if event.reason_code == StableGateReason::DuplicateExperience {
+                report.duplicate_experiences = report.duplicate_experiences.saturating_add(1);
+            }
+            if event.disposition == StableProvenanceDisposition::Countered {
+                report.counter_adoptions = report.counter_adoptions.saturating_add(1);
+                if event.evidence_refs.is_empty() {
+                    report.counter_inconsistencies =
+                        report.counter_inconsistencies.saturating_add(1);
+                }
+            }
+            if event.disposition == StableProvenanceDisposition::RolledBack {
+                report.rollback_events = report.rollback_events.saturating_add(1);
+            }
+            if matches!(
+                event.reason_code,
+                StableGateReason::RollbackTargetMissing | StableGateReason::RollbackMismatch
+            ) {
+                report.rollback_inconsistencies = report.rollback_inconsistencies.saturating_add(1);
+            }
+            if matches!(
+                event.disposition,
+                StableProvenanceDisposition::Accepted
+                    | StableProvenanceDisposition::LegacyEffective
+            ) && event.target_kind == StableTargetKind::Memory
+            {
+                accepted_memory_targets.insert(event.target_id);
+            }
+            if event.disposition == StableProvenanceDisposition::RegisteredPrior
+                && event.target_kind == StableTargetKind::Prior
+            {
+                registered_prior_targets.insert(event.target_id);
+            }
+            by_seq.insert(event.seq, *event);
+        }
+
+        for event in &ordered {
+            let orphaned = match event.target_kind {
+                StableTargetKind::None => false,
+                StableTargetKind::Memory => !accepted_memory_targets.contains(&event.target_id),
+                StableTargetKind::Prior => !registered_prior_targets.contains(&event.target_id),
+            };
+            if orphaned {
+                report.orphan_journal_events = report.orphan_journal_events.saturating_add(1);
+            }
+            if event.disposition != StableProvenanceDisposition::RolledBack {
+                continue;
+            }
+            let mut valid = event.target_kind != StableTargetKind::None
+                && event.rollback_to_seq != 0
+                && by_seq.get(&event.rollback_to_seq).is_some_and(|base| {
+                    base.target_kind == event.target_kind
+                        && base.target_id == event.target_id
+                        && base.rollback_id == event.rollback_id
+                        && matches!(
+                            base.disposition,
+                            StableProvenanceDisposition::Accepted
+                                | StableProvenanceDisposition::LegacyEffective
+                                | StableProvenanceDisposition::RegisteredPrior
+                        )
+                });
+            if event.counter_seq != 0 {
+                valid = valid
+                    && by_seq.get(&event.counter_seq).is_some_and(|counter| {
+                        counter.target_kind == event.target_kind
+                            && counter.target_id == event.target_id
+                            && counter.rollback_id == event.rollback_id
+                            && matches!(
+                                counter.disposition,
+                                StableProvenanceDisposition::Countered
+                                    | StableProvenanceDisposition::Accepted
+                                    | StableProvenanceDisposition::LegacyEffective
+                                    | StableProvenanceDisposition::RegisteredPrior
+                            )
+                    });
+            }
+            if valid {
+                report.rollback_success = report.rollback_success.saturating_add(1);
+            } else {
+                report.rollback_inconsistencies = report.rollback_inconsistencies.saturating_add(1);
+            }
+        }
+        report
+    }
+
+    pub fn apply_runtime_observations(
+        &mut self,
+        queue: StableProvenanceQueueHygiene,
+        learning: StableProvenanceLearningHygiene,
+        migration_failures: u64,
+        rollback_tombstones: u64,
+    ) {
+        self.queue = queue;
+        self.learning = learning;
+        self.migration_failures = migration_failures;
+        self.rollback_tombstones = rollback_tombstones;
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StableProvenanceLedger {
     next_seq: u64,
@@ -1026,6 +1245,100 @@ mod tests {
     fn provenance_csv_round_trips_with_fixed_evidence_slots() {
         let parsed = StableProvenanceEvent::parse_csv_line(&event(1).to_csv_line()).unwrap();
         assert_eq!(parsed, event(1));
+    }
+
+    #[test]
+    fn hygiene_report_is_deterministic_zero_without_events() {
+        let report = StableProvenanceHygieneReport::from_events(&[]);
+        assert_eq!(report.schema_version, STABLE_PROVENANCE_SCHEMA_VERSION);
+        assert_eq!(report.next_seq, 1);
+        assert!(report.source_counts.iter().all(|count| *count == 0));
+        assert!(report.domain_reports.iter().all(|domain| domain.total == 0));
+    }
+
+    #[test]
+    fn hygiene_report_counts_legacy_duplicate_and_valid_rollback_by_domain() {
+        let mut accepted = event(1);
+        accepted.rollback_id = 90;
+        accepted.source = StableProvenanceSource::LegacyMemoryV1;
+        accepted.channel = StableCorrectionChannel::LegacyMigration;
+        accepted.disposition = StableProvenanceDisposition::LegacyEffective;
+        accepted.evidence_refs.clear();
+        accepted.primary_evidence_id = 0;
+
+        let mut rolled_back = event(2);
+        rolled_back.rollback_id = 90;
+        rolled_back.source = StableProvenanceSource::RuntimeNative;
+        rolled_back.disposition = StableProvenanceDisposition::RolledBack;
+        rolled_back.reason_code = StableGateReason::None;
+        rolled_back.rollback_to_seq = 1;
+        rolled_back.evidence_refs.clear();
+        rolled_back.primary_evidence_id = 0;
+
+        let mut duplicate = event(3);
+        duplicate.rollback_id = 91;
+        duplicate.source = StableProvenanceSource::RuntimeNative;
+        duplicate.domain = StableDomain::General;
+        duplicate.disposition = StableProvenanceDisposition::Rejected;
+        duplicate.reason_code = StableGateReason::DuplicateExperience;
+        duplicate.target_kind = StableTargetKind::None;
+        duplicate.target_id = 0;
+
+        let report =
+            StableProvenanceHygieneReport::from_events(&[accepted, rolled_back, duplicate]);
+        assert_eq!(report.total_events, 3);
+        assert_eq!(report.legacy_memory_counts, [1, 0, 0]);
+        assert_eq!(report.legacy_total, 1);
+        assert_eq!(report.legacy_zero_evidence, 1);
+        assert_eq!(report.zero_evidence_events, 2);
+        assert_eq!(report.duplicate_experiences, 1);
+        assert_eq!(report.rollback_events, 1);
+        assert_eq!(report.rollback_success, 1);
+        assert_eq!(report.rollback_inconsistencies, 0);
+        assert_eq!(report.orphan_journal_events, 0);
+        assert_eq!(
+            report.domain_reports[StableDomain::Experience.code() as usize].total,
+            2
+        );
+        assert_eq!(
+            report.domain_reports[StableDomain::General.code() as usize].total,
+            1
+        );
+        assert_eq!(
+            report.source_counts[StableProvenanceSource::LegacyMemoryV1.code() as usize],
+            1
+        );
+        assert_eq!(
+            report.source_counts[StableProvenanceSource::RuntimeNative.code() as usize],
+            2
+        );
+    }
+
+    #[test]
+    fn hygiene_report_flags_broken_rollback_and_counter_chain() {
+        let mut accepted = event(1);
+        accepted.rollback_id = 90;
+        let mut bad_rollback = event(2);
+        bad_rollback.rollback_id = 90;
+        bad_rollback.disposition = StableProvenanceDisposition::RolledBack;
+        bad_rollback.rollback_to_seq = 99;
+        bad_rollback.evidence_refs.clear();
+        bad_rollback.primary_evidence_id = 0;
+        let mut bad_counter = event(3);
+        bad_counter.rollback_id = 91;
+        bad_counter.disposition = StableProvenanceDisposition::Countered;
+        bad_counter.evidence_refs.clear();
+        bad_counter.primary_evidence_id = 0;
+        bad_counter.target_kind = StableTargetKind::None;
+        bad_counter.target_id = 0;
+
+        let report =
+            StableProvenanceHygieneReport::from_events(&[accepted, bad_rollback, bad_counter]);
+        assert_eq!(report.rollback_events, 1);
+        assert_eq!(report.rollback_success, 0);
+        assert_eq!(report.rollback_inconsistencies, 1);
+        assert_eq!(report.counter_adoptions, 1);
+        assert_eq!(report.counter_inconsistencies, 1);
     }
 
     #[test]
