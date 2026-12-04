@@ -1,10 +1,10 @@
 use fasti_core::{
     all_port_contracts, bounded_channel, AuditPort, AuditRing, EndocrineChannel, EndocrinePort,
     EndocrineState, Event, FaultMode, FaultingStore, FileMemoryStore, MemoryKind, MemoryStorePort,
-    MotivationPort, MotivationState, Payload, PortError, PortStatus, Runtime, SomaticField,
-    SomaticPort, SomaticState, KIND_AUDIT_FAULT, KIND_MEMORY_CONSOLIDATED, KIND_MEMORY_RECALLED,
-    KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN, KIND_WORLD_EVENT,
-    MODULE_NEURAL, MODULE_WORLD,
+    MotivationPort, MotivationState, Payload, PortError, PortSideEffect, PortStatus, Runtime,
+    SomaticField, SomaticPort, SomaticState, TimeScale, KIND_AUDIT_FAULT, KIND_MEMORY_CONSOLIDATED,
+    KIND_MEMORY_RECALLED, KIND_MEMORY_REPLAYED, KIND_MEMORY_RESTORED, KIND_MEMORY_WRITTEN,
+    KIND_WORLD_EVENT, MODULE_NEURAL, MODULE_WORLD,
 };
 
 #[test]
@@ -506,7 +506,7 @@ fn section<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
 #[test]
 fn m26_port_contracts_register_expected_roles() {
     let contracts = all_port_contracts();
-    assert_eq!(contracts.len(), 9);
+    assert_eq!(contracts.len(), 10);
 
     let names: Vec<&str> = contracts.iter().map(|contract| contract.name).collect();
     assert_eq!(
@@ -520,6 +520,7 @@ fn m26_port_contracts_register_expected_roles() {
             "MotivationPort",
             "ActionPort",
             "SelfSocialPort",
+            "ModelPort",
             "AuditPort",
         ]
     );
@@ -529,7 +530,15 @@ fn m26_port_contracts_register_expected_roles() {
         .filter(|contract| contract.status == PortStatus::Placeholder)
         .map(|contract| contract.name)
         .collect();
-    assert_eq!(placeholder, ["SelfSocialPort"]);
+    assert_eq!(placeholder, ["SelfSocialPort", "ModelPort"]);
+
+    let model = contracts
+        .iter()
+        .find(|contract| contract.name == "ModelPort")
+        .unwrap();
+    assert_eq!(model.status, PortStatus::Placeholder);
+    assert_eq!(model.time_scale, TimeScale::L6);
+    assert_eq!(model.side_effects, [PortSideEffect::ReadOnly]);
 
     let neural = contracts
         .iter()

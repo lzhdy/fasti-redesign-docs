@@ -21,6 +21,7 @@ use crate::somatic::SomaticSnapshot;
 pub const L6_PROTOCOL_VERSION: u16 = 1;
 pub const L6_SNAPSHOT_SCHEMA_VERSION: u16 = 1;
 pub const L6_PLACEHOLDER_MODEL_VERSION: u64 = 0;
+pub const L6_MODEL_VERSION_NOT_APPLICABLE: u64 = 0;
 
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;

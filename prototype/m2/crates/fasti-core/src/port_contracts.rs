@@ -167,6 +167,19 @@ pub fn all_port_contracts() -> &'static [PortContract] {
             status: PortStatus::Placeholder,
         },
         PortContract {
+            name: "ModelPort",
+            version: 1,
+            owner: "L6ModelPort",
+            inputs: &["版本化 owned 只读快照", "逻辑调用预算"],
+            outputs: &["结构化候选草稿", "弃权", "立即故障码"],
+            time_scale: TimeScale::L6,
+            side_effects: &[PortSideEffect::ReadOnly],
+            failure_semantics:
+                "M40 仅注册进程内占位和脚本测试适配器；候选只进入有界内存队列，超时、不可用和非法响应由逻辑熔断确定性降级，不持有稳定层写句柄。",
+            audit_event: "volatile L6 stats only; no stable audit event in M40",
+            status: PortStatus::Placeholder,
+        },
+        PortContract {
             name: "AuditPort",
             version: 1,
             owner: "AuditObserver",

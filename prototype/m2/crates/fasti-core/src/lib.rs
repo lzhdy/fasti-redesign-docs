@@ -82,8 +82,8 @@ pub use l6_coordinator::{
 pub use l6_model::{
     L6ModelFaultReason, L6ModelHealth, L6ModelOutcome, L6ModelPort, L6ModelRequest,
     L6ModelResponse, L6ModelStatus, L6ReadOnlySnapshot, PlaceholderL6ModelPort,
-    ScriptedL6ModelPort, L6_PLACEHOLDER_MODEL_VERSION, L6_PROTOCOL_VERSION,
-    L6_SNAPSHOT_SCHEMA_VERSION,
+    ScriptedL6ModelPort, L6_MODEL_VERSION_NOT_APPLICABLE, L6_PLACEHOLDER_MODEL_VERSION,
+    L6_PROTOCOL_VERSION, L6_SNAPSHOT_SCHEMA_VERSION,
 };
 pub use l6_proposal::{
     BoundedL6ProposalQueue, L6ExpiryReport, L6ProposalDisposition, L6ProposalDraft,
