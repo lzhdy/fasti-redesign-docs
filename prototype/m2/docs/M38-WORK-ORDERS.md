@@ -351,7 +351,7 @@ PR 阻断门禁 `.github/workflows/ci.yml` 在 push/PR 到 `main` 时运行，�
 
 ### 10.1 实施结论
 
-M38.6 已完成并推送，工程侧共三个提交，最终远端 HEAD 为 `4894bb9df8207839bee1eb3d0aeaa9def8a01617`，提交信息 `ci: use workspace-relative soak artifact path`：
+M38.6 已完成并推送，工程侧共三个提交，工程证据 HEAD 为 `4894bb9df8207839bee1eb3d0aeaa9def8a01617`，提交信息 `ci: use workspace-relative soak artifact path`：
 
 1. `46efae71ff50b876710d1d0ad964b03a4ca93483`，提交信息 `ci: archive 1800 second soak evidence`，新增 `scripts/soak.sh` 和 Release Gate artifact upload；
 2. `bf3db6eb042fe96aae6b0a3c386461f13a86447f`，提交信息 `ci: scope soak artifact path to runner job`，第一次修正 artifact 路径作用域；
