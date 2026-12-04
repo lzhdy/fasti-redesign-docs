@@ -16,6 +16,7 @@ pub const MAX_GROWTH_OBSERVATION_SAMPLES: usize = 128;
 pub const MAX_GROWTH_EVIDENCE_REFS: usize = 8;
 pub const MAX_GROWTH_CONFIDENCE_BP: u16 = 10_000;
 pub const MIN_SLOW_VALIDATION_SAMPLES: u64 = 2;
+pub const MIN_SLOW_WINDOWED_SAMPLES: u64 = 3;
 pub const GROWTH_DOMAIN_COUNT: usize = 6;
 pub const GROWTH_TRIGGER_COUNT: usize = 4;
 pub const GROWTH_AUDIT_CLASS_COUNT: usize = 6;
@@ -317,6 +318,29 @@ pub struct PlasticityProfile {
     pub recovery_path_code: u16,
 }
 
+#[repr(u16)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlasticityWindowState {
+    NoSchedule = 0,
+    HighEfficiency = 1,
+    OutsideHighEfficiency = 2,
+}
+
+impl PlasticityWindowState {
+    pub const fn code(self) -> u16 {
+        self as u16
+    }
+
+    pub fn from_code(code: u16) -> Option<Self> {
+        Some(match code {
+            0 => Self::NoSchedule,
+            1 => Self::HighEfficiency,
+            2 => Self::OutsideHighEfficiency,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProvenanceVersionBundle {
     pub schema_version: u16,
@@ -383,6 +407,9 @@ pub struct GrowthCapabilityEntry {
     pub sample_count: u64,
     pub counter_sample_count: u64,
     pub recurrence_count: u64,
+    pub migration_sample_count: u64,
+    pub version_match_count: u64,
+    pub version_mismatch_count: u64,
     pub registration_seq: u64,
     pub latest_seq: u64,
     pub counter_seq: u64,
@@ -398,6 +425,7 @@ pub struct GrowthObservationRequest {
     pub result: ObservationResult,
     pub error_code: u16,
     pub recurrence_ref: u64,
+    pub migration_ref: u64,
     pub observed_at_ns: u64,
 }
 
@@ -414,6 +442,7 @@ pub struct GrowthObservationSample {
     pub result: ObservationResult,
     pub error_code: u16,
     pub recurrence_ref: u64,
+    pub migration_ref: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -446,6 +475,20 @@ pub struct GrowthRegistry {
 impl Default for GrowthRegistry {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl GrowthCapabilityEntry {
+    pub fn window_state_at(&self, at_ns: u64) -> PlasticityWindowState {
+        let until = self.request.plasticity.high_efficiency_until_ns;
+        if until == 0 {
+            return PlasticityWindowState::NoSchedule;
+        }
+        if at_ns <= until {
+            PlasticityWindowState::HighEfficiency
+        } else {
+            PlasticityWindowState::OutsideHighEfficiency
+        }
     }
 }
 
@@ -549,6 +592,9 @@ impl GrowthRegistry {
             sample_count: 0,
             counter_sample_count: 0,
             recurrence_count: 0,
+            migration_sample_count: 0,
+            version_match_count: 0,
+            version_mismatch_count: 0,
             registration_seq: seq,
             latest_seq: seq,
             counter_seq: 0,
@@ -586,6 +632,7 @@ impl GrowthRegistry {
             result: request.result,
             error_code: request.error_code,
             recurrence_ref: request.recurrence_ref,
+            migration_ref: request.migration_ref,
         };
         let seq = sample.seq;
         self.samples.insert(seq, sample.clone());
@@ -594,12 +641,24 @@ impl GrowthRegistry {
             .checked_add(1)
             .ok_or(GrowthRegistryError::Capacity)?;
 
+        let is_migration =
+            request.migration_ref != 0 || request.task_code != entry.request.task_code;
+        let versions_match = versions_match(&entry.request.versions, &request.versions);
+
         entry.sample_count = entry.sample_count.saturating_add(1);
         if matches!(request.result, ObservationResult::Rejected) {
             entry.counter_sample_count = entry.counter_sample_count.saturating_add(1);
         }
         if matches!(request.result, ObservationResult::Failure) && request.recurrence_ref != 0 {
             entry.recurrence_count = entry.recurrence_count.saturating_add(1);
+        }
+        if is_migration {
+            entry.migration_sample_count = entry.migration_sample_count.saturating_add(1);
+        }
+        if versions_match {
+            entry.version_match_count = entry.version_match_count.saturating_add(1);
+        } else {
+            entry.version_mismatch_count = entry.version_mismatch_count.saturating_add(1);
         }
         Ok(sample)
     }
@@ -687,11 +746,18 @@ impl GrowthRegistry {
         if at_ns == 0 {
             return Err(GrowthRegistryError::InvalidEntry);
         }
-        if base.impact != CorrectionImpact::CurrentTask
-            && entry_sample_count(self, base.domain, base.capability_token)?
-                < MIN_SLOW_VALIDATION_SAMPLES
-        {
-            return Err(GrowthRegistryError::InvalidTransition);
+        let entry = self
+            .entries
+            .get(&(base.domain.code(), base.capability_token))
+            .ok_or(GrowthRegistryError::UnknownCapability)?;
+        if base.impact != CorrectionImpact::CurrentTask {
+            let required_samples = slow_validation_sample_threshold(entry, at_ns);
+            if entry.sample_count < required_samples {
+                return Err(GrowthRegistryError::InvalidTransition);
+            }
+            if entry.version_mismatch_count > 0 && entry.version_match_count == 0 {
+                return Err(GrowthRegistryError::InvalidTransition);
+            }
         }
 
         let event = self.transitioned_event(
@@ -1181,15 +1247,22 @@ impl GrowthCorrectionEvent {
     }
 }
 
-fn entry_sample_count(
-    registry: &GrowthRegistry,
-    domain: CapabilityDomain,
-    capability_token: u32,
-) -> Result<u64, GrowthRegistryError> {
-    Ok(registry
-        .get(domain, capability_token)
-        .ok_or(GrowthRegistryError::UnknownCapability)?
-        .sample_count)
+fn slow_validation_sample_threshold(entry: &GrowthCapabilityEntry, at_ns: u64) -> u64 {
+    match entry.window_state_at(at_ns) {
+        PlasticityWindowState::OutsideHighEfficiency => MIN_SLOW_WINDOWED_SAMPLES,
+        PlasticityWindowState::HighEfficiency | PlasticityWindowState::NoSchedule => {
+            MIN_SLOW_VALIDATION_SAMPLES
+        }
+    }
+}
+
+fn versions_match(a: &ProvenanceVersionBundle, b: &ProvenanceVersionBundle) -> bool {
+    a.schema_version == b.schema_version
+        && a.protocol_version == b.protocol_version
+        && a.prompt_version == b.prompt_version
+        && a.model_version == b.model_version
+        && a.eval_set_version == b.eval_set_version
+        && a.snapshot_fingerprint == b.snapshot_fingerprint
 }
 
 fn status_for_stage(stage: CorrectionStage) -> CapabilityStatus {
@@ -1362,6 +1435,7 @@ mod tests {
             result: ObservationResult::Failure,
             error_code: 5,
             recurrence_ref: 77,
+            migration_ref: 0,
             observed_at_ns: 2_000,
         }
     }
@@ -1603,6 +1677,129 @@ mod tests {
         let accepted = registry.accept_correction(validating.seq, 4_000).unwrap();
         assert_eq!(accepted.stage, CorrectionStage::Accepted);
         assert_eq!(accepted.channel, CorrectionChannel::SlowConsolidation);
+    }
+
+    #[test]
+    fn outside_high_efficiency_window_raises_sample_requirement_without_closing() {
+        let mut registry = GrowthRegistry::new();
+        registry.register_capability(base_registration()).unwrap();
+        advance_to_proposed(&mut registry, CapabilityDomain::Skill, 101);
+        let validating = advance_to_validating(&mut registry, CapabilityDomain::Skill, 101);
+
+        let mut first = observation();
+        first.result = ObservationResult::Success;
+        registry
+            .add_observation(CapabilityDomain::Skill, 101, first)
+            .unwrap();
+        let mut second = observation();
+        second.evidence_refs = vec![22];
+        second.result = ObservationResult::Success;
+        second.observed_at_ns = 9_000;
+        registry
+            .add_observation(CapabilityDomain::Skill, 101, second)
+            .unwrap();
+
+        assert_eq!(
+            registry.accept_correction(validating.seq, 15_000).err(),
+            Some(GrowthRegistryError::InvalidTransition)
+        );
+        assert_eq!(
+            registry
+                .get(CapabilityDomain::Skill, 101)
+                .unwrap()
+                .window_state_at(15_000),
+            PlasticityWindowState::OutsideHighEfficiency
+        );
+
+        let mut third = observation();
+        third.evidence_refs = vec![23];
+        third.result = ObservationResult::Success;
+        third.observed_at_ns = 14_000;
+        registry
+            .add_observation(CapabilityDomain::Skill, 101, third)
+            .unwrap();
+        let accepted = registry.accept_correction(validating.seq, 15_000).unwrap();
+        assert_eq!(accepted.stage, CorrectionStage::Accepted);
+    }
+
+    #[test]
+    fn version_change_requires_a_matching_recheck_sample_before_acceptance() {
+        let mut registry = GrowthRegistry::new();
+        registry.register_capability(base_registration()).unwrap();
+        advance_to_proposed(&mut registry, CapabilityDomain::Skill, 101);
+        let validating = advance_to_validating(&mut registry, CapabilityDomain::Skill, 101);
+
+        let mut changed = observation();
+        changed.versions.model_version = 8;
+        changed.evidence_refs = vec![21];
+        registry
+            .add_observation(CapabilityDomain::Skill, 101, changed)
+            .unwrap();
+        assert_eq!(
+            registry
+                .get(CapabilityDomain::Skill, 101)
+                .unwrap()
+                .version_mismatch_count,
+            1
+        );
+        assert_eq!(
+            registry.accept_correction(validating.seq, 3_000).err(),
+            Some(GrowthRegistryError::InvalidTransition)
+        );
+
+        let mut matching = observation();
+        matching.evidence_refs = vec![22];
+        matching.result = ObservationResult::Success;
+        registry
+            .add_observation(CapabilityDomain::Skill, 101, matching)
+            .unwrap();
+        let entry = registry.get(CapabilityDomain::Skill, 101).unwrap();
+        assert_eq!(entry.version_match_count, 1);
+        assert!(registry.accept_correction(validating.seq, 4_000).is_ok());
+    }
+
+    #[test]
+    fn longitudinal_samples_track_migration_and_version_alignment() {
+        let mut registry = GrowthRegistry::new();
+        registry.register_capability(base_registration()).unwrap();
+
+        let mut migrated = observation();
+        migrated.task_code = 77;
+        migrated.migration_ref = 909;
+        registry
+            .add_observation(CapabilityDomain::Skill, 101, migrated)
+            .unwrap();
+        let entry = registry.get(CapabilityDomain::Skill, 101).unwrap();
+        assert_eq!(entry.migration_sample_count, 1);
+        assert_eq!(entry.version_match_count, 1);
+
+        let mut changed = observation();
+        changed.versions.eval_set_version = 9;
+        registry
+            .add_observation(CapabilityDomain::Skill, 101, changed)
+            .unwrap();
+        let entry = registry.get(CapabilityDomain::Skill, 101).unwrap();
+        assert_eq!(entry.version_mismatch_count, 1);
+        assert_eq!(entry.migration_sample_count, 1);
+    }
+
+    #[test]
+    fn plasticity_profile_rejects_inverted_window_and_bounds_compensation() {
+        let mut registry = GrowthRegistry::new();
+        let mut inverted = base_registration();
+        inverted.plasticity.window_start_ns = 20_000;
+        inverted.plasticity.high_efficiency_until_ns = 1_000;
+        assert_eq!(
+            registry.register_capability(inverted).err(),
+            Some(GrowthRegistryError::InvalidEntry)
+        );
+
+        let mut over_compensated = base_registration();
+        over_compensated.plasticity.compensation_bp = 10_001;
+        assert_eq!(
+            registry.register_capability(over_compensated).err(),
+            Some(GrowthRegistryError::InvalidEntry)
+        );
     }
 
     #[test]

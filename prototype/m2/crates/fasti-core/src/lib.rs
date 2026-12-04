@@ -85,8 +85,9 @@ pub use growth_registry::{
     CorrectionChannel, CorrectionImpact, CorrectionStage, CorrectionTrigger, GrowthCapabilityEntry,
     GrowthCorrectionEvent, GrowthCorrectionProposalRequest, GrowthObservationRequest,
     GrowthObservationSample, GrowthRegistry, GrowthRegistryError, ObservationResult,
-    PlasticityProfile, ProvenanceVersionBundle, GROWTH_DOMAIN_COUNT, MAX_GROWTH_CAPABILITIES,
-    MAX_GROWTH_EVIDENCE_REFS, MAX_GROWTH_OBSERVATION_SAMPLES, MIN_SLOW_VALIDATION_SAMPLES,
+    PlasticityProfile, PlasticityWindowState, ProvenanceVersionBundle, GROWTH_DOMAIN_COUNT,
+    MAX_GROWTH_CAPABILITIES, MAX_GROWTH_EVIDENCE_REFS, MAX_GROWTH_OBSERVATION_SAMPLES,
+    MIN_SLOW_VALIDATION_SAMPLES, MIN_SLOW_WINDOWED_SAMPLES,
 };
 pub use l6_coordinator::{
     L6CallBudget, L6CallDecision, L6CallReport, L6CircuitState, L6DegradationPosture,
