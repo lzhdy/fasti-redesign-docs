@@ -224,3 +224,58 @@ M38.3 已完成并推送，源码提交为 `2e3ad657b0b70ded73d0af4bc7e4d000c0fb
 - 本工单只改调度顺序和有界 backlog，不改事件 DTO、存储 schema、ActionGate/WorldBoundary、Runtime 单一写者或 M35–M37 模型只读边界。
 - 若上层持续制造永不排空的 L0 事件，L0 仍按安全优先级占用处理机会；本工单保证的是正常有界输入和队列可排空条件下，低优先级 lane 不被静默跳过，不会用低优先级任务抢占安全反射。
 - M38.4 继续补 M35–M37 显式多会话集成脚本；M38.5/M38.6 再做 CI 分层和 30 分钟 soak；本工单不把 CI workflow 或长 soak 归档提前混入。
+
+## 8. M38.4 收口记录（2026-12-04）
+
+### 8.1 实施结论
+
+M38.4 已完成并推送，源码提交为 `ad19f007f824bce6298c4a44979cb33fb4f32424`，提交信息 `test(core): cover m35-m37 multi-session integration`；GitHub Actions CI run `47269212108` 结论为 success：`https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47269212108`。
+
+大白话：这次没有改生产代码，而是新增一条“整条链路从头走两遍、再关机重开一遍”的集成测试，专门防止 M35–M37 的自我、他者、社会镜映组件各自单测都过、串起来却丢事实或重放不一致。
+
+新增测试文件：`crates/fasti-core/tests/m38_integration_tests.rs`。
+
+### 8.2 覆盖链路
+
+- `m35_m37_chain_is_deterministic_and_social_context_remains_read_only`：
+  - 经 `WorldBoundary` 连续注入 7 条 Other 信封，经 `pump()` 写入关系/行为事实并重建 OtherModel；
+  - 记录一条 CapabilityReference 社会候选并验证可达 `Accepted`，再注入反向候选形成 Active conflict，随后通过审计证据回滚到原 Accepted 候选；
+  - 空 ActionOption 决策路径断言 Goal、Learning、Memory、OtherModel、SocialMirror 不被社会上下文改写，且没有 ActionGate safety denial；
+  - 激活 Resource 目标后执行一次安全 `Execute`，断言 `DecisionOutcome.denied` 为空、`decision_safety_denied=0`，同时 OtherModel/SocialMirror 快照不变，证明社会镜映没有进入收益或安全阈值；
+  - 同一脚本双 Runtime 比较 Self/Other/SocialMirror 快照、关系记忆、RuntimeStats 和 audit fingerprint（kind、parent、payload 四字），锁定确定性重放。
+- `restart_rebuilds_m35_m37_views_then_recreates_social_revision_from_facts`：
+  - 使用 `FileMemoryStore`、`FileGoalStore`、`FileLearningStore` 显式关闭并重建 Runtime，依次 `restore_goals()`、`restore_learning()`、`restore_memory()`；
+  - 重启后 OtherModel 从持久关系/行为事实重建，身份数为 1、observer 为 23、证据数为 7；SelfModel 重建 continuity、capability refs 和 active goal refs；
+  - SocialMirror 进程内 revision layer 重启后按设计为空：`revision_version=0`、propositions 为空，但 `continuity_version>0`；
+  - 先用不存在证据触发并审计 `MirrorFaultReason::MissingEvidence`，再使用重建后的 last evidence/parent event 重新提交社会候选，候选可达 `PartialAccepted`（工单接受 Accepted 或 PartialAccepted 任一活跃候选）；
+  - 断言 self/other model fault 为 0，证明重启重建路径没有把可恢复事实误报成模型故障。
+
+### 8.3 边界说明
+
+- 本工单只新增测试，不改生产 Runtime、Scheduler、DTO、存储 schema、ActionGate、WorldBoundary 或 M35–M37 模块 API。
+- SocialMirror 仍不是持久事实账本：重启后 proposition/recent revision 清空，只能基于持久事实和重建证据重新提交；测试按这个真实边界锁定，不把进程内修订层伪装成磁盘事实。
+- 重启后重放候选为 `PartialAccepted` 而非首次运行的 `Accepted`，原因是重建后的来源证据触发确定性 bias audit 槽位；两者都属于活跃社会候选，满足 M38.4 验收要求，测试没有通过降低阈值强行制造 Accepted。
+- M37/M37.5 的静态 allowlist 和既有 `active_mirror_context_does_not_write_decision_ledgers_during_pump` 继续负责完整只读依赖约束；本测试补充端到端举证，不复制或放宽安全门。
+- 不接 LLM、不新增网络/线程/异步 worker、不新增磁盘文件家族、不输出读心、人格、关系历史定论、身份核心或自我意识结论。
+
+### 8.4 验证证据
+
+本地完整验证全部通过：
+
+1. `cargo fmt --all -- --check`；
+2. `cargo check --workspace --all-targets`；
+3. `cargo test --workspace --no-fail-fast -- --test-threads=1`：403 项测试通过、0 失败、0 忽略；
+4. `cargo build --workspace --all-targets`；
+5. `git diff --check`。
+
+本地日志已归档到交付目录：
+
+- `m38.4-fmt.log`
+- `m38.4-check.log`
+- `m38.4-full-test.log`
+- `m38.4-build.log`
+- `m38.4-diff-check.log`
+
+### 8.5 后续
+
+M38.5 接着实施 CI 与 verify 分层门禁：把 fmt/check/单线程全量测试/all-targets build/短 smoke 放入 PR 阻断门禁，把完整 verify、30 分钟 soak、长基准和基准 JSON 归档放到 nightly 或手动 release 证据链；本工单不提前修改 GitHub Actions workflow。
