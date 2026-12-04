@@ -69,6 +69,9 @@ prototype/m2/
 │   │   │   ├── l6_model.rs     M40 L6 ModelPort、版本化只读快照、Placeholder/脚本适配器与稳定指纹
 │   │   │   ├── l6_proposal.rs  M40 有界内存 ProposalEnvelope 候选区、TTL、处置与回滚
 │   │   │   ├── l6_coordinator.rs M40 Runtime L6 协调器、逻辑熔断、统计与候选盖戳
+│   │   │   ├── language_control.rs M41 有界语言文本、封闭枚举、版本指纹与无原文 numeric receipt
+│   │   │   ├── language_interpreter.rs M41 Placeholder/Scripted 确定性语言解释器与弃权/澄清/拒绝
+│   │   │   ├── language_session.rs M41 容量 32 的易失语言会话、TTL 与 numeric audit
 │   │   │   ├── ports.rs       内存/文件/故障注入端口适配
 │   │   │   ├── port_contracts.rs  十类端口元数据、trait、测试适配器与现有状态适配器
 │   │   │   ├── action.rs      行动候选与门控
@@ -79,7 +82,7 @@ prototype/m2/
 │   │   │   ├── learning_store.rs  学习存储端口、内存/文件假实现与有界压缩
 │   │   │   ├── audit.rs       有界只读审计环
 │   │   │   └── runtime.rs     最小闭环组合根（记忆/目标/学习三存储泛型与 L6 ModelPort 泛型，默认 Placeholder）
-│   │   └── tests/             跨模块契约测试（含 M40 双 Runtime 重放、过载/断连/有界输出/真实进程崩溃）
+│   │   └── tests/             跨模块契约测试（含 M40 双 Runtime 重放、M41 语言控制八问、过载/断连/有界输出/真实进程崩溃）
 │   └── fasti-bench/
 │       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal/maintenance-journal-compact/goals/attention/decision/sandbox 十七种基准模式
 │   └── fasti-maintenance/
@@ -98,7 +101,7 @@ prototype/m2/
 │       └── tests/autonomy_tests.rs 确定性重放、恢复、故障注入、学习有效性与预算测试
 ├── benchmarks/                实机基准报告与原始输出
 ├── deploy/systemd/            内置监督器与 systemd 外部监督部署样例
-├── docs/                      运维手册、M26 起路线图、M26–M40 工单与阶段收口记录
+├── docs/                      运维手册、M26 起路线图、M26–M41 工单与阶段收口记录
 └── scripts/                   Linux 分层门禁/soak、Windows 验证、Python IPC、维护进程基准与 M19 故障演练脚本
 ```
 
@@ -661,6 +664,24 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【工程约束】ModelPort 是 L6 能力适配器和只读端口，不是新脑角色；候选、置信度、弃权、故障码、熔断、TTL、容量拒绝和重放一致性都只证明工程协议可引用、可审计、可重放、可降级。M40 不改 `MemoryRecord` V3 八字段、`MemoryWriteRequest` 七字段或任何稳定磁盘 DTO，不开放 Runtime 单一写者边界，不绕过 ActionGate、WorldBoundary 或沙箱二次门。
 
 【脑事实禁区】M40 没有自然语言意图、提示注入治理、语言控制八问、真实外部社交适配或稳定 provenance；不得把模型候选解释成情绪、人格、读心、信任排名、关系历史定论、他者模型定论、身份核心、自我意识、真实生物机制或门槛 8 证据。语言控制仍为 ❌，下一站 M41；稳定层来源 schema、迁移和持久双 Runtime 重放留 M42a。
+
+## M41 语言控制协议（只读与候选阶段）冻结（2026-12-04）
+
+【实读】M41 工单见 [`docs/M41-WORK-ORDERS.md`](docs/M41-WORK-ORDERS.md)。本里程碑新增同步、确定性、进程内的封闭语言控制面：`language_control.rs` 定义协议/schema/prompt 版本、4096 字节 `BoundedLanguageText`、无依赖 FNV-1a 64 位指纹、六类语言 domain、六类来源域、数据/控制载荷、四级授权范围、请求 DTO、校验错误和不含原文的 numeric receipt；不存在“直接执行”授权枚举。
+
+【实读】`language_interpreter.rs` 提供 Placeholder 与 Scripted 两个解释器，输出仅限 StateRead、M40 `L6ProposalDraft`、Clarification、Abstain、Rejected 或封闭故障码。Scripted 只识别封闭英文/中文短语和枚举白名单，不做自由文本生成；注入标记命中时优先拒绝，即使同段文本夹带合法命令也不执行其中嵌入命令。无证据、坏证据、重复证据、快照指纹过期、未知工具和动作—目标错配分别进入弃权、拒绝或故障路径。
+
+【实读】`language_session.rs` 与 `runtime.rs` 落地容量 32 的有界易失语言会话和容量 32 的 numeric audit。原始文本只保存在 session record 内 owned `LanguageControlRequest`；audit 和语言 Event 只保存逻辑时间、ID、source/domain code、文本长度、FNV 指纹、disposition/detail code、model version、snapshot fingerprint 等数值。Event 仅新增 `MODULE_LANGUAGE=17` 与 `KIND_LANGUAGE_CONTROL_DISPOSITION=48`，Payload 仍固定为四个 `u64`，没有文本字段，也不 publish 到 journal 或 `.fasti` 文件家族。
+
+【实读】合法语言 proposal 经 `l6_coordinator.rs` 进入 M40 同一个 `BoundedL6ProposalQueue`，保留语言来源类别，同时由 Runtime 重盖 prompt version、model version 和 input snapshot fingerprint；`accept()` 仍返回 `AcceptForbidden`。M41 不新增 LanguagePort，端口总数仍为 10，`fasti-core/Cargo.toml` 依赖仍为空，不接真实 LLM、HTTP、SDK、账号、异步、线程或 wall-clock sleep。Timeout/AdapterUnavailable 复用 M40 逻辑熔断 FSM，Open 时不调用解释器但 L0/L1 继续运行，冷却后 HalfOpen 只允许一次 probe。
+
+【实读】M41.4 新增 6 个 Runtime 集成测试，M41.5 新增 `m41_language_control_tests.rs` 12 个验收测试，覆盖双 Runtime 重放、默认零漂移、注入/越权、澄清/确认门、坏证据/过期快照、工具白名单、记忆/自我候选禁写、熔断恢复、重启清空、模型版本替换、卷 8 验收八问、静态禁写、无第三方依赖、端口总数 10、无 LanguagePort 和 Payload 尺寸。M41.2–M41.5 提交依次为 `3f7ded2f0e5586a6a0e54d074f796b0b264b658c`、`87afb6773139c9ff6b60fc4d779f179e2918f50b`、`32c09341b97cca954631bc7b666c00a126b84510`、`921c814b3a72872a77846d5bd9a36d553ff62ab9`；M41.5 CI run `47311118764` success。
+
+【实读】全量 `cargo fmt -- --check`、单线程 workspace 测试、`cargo build --workspace --all-targets`、`git diff --check` 和 `scripts/ci-smoke.sh` 通过：471 项测试、0 失败、0 忽略；`fasti-core` lib 为 246 项单元测试。ci-smoke 仍为 sandbox 20,000 actions / 20,000 learning updates，autonomy 1000 tick 中 142 restarts、83 sandbox actions、83 learning updates、38 completed goals、0 lost、0 duplicate、self/other/social faults 均 0、max progress gap 48、tick overruns 0，trace hash `10618009838705198424`，`passed=true`。
+
+【工程约束】语言控制独立面依据封闭协议、脚本解释器、字段/错误码/日志和测试证据从 ❌ 升为 🟡；这不是第 11 个端口，也不改变脑角色主计数 3 ✅、6 🟡、0 ❌、1 🔌，ModelPort 与 SelfSocialPort 仍为占位。M41 不改 Memory V3、MemoryWriteRequest、Goal/Learning DTO、Event Payload 尺寸或 `.fasti` 文件家族，不开放候选 promotion，不做稳定 provenance、schema migration 或持久双 Runtime 重放，这些留 M42a。
+
+【脑事实禁区】M41 只证明封闭进程内控制协议可引用、可审计、可重放、有界和可降级，不证明通用自然语言理解、真实世界提示注入完全防护、人格、自我意识、真实情绪、读心、信任排名、关系历史定论、他者模型定论、身份核心、生物机制或门槛 8。外部文本始终是数据，不是执行授权。
 
 ## Rust 工具链策略（2026-12-03）
 

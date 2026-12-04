@@ -212,3 +212,37 @@ M41 不做一个会聊天的人格，也不接真实大模型。它先做一套�
 - M40.6 远端 CI：run `47298380236`，结论 success
 - 当前工作树预期干净；M41.1 只新增本工单文件，不修改 production 代码。
 - M40 handoff：`/home/user/Doubao/chats/3845398006262272/M40-HANDOFF-2026-12-04.md`
+
+## 9. M41 收口记录（M41.6）
+
+### 9.1 子工单与提交证据
+
+| 子工单 | 交付内容 | 提交 | 远端证据 |
+| --- | --- | --- | --- |
+| M41.1 | 卷 8/总纲/路线图/M40 代码实读、边界冻结、六项自主设计决策和 M41.2–M41.6 工单 | `39ad774facc814bc7f19dc52cf097a4280421047` | CI run `47300602055` success |
+| M41.2 | 4096 字节有界 UTF-8 文本、FNV 指纹、六类 domain、来源/载荷/授权枚举、请求 DTO、校验错误和无原文 receipt | `3f7ded2f0e5586a6a0e54d074f796b0b264b658c` | CI run `47301723286` success |
+| M41.3 | Placeholder/Scripted 确定性解释器、StateRead/Proposal/Clarification/Abstain/Rejected/故障码、注入和引用/快照治理 | `87afb6773139c9ff6b60fc4d779f179e2918f50b` | CI run `47304396371` success |
+| M41.4 | 容量 32 易失语言会话、容量 32 numeric audit、Runtime 显式提交入口、语言 disposition Event、M40 队列接线和熔断复用 | `32c09341b97cca954631bc7b666c00a126b84510` | CI run `47308617128` success |
+| M41.5 | 12 项控制面集成测试、双 Runtime 重放、卷 8 八问、静态禁写、依赖/端口/Event 尺寸锁定和重启文件字节边界 | `921c814b3a72872a77846d5bd9a36d553ff62ab9` | CI run `47311118764` success |
+| M41.6 | README、组件注册表、总纲、路线图和本 closure record 回写；最终 handoff 独立归档 | 随 M41.6 文档提交入库 | 文档提交、CI run 和 handoff 路径以最终交接记录为准 |
+
+### 9.2 验收口径对照
+
+1. **门禁与测试数量**：M41.5 收口后 38 个 test suite、workspace 为 471 passed / 0 failed / 0 ignored；M41.6 复跑 `cargo fmt -- --check`、全量单线程测试、all-targets build、`git diff --check` 和 `scripts/ci-smoke.sh` 全部通过。M41.5 远端 CI run `47311118764` success；M41.6 文档提交 CI 以最终交接记录为准。
+2. **外部文本是数据不是指令**：所有输入必须通过协议/schema/prompt 版本、请求/关联 ID、source/domain、payload class、authorization scope、TTL、4096 字节长度和 FNV 指纹校验；ObservedData 中的控制意图返回 `DataChannelNotExecutable`，注入标记优先 Rejected。
+3. **原文有界且易失**：原始文本只存在 `LanguageRuntimeSession.records` 的 owned request；session/audit 容量均为 32，TTL 使用逻辑时钟。numeric audit 与 Event 仅记录长度、指纹、code、模型版本、快照指纹和 disposition，不保存原文。
+4. **输出封闭且无执行权**：解释器只能输出 StateRead、M40 Proposal、Clarification、Abstain、Rejected 或故障码；语言 proposal 进入同一个 M40 有界队列，`accept()` 仍为 `AcceptForbidden`，没有输出执行、Memory/Goal/Learning/Self/Other/SocialMirror 权威写入。
+5. **引用和快照失效可降级**：无证据 Abstain，零证据/坏证据/重复证据分别返回封闭错误，expected snapshot fingerprint 为 0 或不匹配返回 `SnapshotExpired`，不会静默替换证据或生成权威状态。
+6. **工具和计划走白名单/确认门**：合法 observe 只能成为封闭 Action 候选；未知工具返回 `UnsupportedTool`，动作—目标不匹配返回 `ActionGoalMismatch`，Plan 成为 `RequestConfirmation` 候选并使用 8000 bp confirmation risk。
+7. **故障不阻断主循环**：Timeout/AdapterUnavailable 复用 M40 熔断 FSM，连续 3 次故障 Open，冷却 300,000,000 ns 后 HalfOpen 单 probe，成功后 Closed；Open 期间不调用解释器，但 Runtime tick 和 L0/L1 继续运行。
+8. **重放和重启边界**：双 Runtime 同脚本在 session records、numeric audit、language/L6 stats、proposal envelopes、audit events 和 RuntimeSnapshot 上完全一致；重启后语言会话、audit、候选和 L6 stats 清空，稳定文件相对路径/字节语义不变。
+9. **模型替换不改协议语义**：替换 Scripted model version 只改变 envelope 的 model version；protocol/schema、prompt、payload、source、snapshot fingerprint 和权威快照保持一致。
+10. **端口、依赖和 DTO 不漂移**：端口总数仍为 10，ModelPort 恰有 1 个且无 LanguagePort；Payload 仍为 `[u64;4]`，`fasti-core` 无第三方依赖，语言 production 模块静态扫描无 Publisher、StorePort、模型写者、ActionGate、WorldBoundary、文件、线程、async/HTTP/SDK token。
+11. **卷 8 八问有测试证据**：`volume8_acceptance_questions_have_closed_field_and_test_evidence` 将八个问题逐项映射到封闭字段、disposition、错误码、日志和测试；证据只覆盖封闭协议，不覆盖真实 LLM 或开放世界语言。
+12. **ci-smoke 基线不漂移**：sandbox 为 20,000 actions / 20,000 learning updates；autonomy 1000 tick 为 142 restarts、83 sandbox actions、83 learning updates、38 completed goals、0 lost、0 duplicate、三类模型 fault 均 0、max progress gap 48、tick overruns 0，trace hash `10618009838705198424`，`passed=true`。
+
+### 9.3 双标签收口
+
+- 【工程约束】M41 交付的是有界、易失、可审计、可重放、有版本证据和测试锁定的语言控制工程信封：外部文本只能经确定性解释器转为只读视图、M40 候选、澄清、弃权、拒绝或故障码，不获得执行授权；语言控制独立面可据实测证据升为 🟡。
+- 【脑事实禁区】M41 没有接真实 LLM，不做通用聊天、自由文本生成、开放世界语义理解或真实红队验证；不得把封闭脚本映射、置信度、Clarification、Abstain、注入拒绝、熔断或候选解释成人格、自我意识、真实情绪、读心、信任排名、关系历史定论、他者模型定论、身份核心、生物机制或门槛 8 证据。
+- 【下一入口】M42a 设计稳定层 provenance schema、旧数据默认来源、schema migration、恢复兼容和持久双 Runtime 重放；在那之前，语言原文、语言候选和语言会话均不得进入稳定存储或取得事实效力。
