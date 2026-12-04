@@ -10,6 +10,7 @@ pub mod event;
 pub mod goal;
 pub mod goal_store;
 pub mod growth_registry;
+pub mod identity_narrative;
 pub mod identity_ownership;
 pub mod l6_coordinator;
 pub mod l6_model;
@@ -90,6 +91,15 @@ pub use growth_registry::{
     GROWTH_AUDIT_CLASS_COUNT, GROWTH_DOMAIN_COUNT, GROWTH_TRIGGER_COUNT, MAX_GROWTH_CAPABILITIES,
     MAX_GROWTH_EVIDENCE_REFS, MAX_GROWTH_OBSERVATION_SAMPLES, MIN_SLOW_VALIDATION_SAMPLES,
     MIN_SLOW_WINDOWED_SAMPLES,
+};
+pub use identity_narrative::{
+    IdentityMigrationLedger, IdentityMigrationSnapshot, IdentityMigrationValueRef,
+    IdentityNarrativeChain, IdentityNarrativeRequest, IdentityNarrativeSnapshot,
+    IdentityNarrativeStatus, IdentityNarrativeValueRef, IdentityNarrativeVersion,
+    MigrationReviewStatus, MigrationReviewStep, ModelMigrationResolveRequest, ModelMigrationReview,
+    ModelMigrationReviewRequest, ModelMigrationReviewRow, IDENTITY_MIGRATION_REVIEW_STATUS_COUNT,
+    IDENTITY_MIGRATION_REVIEW_STEP_COUNT, IDENTITY_NARRATIVE_STATUS_COUNT,
+    MAX_IDENTITY_MIGRATION_RESULT_CODE, MAX_IDENTITY_MIGRATION_ROWS,
 };
 pub use identity_ownership::{
     IdentityConflict, IdentityConflictKind, IdentityConflictOpenRequest,
