@@ -64,7 +64,7 @@ use crate::sandbox::{
 };
 use crate::scheduler::{LaneId, MultiRateScheduler};
 use crate::self_model::{SelfModel, SelfModelSnapshot, SelfRevisionReason};
-use crate::social_mirror::{SocialMirrorModel, SocialMirrorSnapshot};
+use crate::social_mirror::{MirrorReasonCode, SocialMirrorModel, SocialMirrorSnapshot};
 use crate::somatic::{
     SomaticError, SomaticField, SomaticSnapshot, SomaticState, SOMATIC_DAMAGE_STEP,
     SOMATIC_MAINTENANCE_PRESSURE_STEP, SOMATIC_REPAIR_STEP, SOMATIC_SLEEP_PRESSURE_STEP,
@@ -561,25 +561,70 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             relationship,
         );
         if recorded {
-            let snapshot = self.social_mirror.snapshot();
-            let mut update = self.clock.make_event(
-                MODULE_SELF,
-                MODULE_AUDIT,
-                KIND_SELF_MIRROR_UPDATED,
-                Payload::new(
-                    snapshot.revision_version,
-                    relation_key,
-                    u64::from(area_code),
-                    snapshot.propositions.len() as u64,
-                ),
+            let reason_code = self
+                .social_mirror
+                .snapshot()
+                .propositions
+                .iter()
+                .find(|proposition| {
+                    proposition.area_code == area_code
+                        && proposition.target_ref_key == target_ref_key
+                })
+                .map_or(0, |proposition| proposition.reason_code);
+            self.push_social_mirror_update(
+                relation_key,
+                area_code,
+                reason_code,
+                evidence_id,
+                parent_event_id,
             );
-            if parent_event_id != 0 {
-                update = update.with_parent(parent_event_id);
-            }
-            self.audit.push(update);
             return true;
         }
         self.record_social_mirror_fault(evidence_id, observer_id, parent_event_id);
+        false
+    }
+
+    pub fn rollback_social_mirror(
+        &mut self,
+        target_proposition_id: u64,
+        evidence_id: u64,
+        parent_event_id: u32,
+    ) -> bool {
+        let fact_continuity = self
+            .self_model
+            .snapshot()
+            .continuity_version
+            .max(self.other_model.snapshot().continuity_version);
+        let rolled_back = self.social_mirror.rollback_proposition(
+            target_proposition_id,
+            evidence_id,
+            parent_event_id,
+            self.clock.now_ns(),
+            fact_continuity,
+        );
+        if rolled_back {
+            let snapshot = self.social_mirror.snapshot();
+            let Some(proposition) = snapshot.recent_revisions.iter().rev().find(|proposition| {
+                proposition.reason_code == MirrorReasonCode::Rollback.code()
+                    && proposition.evidence_id == evidence_id
+                    && proposition.parent_event_id == parent_event_id
+            }) else {
+                self.record_social_mirror_fault(evidence_id, 0, parent_event_id);
+                return false;
+            };
+            let relation_key = proposition.source.relation_key;
+            let area_code = proposition.area_code;
+            let reason_code = proposition.reason_code;
+            self.push_social_mirror_update(
+                relation_key,
+                area_code,
+                reason_code,
+                evidence_id,
+                parent_event_id,
+            );
+            return true;
+        }
+        self.record_social_mirror_fault(evidence_id, 0, parent_event_id);
         false
     }
 
@@ -2011,6 +2056,36 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             fault = fault.with_parent(parent_id);
         }
         self.audit.push(fault);
+    }
+
+    fn push_social_mirror_update(
+        &mut self,
+        relation_key: u64,
+        area_code: u16,
+        reason_code: u16,
+        evidence_id: u64,
+        parent_id: u32,
+    ) {
+        let snapshot = self.social_mirror.snapshot();
+        let packed_area_and_counts = u64::from(area_code)
+            | ((snapshot.propositions.len() as u64) << 16)
+            | ((u64::from(snapshot.conflict_count)) << 32)
+            | ((u64::from(reason_code)) << 48);
+        let mut update = self.clock.make_event(
+            MODULE_SELF,
+            MODULE_AUDIT,
+            KIND_SELF_MIRROR_UPDATED,
+            Payload::new(
+                snapshot.revision_version,
+                relation_key,
+                packed_area_and_counts,
+                evidence_id,
+            ),
+        );
+        if parent_id != 0 {
+            update = update.with_parent(parent_id);
+        }
+        self.audit.push(update);
     }
 
     fn record_social_mirror_fault(&mut self, evidence_id: u64, observer_id: u16, parent_id: u32) {

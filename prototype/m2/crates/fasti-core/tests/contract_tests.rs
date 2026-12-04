@@ -551,7 +551,7 @@ fn m26_port_contracts_register_expected_roles() {
 }
 
 #[test]
-fn brain_role_leaves_do_not_depend_on_memory_or_store_implementations() {
+fn role_leaves_do_not_hold_social_mirror_writer_or_store_implementations() {
     let forbidden = [
         "crate::memory",
         "crate::goal_store",
@@ -564,11 +564,48 @@ fn brain_role_leaves_do_not_depend_on_memory_or_store_implementations() {
         "KIND_SELF_MIRROR_UPDATED",
     ];
 
-    for source in ["attention.rs", "decision.rs", "action.rs", "neural.rs"] {
+    for source in [
+        "attention.rs",
+        "decision.rs",
+        "action.rs",
+        "neural.rs",
+        "goal.rs",
+        "learning.rs",
+        "motivation.rs",
+    ] {
         let text = source_file(source);
         for token in forbidden {
             assert!(!text.contains(token), "{source} must not reference {token}");
         }
+    }
+}
+
+#[test]
+fn social_mirror_module_has_no_psychological_label_tokens() {
+    let text = source_file("social_mirror.rs");
+    for forbidden in [
+        "trust",
+        "intimacy",
+        "personality",
+        "emotion",
+        "reputation",
+        "self_awareness",
+        "self_conscious",
+        "belief",
+        "desire",
+        "intention",
+        "信任",
+        "亲近",
+        "好感",
+        "人格",
+        "情绪",
+        "声誉",
+        "自我意识",
+    ] {
+        assert!(
+            !text.to_ascii_lowercase().contains(forbidden),
+            "social_mirror.rs must not contain label token {forbidden}"
+        );
     }
 }
 

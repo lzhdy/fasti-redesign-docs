@@ -97,6 +97,26 @@ impl MirrorBiasFlag {
     }
 }
 
+#[repr(u16)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MirrorReasonCode {
+    DirectCandidate = 0,
+    ContextOnlySource = 1,
+    GeneralReference = 2,
+    LowWeight = 3,
+    LowConfidence = 4,
+    BiasAudit = 5,
+    ActiveConflict = 6,
+    CounteredSource = 7,
+    Rollback = 8,
+}
+
+impl MirrorReasonCode {
+    pub const fn code(self) -> u16 {
+        self as u16
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MirrorSourceRef {
     pub relation_key: u64,
@@ -121,6 +141,8 @@ pub struct MirrorPropositionRef {
     pub direction_bp: i16,
     pub proposed_delta_bp: u16,
     pub disposition_code: u16,
+    pub base_disposition_code: u16,
+    pub reason_code: u16,
     pub conflict_code: u16,
     pub bias_flag_mask: u16,
     pub version: u64,
@@ -340,13 +362,30 @@ impl SocialMirrorModel {
             bias_flag_mask |= MirrorBiasFlag::OverMentalization.mask();
         }
 
+        let mut reason = if countered {
+            MirrorReasonCode::CounteredSource
+        } else if source_grade == MirrorSourceGrade::ContextOnly {
+            MirrorReasonCode::ContextOnlySource
+        } else if area == MirrorTargetArea::GeneralReference {
+            MirrorReasonCode::GeneralReference
+        } else if relationship.relation_weight_bp < MIRROR_MIN_ACCEPT_WEIGHT_BP {
+            MirrorReasonCode::LowWeight
+        } else if relationship.confidence_bp < MIRROR_MIN_ACCEPT_CONFIDENCE_BP {
+            MirrorReasonCode::LowConfidence
+        } else if bias_flag_mask != 0 {
+            MirrorReasonCode::BiasAudit
+        } else {
+            MirrorReasonCode::DirectCandidate
+        };
         let mut disposition = if countered {
             MirrorDisposition::Rejected
-        } else if source_grade == MirrorSourceGrade::ContextOnly
-            || area == MirrorTargetArea::GeneralReference
-            || relationship.relation_weight_bp < MIRROR_MIN_ACCEPT_WEIGHT_BP
-            || relationship.confidence_bp < MIRROR_MIN_ACCEPT_CONFIDENCE_BP
-        {
+        } else if matches!(
+            reason,
+            MirrorReasonCode::ContextOnlySource
+                | MirrorReasonCode::GeneralReference
+                | MirrorReasonCode::LowWeight
+                | MirrorReasonCode::LowConfidence
+        ) {
             MirrorDisposition::Held
         } else if bias_flag_mask != 0 {
             MirrorDisposition::PartialAccepted
@@ -372,6 +411,7 @@ impl SocialMirrorModel {
         if let Some(prior) = prior.as_ref() {
             if prior.direction_bp.is_negative() != direction_bp.is_negative() {
                 conflict_code = MirrorConflict::Active.code();
+                reason = MirrorReasonCode::ActiveConflict;
                 if !countered {
                     disposition = MirrorDisposition::Held;
                 }
@@ -389,6 +429,8 @@ impl SocialMirrorModel {
             direction_bp,
             proposed_delta_bp: (direction_bp.unsigned_abs()).min(10_000),
             disposition_code: disposition.code(),
+            base_disposition_code: disposition.code(),
+            reason_code: reason.code(),
             conflict_code,
             bias_flag_mask,
             version: self.revision_version,
@@ -415,11 +457,69 @@ impl SocialMirrorModel {
 
         if let Some(prior) = prior {
             let mut prior_revision = prior;
-            prior_revision.disposition_code = MirrorDisposition::Superseded.code();
+            prior_revision.conflict_code = conflict_code;
+            prior_revision.disposition_code = if conflict_code == MirrorConflict::Active.code() {
+                MirrorDisposition::Countered.code()
+            } else {
+                MirrorDisposition::Superseded.code()
+            };
             self.push_recent(prior_revision);
         }
         self.propositions.insert(key, proposition.clone());
         self.push_recent(proposition);
+        true
+    }
+
+    pub(crate) fn rollback_proposition(
+        &mut self,
+        target_proposition_id: u64,
+        evidence_id: u64,
+        parent_event_id: u32,
+        now_ns: u64,
+        fact_continuity_version: u64,
+    ) -> bool {
+        if target_proposition_id == 0 || evidence_id == 0 || parent_event_id == 0 {
+            return false;
+        }
+        let Some(target) = self
+            .recent_revisions
+            .iter()
+            .rev()
+            .find(|proposition| proposition.proposition_id == target_proposition_id)
+            .cloned()
+        else {
+            return false;
+        };
+        let key = (target.area_code, target.target_ref_key);
+        let Some(current) = self.propositions.get(&key).cloned() else {
+            return false;
+        };
+        if current.proposition_id == target_proposition_id {
+            return false;
+        }
+
+        self.sync_continuity(fact_continuity_version);
+        self.next_proposition_id = self.next_proposition_id.saturating_add(1);
+        self.revision_version = self.revision_version.saturating_add(1);
+
+        let mut current_revision = current;
+        let current_version = current_revision.version;
+        current_revision.conflict_code = MirrorConflict::Resolved.code();
+        current_revision.disposition_code = MirrorDisposition::Superseded.code();
+        self.push_recent(current_revision);
+
+        let mut restored = target;
+        restored.proposition_id = self.next_proposition_id;
+        restored.version = self.revision_version;
+        restored.prior_version = current_version;
+        restored.disposition_code = restored.base_disposition_code;
+        restored.reason_code = MirrorReasonCode::Rollback.code();
+        restored.conflict_code = MirrorConflict::Resolved.code();
+        restored.evidence_id = evidence_id;
+        restored.parent_event_id = parent_event_id;
+        restored.updated_at_ns = now_ns;
+        self.propositions.insert(key, restored.clone());
+        self.push_recent(restored);
         true
     }
 
@@ -552,6 +652,137 @@ mod tests {
             MirrorDisposition::Held.code()
         );
         assert!(model.latest_context_ref().is_none());
+    }
+
+    #[test]
+    fn proposition_and_revision_caps_are_enforced() {
+        let mut model = SocialMirrorModel::new();
+        let snapshot_data = other_snapshot(Some(OtherEvidenceLayer::Behavior));
+        let source = relationship(5_000, 5_000, 6);
+        for target in 1..=16u64 {
+            assert!(model.record_proposition(
+                7,
+                MirrorTargetArea::CapabilityReference.code(),
+                target,
+                10 + target,
+                250,
+                9,
+                8,
+                10,
+                4,
+                &snapshot_data,
+                source,
+            ));
+        }
+        assert!(!model.record_proposition(
+            7,
+            MirrorTargetArea::CapabilityReference.code(),
+            17,
+            27,
+            250,
+            9,
+            8,
+            10,
+            4,
+            &snapshot_data,
+            source,
+        ));
+        assert_eq!(model.snapshot().propositions.len(), MIRROR_MAX_PROPOSITIONS);
+
+        let mut bounded = SocialMirrorModel::new();
+        for revision in 1..=33u64 {
+            assert!(bounded.record_proposition(
+                7,
+                MirrorTargetArea::GoalReference.code(),
+                21,
+                10 + revision,
+                250,
+                9,
+                8,
+                10 + revision,
+                4,
+                &snapshot_data,
+                source,
+            ));
+        }
+        let snapshot = bounded.snapshot();
+        assert_eq!(snapshot.revision_version, 33);
+        assert_eq!(snapshot.recent_revisions.len(), MIRROR_MAX_RECENT_REVISIONS);
+    }
+
+    #[test]
+    fn opposite_candidates_keep_countered_prior_and_rollback_restores_it() {
+        let mut model = SocialMirrorModel::new();
+        let snapshot_data = other_snapshot(Some(OtherEvidenceLayer::Behavior));
+        let source = relationship(5_000, 5_000, 6);
+        assert!(model.record_proposition(
+            7,
+            MirrorTargetArea::CapabilityReference.code(),
+            21,
+            11,
+            250,
+            9,
+            8,
+            10,
+            4,
+            &snapshot_data,
+            source,
+        ));
+        let first_id = model.snapshot().propositions[0].proposition_id;
+        assert!(model.record_proposition(
+            7,
+            MirrorTargetArea::CapabilityReference.code(),
+            21,
+            12,
+            -250,
+            9,
+            8,
+            11,
+            4,
+            &snapshot_data,
+            source,
+        ));
+
+        let conflicted = model.snapshot();
+        assert_eq!(conflicted.conflict_count, 1);
+        assert_eq!(
+            conflicted.propositions[0].disposition_code,
+            MirrorDisposition::Held.code()
+        );
+        assert_eq!(
+            conflicted.propositions[0].reason_code,
+            MirrorReasonCode::ActiveConflict.code()
+        );
+        let prior = conflicted
+            .recent_revisions
+            .iter()
+            .rev()
+            .find(|proposition| proposition.proposition_id == first_id)
+            .expect("countered prior revision");
+        assert_eq!(prior.disposition_code, MirrorDisposition::Countered.code());
+        assert_eq!(prior.conflict_code, MirrorConflict::Active.code());
+        assert_eq!(
+            prior.base_disposition_code,
+            MirrorDisposition::PartialAccepted.code()
+        );
+
+        assert!(model.rollback_proposition(first_id, 10, 8, 12, 4));
+        let rolled_back = model.snapshot();
+        assert_eq!(rolled_back.propositions.len(), 1);
+        assert_eq!(
+            rolled_back.propositions[0].disposition_code,
+            MirrorDisposition::PartialAccepted.code()
+        );
+        assert_eq!(
+            rolled_back.propositions[0].reason_code,
+            MirrorReasonCode::Rollback.code()
+        );
+        assert_eq!(
+            rolled_back.propositions[0].conflict_code,
+            MirrorConflict::Resolved.code()
+        );
+        assert_eq!(rolled_back.propositions[0].evidence_id, 10);
+        assert_eq!(rolled_back.revision_version, 3);
     }
 
     #[test]

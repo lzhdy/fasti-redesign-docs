@@ -127,8 +127,8 @@ pub use self_model::{
     SelfRevisionRecord,
 };
 pub use social_mirror::{
-    MirrorBiasFlag, MirrorConflict, MirrorDisposition, MirrorPropositionRef, MirrorSourceGrade,
-    MirrorSourceRef, MirrorTargetArea, SelfMirrorRef, SocialMirrorSnapshot,
+    MirrorBiasFlag, MirrorConflict, MirrorDisposition, MirrorPropositionRef, MirrorReasonCode,
+    MirrorSourceGrade, MirrorSourceRef, MirrorTargetArea, SelfMirrorRef, SocialMirrorSnapshot,
     MIRROR_MAX_PROPOSITIONS, MIRROR_MAX_RECENT_REVISIONS, MIRROR_MAX_SOURCE_EVIDENCE_REFS,
     MIRROR_MIN_ACCEPT_CONFIDENCE_BP, MIRROR_MIN_ACCEPT_WEIGHT_BP,
 };

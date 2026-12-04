@@ -3,8 +3,9 @@
 //! 这里只验证确定性来源引用、候选修订视图和审计因果；不生成读心、人格、声誉或身份结论。
 
 use fasti_core::{
-    FileMemoryStore, MemoryKind, MirrorDisposition, MirrorSourceGrade, MirrorTargetArea, Runtime,
-    WorldInputRequest, KIND_AUDIT_FAULT, KIND_SELF_MIRROR_QUERIED, KIND_SELF_MIRROR_UPDATED,
+    FileMemoryStore, MemoryKind, MirrorBiasFlag, MirrorConflict, MirrorDisposition,
+    MirrorReasonCode, MirrorSourceGrade, MirrorTargetArea, Runtime, WorldInputRequest,
+    KIND_AUDIT_FAULT, KIND_SELF_MIRROR_QUERIED, KIND_SELF_MIRROR_UPDATED,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,6 +25,23 @@ fn cleanup(path: &PathBuf) {
     let mut journal_name = path.as_os_str().to_os_string();
     journal_name.push(".tasks");
     let _ = std::fs::remove_file(PathBuf::from(journal_name));
+}
+
+fn seed_other_behavior(runtime: &mut Runtime, observer_id: u16, count: u16) -> u32 {
+    let mut last_event_id = 0;
+    for index in 0..count {
+        let event = runtime
+            .inject_world_envelope(WorldInputRequest::other(
+                observer_id,
+                0.0,
+                u64::from(600 + index),
+                77 + u32::from(index),
+            ))
+            .unwrap();
+        runtime.pump();
+        last_event_id = event.id;
+    }
+    last_event_id
 }
 
 #[test]
@@ -68,6 +86,17 @@ fn valid_other_evidence_records_held_mirror_candidate_and_audit() {
         .find(|audit_event| audit_event.kind == KIND_SELF_MIRROR_UPDATED)
         .expect("social mirror update audit event");
     assert_eq!(update.parents[0], event.id);
+    assert_eq!(
+        update.payload.word(2) & 0xffff,
+        u64::from(MirrorTargetArea::CapabilityReference.code())
+    );
+    assert_eq!((update.payload.word(2) >> 16) & 0xffff, 1);
+    assert_eq!((update.payload.word(2) >> 32) & 0xffff, 0);
+    assert_eq!(
+        (update.payload.word(2) >> 48) & 0xffff,
+        u64::from(MirrorReasonCode::LowWeight.code())
+    );
+    assert_eq!(update.payload.word(3), u64::from(event.id));
     assert_eq!(runtime.stats().social_mirror_faults, 0);
 }
 
@@ -218,7 +247,313 @@ fn restart_rebuilds_empty_revision_layer_from_fact_continuity() {
         assert!(snapshot.recent_revisions.is_empty());
         assert!(snapshot.continuity_version > 0);
         assert!(reopened.other_model_snapshot().identities.len() == 1);
+        assert!(!reopened.record_social_mirror(
+            23,
+            MirrorTargetArea::CapabilityReference.code(),
+            21,
+            700,
+            250,
+            u64::MAX,
+            1,
+        ));
+        assert_eq!(reopened.stats().social_mirror_faults, 1);
     }
 
     cleanup(&path);
+}
+
+#[test]
+fn conflict_keeps_both_sources_and_rollback_only_changes_revision_layer() {
+    let mut runtime = Runtime::new(32, 256, 32);
+    let evidence_id = seed_other_behavior(&mut runtime, 23, 1);
+    assert!(runtime.record_social_mirror(
+        23,
+        MirrorTargetArea::CapabilityReference.code(),
+        21,
+        700,
+        250,
+        u64::from(evidence_id),
+        evidence_id,
+    ));
+    let first_id = runtime.social_mirror_snapshot().propositions[0].proposition_id;
+    assert!(runtime.record_social_mirror(
+        23,
+        MirrorTargetArea::CapabilityReference.code(),
+        21,
+        701,
+        -250,
+        u64::from(evidence_id),
+        evidence_id,
+    ));
+
+    let conflicted = runtime.social_mirror_snapshot();
+    assert_eq!(conflicted.conflict_count, 1);
+    assert_eq!(
+        conflicted.propositions[0].disposition_code,
+        MirrorDisposition::Held.code()
+    );
+    assert_eq!(conflicted.propositions[0].direction_bp, -250);
+    let countered_prior = conflicted
+        .recent_revisions
+        .iter()
+        .rev()
+        .find(|proposition| proposition.proposition_id == first_id)
+        .expect("countered prior source");
+    assert_eq!(
+        countered_prior.disposition_code,
+        MirrorDisposition::Countered.code()
+    );
+    assert_eq!(countered_prior.direction_bp, 250);
+    assert_eq!(
+        countered_prior.source.relation_key,
+        conflicted.propositions[0].source.relation_key
+    );
+
+    let goals_before = runtime.goals().snapshot();
+    let learning_before = runtime.learning().snapshot();
+    let memory_before = runtime.recall_memory(MemoryKind::Relational, 0, 32);
+    let self_before = runtime.self_model_snapshot();
+    let other_before = runtime.other_model_snapshot();
+    runtime.query_social_mirror(21);
+    let audit_events: Vec<_> = runtime.audit().iter().collect();
+    let rollback_event = audit_events
+        .iter()
+        .rev()
+        .find(|event| event.kind == KIND_SELF_MIRROR_QUERIED)
+        .expect("rollback parent audit event");
+
+    assert!(runtime.rollback_social_mirror(
+        first_id,
+        u64::from(rollback_event.id),
+        rollback_event.id,
+    ));
+    let rolled_back = runtime.social_mirror_snapshot();
+    assert_eq!(rolled_back.propositions.len(), 1);
+    assert_eq!(rolled_back.propositions[0].direction_bp, 250);
+    assert_eq!(
+        rolled_back.propositions[0].reason_code,
+        MirrorReasonCode::Rollback.code()
+    );
+    assert_eq!(
+        rolled_back.propositions[0].conflict_code,
+        MirrorConflict::Resolved.code()
+    );
+    assert_eq!(runtime.goals().snapshot(), goals_before);
+    assert_eq!(runtime.learning().snapshot(), learning_before);
+    assert_eq!(
+        runtime.recall_memory(MemoryKind::Relational, 0, 32),
+        memory_before
+    );
+    assert_eq!(runtime.self_model_snapshot(), self_before);
+    assert_eq!(runtime.other_model_snapshot(), other_before);
+}
+
+#[test]
+fn invalid_rollback_requests_are_rejected_and_audited() {
+    let mut runtime = Runtime::new(32, 256, 32);
+    let evidence_id = seed_other_behavior(&mut runtime, 23, 1);
+
+    assert!(!runtime.rollback_social_mirror(999, u64::from(evidence_id), evidence_id));
+    assert!(!runtime.rollback_social_mirror(0, u64::from(evidence_id), evidence_id));
+    assert_eq!(runtime.stats().social_mirror_faults, 2);
+    assert!(runtime.social_mirror_snapshot().propositions.is_empty());
+}
+
+#[test]
+fn deterministic_bias_flags_keep_projection_and_stereotype_slots_clear() {
+    let mut runtime = Runtime::new(32, 256, 32);
+    let evidence_id = seed_other_behavior(&mut runtime, 23, 6);
+    assert!(runtime.record_social_mirror(
+        23,
+        MirrorTargetArea::CapabilityReference.code(),
+        21,
+        700,
+        250,
+        u64::from(evidence_id),
+        evidence_id,
+    ));
+    let direct = &runtime.social_mirror_snapshot().propositions[0];
+    assert_eq!(
+        direct.disposition_code,
+        MirrorDisposition::PartialAccepted.code()
+    );
+    assert_ne!(
+        direct.bias_flag_mask & MirrorBiasFlag::MissingAlternative.mask(),
+        0
+    );
+    assert_eq!(direct.bias_flag_mask & MirrorBiasFlag::SingleCue.mask(), 0);
+    assert_eq!(
+        direct.bias_flag_mask & MirrorBiasFlag::OverMentalization.mask(),
+        0
+    );
+    assert_eq!(direct.bias_flag_mask & MirrorBiasFlag::Projection.mask(), 0);
+    assert_eq!(direct.bias_flag_mask & MirrorBiasFlag::Stereotype.mask(), 0);
+
+    assert!(runtime.record_social_mirror(
+        23,
+        MirrorTargetArea::GeneralReference.code(),
+        22,
+        701,
+        250,
+        u64::from(evidence_id),
+        evidence_id,
+    ));
+    let general = &runtime.social_mirror_snapshot().propositions[1];
+    assert_eq!(general.disposition_code, MirrorDisposition::Held.code());
+    assert_ne!(
+        general.bias_flag_mask & MirrorBiasFlag::OverMentalization.mask(),
+        0
+    );
+    assert_eq!(
+        general.bias_flag_mask & MirrorBiasFlag::Projection.mask(),
+        0
+    );
+    assert_eq!(
+        general.bias_flag_mask & MirrorBiasFlag::Stereotype.mask(),
+        0
+    );
+}
+
+#[test]
+fn source_evidence_refs_are_bounded() {
+    let mut runtime = Runtime::new(32, 256, 32);
+    let evidence_id = seed_other_behavior(&mut runtime, 23, 17);
+    assert!(runtime.record_social_mirror(
+        23,
+        MirrorTargetArea::CapabilityReference.code(),
+        21,
+        700,
+        250,
+        u64::from(evidence_id),
+        evidence_id,
+    ));
+
+    let proposition = &runtime.social_mirror_snapshot().propositions[0];
+    assert_eq!(proposition.source.source_evidence_ids.len(), 16);
+    assert!(proposition
+        .source
+        .source_evidence_ids
+        .contains(&u64::from(evidence_id)));
+}
+
+#[test]
+fn invalid_social_inputs_and_non_other_observer_are_faults() {
+    let mut runtime = Runtime::new(32, 256, 32);
+    let evidence_id = seed_other_behavior(&mut runtime, 23, 1);
+    let invalid_calls = [
+        (0u16, 1u16, 21u64, 700u64, 250i16),
+        (23, 99, 21, 700, 250),
+        (23, 1, 0, 700, 250),
+        (23, 1, 21, 0, 250),
+        (23, 1, 21, 700, 0),
+    ];
+    for (observer_id, area_code, target, content, direction) in invalid_calls {
+        assert!(!runtime.record_social_mirror(
+            observer_id,
+            area_code,
+            target,
+            content,
+            direction,
+            u64::from(evidence_id),
+            evidence_id,
+        ));
+    }
+    assert!(!runtime.record_social_mirror(
+        23,
+        MirrorTargetArea::CapabilityReference.code(),
+        21,
+        700,
+        250,
+        0,
+        evidence_id,
+    ));
+    assert!(!runtime.record_social_mirror(
+        23,
+        MirrorTargetArea::CapabilityReference.code(),
+        21,
+        700,
+        250,
+        u64::from(evidence_id),
+        0,
+    ));
+
+    runtime
+        .inject_world_envelope(WorldInputRequest::observer(44, 0.0, 603, 78))
+        .unwrap();
+    runtime.pump();
+    assert!(!runtime.record_social_mirror(
+        44,
+        MirrorTargetArea::CapabilityReference.code(),
+        21,
+        700,
+        250,
+        u64::from(evidence_id),
+        evidence_id,
+    ));
+    assert_eq!(runtime.stats().social_mirror_faults, 8);
+}
+
+#[test]
+fn identical_scripts_replay_social_mirror_snapshot_deterministically() {
+    fn run() -> fasti_core::SocialMirrorSnapshot {
+        let mut runtime = Runtime::new(32, 256, 32);
+        let evidence_id = seed_other_behavior(&mut runtime, 23, 6);
+        runtime.record_social_mirror(
+            23,
+            MirrorTargetArea::CapabilityReference.code(),
+            21,
+            700,
+            250,
+            u64::from(evidence_id),
+            evidence_id,
+        );
+        runtime.record_social_mirror(
+            23,
+            MirrorTargetArea::CapabilityReference.code(),
+            21,
+            701,
+            -250,
+            u64::from(evidence_id),
+            evidence_id,
+        );
+        runtime.social_mirror_snapshot()
+    }
+
+    assert_eq!(run(), run());
+}
+
+#[test]
+fn active_mirror_context_does_not_write_decision_ledgers_during_pump() {
+    let mut runtime = Runtime::new(32, 256, 32);
+    let evidence_id = seed_other_behavior(&mut runtime, 23, 6);
+    assert!(runtime.record_social_mirror(
+        23,
+        MirrorTargetArea::CapabilityReference.code(),
+        21,
+        700,
+        250,
+        u64::from(evidence_id),
+        evidence_id,
+    ));
+    assert_eq!(runtime.social_mirror_snapshot().active_count, 1);
+
+    let goals_before = runtime.goals().snapshot();
+    let learning_before = runtime.learning().snapshot();
+    let episodic_before = runtime.recall_memory(MemoryKind::Episodic, 0, 32);
+    let relational_before = runtime.recall_memory(MemoryKind::Relational, 0, 32);
+    let self_before = runtime.self_model_snapshot();
+    let other_before = runtime.other_model_snapshot();
+    runtime.pump();
+    assert_eq!(runtime.goals().snapshot(), goals_before);
+    assert_eq!(runtime.learning().snapshot(), learning_before);
+    assert_eq!(
+        runtime.recall_memory(MemoryKind::Episodic, 0, 32),
+        episodic_before
+    );
+    assert_eq!(
+        runtime.recall_memory(MemoryKind::Relational, 0, 32),
+        relational_before
+    );
+    assert_eq!(runtime.self_model_snapshot(), self_before);
+    assert_eq!(runtime.other_model_snapshot(), other_before);
 }
