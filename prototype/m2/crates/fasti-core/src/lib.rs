@@ -243,3 +243,6 @@ pub use world_boundary::{
     WorldEnvelopeMeta, WorldInput, WorldInputRequest, WorldObserverRole, WorldOutcome, WorldPort,
     WORLD_PROTOCOL_VERSION,
 };
+
+#[cfg(test)]
+mod identity_acceptance_tests;
