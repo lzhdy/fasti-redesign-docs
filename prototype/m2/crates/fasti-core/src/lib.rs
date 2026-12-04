@@ -12,6 +12,7 @@ pub mod goal_store;
 pub mod l6_coordinator;
 pub mod l6_model;
 pub mod l6_proposal;
+pub mod language_control;
 pub mod learning;
 pub mod learning_store;
 pub mod memory;
@@ -92,6 +93,12 @@ pub use l6_proposal::{
     L6_ABSTAIN_LOW_CONFIDENCE, L6_ABSTAIN_NO_EVIDENCE, L6_ABSTAIN_REASON_MAX, L6_MAX_CONFIDENCE_BP,
     L6_MAX_EVIDENCE_REFS, L6_MAX_PROPOSALS, L6_MAX_PROPOSAL_TTL_NS, L6_MAX_SIGNED_BP,
     L6_MAX_TERMINAL_AUDIT, L6_MIN_SIGNED_BP, L6_PROMPT_VERSION,
+};
+pub use language_control::{
+    BoundedLanguageText, LanguageAuthorizationScope, LanguageControlDomain, LanguageControlRequest,
+    LanguagePayloadClass, LanguageRequestReceipt, LanguageRequestStatus, LanguageSourceDomain,
+    LanguageValidationError, LANGUAGE_CONTROL_PROMPT_VERSION, LANGUAGE_CONTROL_PROTOCOL_VERSION,
+    LANGUAGE_CONTROL_SCHEMA_VERSION, LANGUAGE_MAX_TEXT_BYTES,
 };
 pub use learning::{
     pack_key, LearningApplication, LearningEntryState, LearningError, LearningFallback,
