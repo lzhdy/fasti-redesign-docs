@@ -9,6 +9,7 @@ pub mod endocrine;
 pub mod event;
 pub mod goal;
 pub mod goal_store;
+pub mod l6_coordinator;
 pub mod l6_model;
 pub mod l6_proposal;
 pub mod learning;
@@ -73,10 +74,16 @@ pub use goal::{
     GoalTransition, GoalTransitionKind,
 };
 pub use goal_store::{FileGoalStore, GoalStorePort, InMemoryGoalStore};
+pub use l6_coordinator::{
+    L6CallBudget, L6CallDecision, L6CallReport, L6CircuitState, L6DegradationPosture,
+    L6RuntimeCoordinator, L6RuntimeStats, L6_CIRCUIT_COOLDOWN_NS, L6_CIRCUIT_FAILURE_THRESHOLD,
+    L6_LOGICAL_CALL_BUDGET_TICKS,
+};
 pub use l6_model::{
     L6ModelFaultReason, L6ModelHealth, L6ModelOutcome, L6ModelPort, L6ModelRequest,
     L6ModelResponse, L6ModelStatus, L6ReadOnlySnapshot, PlaceholderL6ModelPort,
-    L6_PLACEHOLDER_MODEL_VERSION, L6_PROTOCOL_VERSION, L6_SNAPSHOT_SCHEMA_VERSION,
+    ScriptedL6ModelPort, L6_PLACEHOLDER_MODEL_VERSION, L6_PROTOCOL_VERSION,
+    L6_SNAPSHOT_SCHEMA_VERSION,
 };
 pub use l6_proposal::{
     BoundedL6ProposalQueue, L6ExpiryReport, L6ProposalDisposition, L6ProposalDraft,

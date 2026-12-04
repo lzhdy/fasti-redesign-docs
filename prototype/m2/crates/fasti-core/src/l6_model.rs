@@ -3,9 +3,12 @@
 //! This module defines the read-only contract between the deterministic
 //! runtime and a future model adapter. M40 ships only a placeholder adapter:
 //! it never emits proposals, touches stable storage, publishes events, or
-//! performs network/async work.
+//! performs networked or blocking work.
+
+use std::collections::VecDeque;
 
 use crate::endocrine::EndocrineSnapshot;
+use crate::l6_proposal::L6ProposalDraft;
 use crate::neural::NeuralPlaneSnapshot;
 use crate::other_model::{
     OtherEvidenceRef, OtherHypothesisRef, OtherIdentityRef, OtherModelSnapshot,
@@ -45,6 +48,7 @@ pub enum L6ModelFaultReason {
     SnapshotExpired = 3,
     BudgetExhausted = 4,
     InternalFault = 5,
+    Timeout = 6,
 }
 
 impl L6ModelFaultReason {
@@ -132,6 +136,7 @@ impl L6ModelRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum L6ModelOutcome {
     Abstain = 0,
+    Proposals = 1,
 }
 
 impl L6ModelOutcome {
@@ -147,6 +152,7 @@ pub struct L6ModelResponse {
     pub health: L6ModelHealth,
     pub snapshot_fingerprint: u64,
     pub outcome: L6ModelOutcome,
+    pub proposal_drafts: Vec<L6ProposalDraft>,
 }
 
 impl L6ModelResponse {
@@ -157,6 +163,23 @@ impl L6ModelResponse {
             health,
             snapshot_fingerprint: request.snapshot_fingerprint(),
             outcome: L6ModelOutcome::Abstain,
+            proposal_drafts: Vec::new(),
+        }
+    }
+
+    pub fn proposals(
+        request: &L6ModelRequest,
+        model_version: u64,
+        health: L6ModelHealth,
+        proposal_drafts: Vec<L6ProposalDraft>,
+    ) -> Self {
+        Self {
+            protocol_version: request.protocol_version,
+            model_version,
+            health,
+            snapshot_fingerprint: request.snapshot_fingerprint(),
+            outcome: L6ModelOutcome::Proposals,
+            proposal_drafts,
         }
     }
 }
@@ -165,6 +188,12 @@ pub trait L6ModelPort {
     fn protocol_version(&self) -> u16;
     fn model_version(&self) -> u64;
     fn status(&self) -> L6ModelStatus;
+
+    /// The default runtime must remain a no-op model lane and preserve its
+    /// existing deterministic trace when only the placeholder is installed.
+    fn is_placeholder(&self) -> bool {
+        false
+    }
 
     /// Synchronously evaluate an owned read-only snapshot.
     ///
@@ -201,6 +230,10 @@ impl L6ModelPort for PlaceholderL6ModelPort {
         }
     }
 
+    fn is_placeholder(&self) -> bool {
+        true
+    }
+
     fn evaluate(
         &mut self,
         request: &L6ModelRequest,
@@ -212,6 +245,70 @@ impl L6ModelPort for PlaceholderL6ModelPort {
             return Err(L6ModelFaultReason::InvalidRequest);
         }
         Err(L6ModelFaultReason::AdapterUnavailable)
+    }
+}
+
+/// Deterministic test/replay adapter that returns scripted immediate results.
+///
+/// It never blocks or performs external work. Each response is consumed in
+/// call order; after the script is exhausted it abstains.
+#[derive(Clone, Debug)]
+pub struct ScriptedL6ModelPort {
+    model_version: u64,
+    responses: VecDeque<Result<L6ModelResponse, L6ModelFaultReason>>,
+}
+
+impl ScriptedL6ModelPort {
+    pub fn new(
+        model_version: u64,
+        responses: VecDeque<Result<L6ModelResponse, L6ModelFaultReason>>,
+    ) -> Self {
+        Self {
+            model_version: model_version.max(1),
+            responses,
+        }
+    }
+
+    pub fn scripted(responses: Vec<Result<L6ModelResponse, L6ModelFaultReason>>) -> Self {
+        Self::new(1, VecDeque::from(responses))
+    }
+}
+
+impl L6ModelPort for ScriptedL6ModelPort {
+    fn protocol_version(&self) -> u16 {
+        L6_PROTOCOL_VERSION
+    }
+
+    fn model_version(&self) -> u64 {
+        self.model_version
+    }
+
+    fn status(&self) -> L6ModelStatus {
+        L6ModelStatus {
+            protocol_version: L6_PROTOCOL_VERSION,
+            model_version: self.model_version,
+            health: L6ModelHealth::Degraded,
+            fault_reason: None,
+        }
+    }
+
+    fn evaluate(
+        &mut self,
+        request: &L6ModelRequest,
+    ) -> Result<L6ModelResponse, L6ModelFaultReason> {
+        if request.protocol_version != L6_PROTOCOL_VERSION {
+            return Err(L6ModelFaultReason::ProtocolUnsupported);
+        }
+        if request.snapshot.snapshot_schema_version != L6_SNAPSHOT_SCHEMA_VERSION {
+            return Err(L6ModelFaultReason::InvalidRequest);
+        }
+        self.responses.pop_front().unwrap_or_else(|| {
+            Ok(L6ModelResponse::abstain(
+                request,
+                self.model_version,
+                L6ModelHealth::Healthy,
+            ))
+        })
     }
 }
 

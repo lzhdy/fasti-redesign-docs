@@ -39,6 +39,13 @@ use crate::goal::{
     GoalTransition, GoalTransitionKind,
 };
 use crate::goal_store::{GoalStorePort, InMemoryGoalStore};
+use crate::l6_coordinator::{
+    L6CallBudget, L6CallDecision, L6CallReport, L6CircuitState, L6DegradationPosture,
+    L6RuntimeCoordinator, L6RuntimeStats,
+};
+use crate::l6_model::{
+    L6ModelPort, L6ModelRequest, L6ModelStatus, L6ReadOnlySnapshot, PlaceholderL6ModelPort,
+};
 use crate::learning::{
     LearningFeedback, LearningLedger, LearningRateProfile, LearningUpdate, FAST_ALPHA_BP,
     SLOW_ALPHA_BP,
@@ -229,6 +236,7 @@ pub struct Runtime<
     S: MemoryStorePort = InMemoryStore,
     G: GoalStorePort = InMemoryGoalStore,
     L: LearningStorePort = InMemoryLearningStore,
+    M: L6ModelPort = PlaceholderL6ModelPort,
 > {
     clock: LogicalClock,
     publisher: Publisher,
@@ -263,6 +271,8 @@ pub struct Runtime<
     self_model: SelfModel,
     other_model: OtherModel,
     social_mirror: SocialMirrorModel,
+    l6_model: M,
+    l6: L6RuntimeCoordinator,
 }
 
 impl Runtime {
@@ -295,7 +305,9 @@ impl<S: MemoryStorePort> Runtime<S, InMemoryGoalStore, InMemoryLearningStore> {
     }
 }
 
-impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G, InMemoryLearningStore> {
+impl<S: MemoryStorePort, G: GoalStorePort>
+    Runtime<S, G, InMemoryLearningStore, PlaceholderL6ModelPort>
+{
     pub fn with_stores(
         bus_capacity: usize,
         audit_capacity: usize,
@@ -314,7 +326,9 @@ impl<S: MemoryStorePort, G: GoalStorePort> Runtime<S, G, InMemoryLearningStore> 
     }
 }
 
-impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L> {
+impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort>
+    Runtime<S, G, L, PlaceholderL6ModelPort>
+{
     pub fn with_all_stores(
         bus_capacity: usize,
         audit_capacity: usize,
@@ -358,6 +372,89 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             self_model: SelfModel::new(),
             other_model: OtherModel::new(),
             social_mirror: SocialMirrorModel::new(),
+            l6_model: PlaceholderL6ModelPort::new(),
+            l6: L6RuntimeCoordinator::new(),
+        }
+    }
+}
+
+impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
+    Runtime<S, G, L, M>
+{
+    pub fn with_l6_model<M2: L6ModelPort>(self, l6_model: M2) -> Runtime<S, G, L, M2> {
+        let Runtime {
+            clock,
+            publisher,
+            subscriber,
+            somatic,
+            neural,
+            endocrine,
+            motivation,
+            memory,
+            memory_store,
+            goals,
+            goal_store,
+            learning,
+            learning_store,
+            sandbox,
+            attention,
+            decision_engine,
+            committed_goal_id,
+            next_decision_review_ns,
+            last_decision_code,
+            decision_nodes,
+            decision_truncated,
+            last_decision_explored,
+            audit,
+            action_gate,
+            world,
+            progress_witness_generation,
+            stats,
+            next_action_id,
+            scheduler,
+            last_learning_progress_bp,
+            self_model,
+            other_model,
+            social_mirror,
+            l6_model: _,
+            l6,
+        } = self;
+        Runtime {
+            clock,
+            publisher,
+            subscriber,
+            somatic,
+            neural,
+            endocrine,
+            motivation,
+            memory,
+            memory_store,
+            goals,
+            goal_store,
+            learning,
+            learning_store,
+            sandbox,
+            attention,
+            decision_engine,
+            committed_goal_id,
+            next_decision_review_ns,
+            last_decision_code,
+            decision_nodes,
+            decision_truncated,
+            last_decision_explored,
+            audit,
+            action_gate,
+            world,
+            progress_witness_generation,
+            stats,
+            next_action_id,
+            scheduler,
+            last_learning_progress_bp,
+            self_model,
+            other_model,
+            social_mirror,
+            l6_model,
+            l6,
         }
     }
 
@@ -808,6 +905,22 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
 
     pub fn stats(&self) -> RuntimeStats {
         self.stats
+    }
+
+    pub fn l6_model_status(&self) -> L6ModelStatus {
+        self.l6_model.status()
+    }
+
+    pub fn l6_stats(&self) -> L6RuntimeStats {
+        self.l6.stats()
+    }
+
+    pub fn l6_circuit_state(&self) -> L6CircuitState {
+        self.l6.circuit_state()
+    }
+
+    pub fn l6_proposal_queue(&self) -> &crate::l6_proposal::BoundedL6ProposalQueue {
+        self.l6.queue()
     }
 
     pub fn goals(&self) -> &GoalLedger {
@@ -1725,6 +1838,38 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
         }
     }
 
+    fn run_l6_model_lane(&mut self, now_ns: u64) -> L6CallReport {
+        if self.l6_model.is_placeholder() {
+            return L6CallReport {
+                decision: L6CallDecision::OpenSkip,
+                posture: L6DegradationPosture::Abstain,
+                submitted_envelope_ids: Vec::new(),
+            };
+        }
+
+        let Some(L6CallBudget {
+            logical_deadline_tick,
+            logical_budget_ticks,
+            ..
+        }) = self.l6.prepare_call(now_ns)
+        else {
+            return self.l6.record_open_skip_report();
+        };
+
+        let snapshot = L6ReadOnlySnapshot::new(
+            now_ns,
+            self.snapshot(),
+            self.self_model_snapshot(),
+            self.other_model_snapshot(),
+            self.social_mirror_snapshot(),
+        );
+        let request = L6ModelRequest::new(snapshot, logical_deadline_tick, logical_budget_ticks);
+        let model_version = self.l6_model.model_version();
+        let response = self.l6_model.evaluate(&request);
+        self.l6
+            .record_response(now_ns, model_version, &request, response)
+    }
+
     pub fn tick(&mut self, now_ns: u64) -> TickReport {
         let due_lanes = self.scheduler.poll(now_ns);
         let queue_len_before = self.queue_len();
@@ -1765,10 +1910,14 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort> Runtime<S, G, L
             }
         }
         let lane = served_lanes[0];
+        let logical_now = now_ns.max(self.clock.now_ns());
+        if due_lanes.contains(&Some(LaneId::L6Model)) {
+            self.run_l6_model_lane(logical_now);
+        }
 
         let witness_generation_before = self.progress_witness_generation;
         self.stats.scheduler_ticks += 1;
-        let attention_now = now_ns.max(self.clock.now_ns());
+        let attention_now = logical_now;
         let attention_decisions = self.maintain_attention_at(attention_now);
         if self.progress_witness_generation == witness_generation_before {
             let witness = if attention_decisions.iter().any(|decision| {
@@ -3445,6 +3594,131 @@ mod tests {
             runtime.snapshot()
         };
         assert_eq!(run(), run());
+    }
+
+    fn l6_test_request(runtime: &Runtime) -> crate::l6_model::L6ModelRequest {
+        let snapshot = crate::l6_model::L6ReadOnlySnapshot::new(
+            0,
+            runtime.snapshot(),
+            runtime.self_model_snapshot(),
+            runtime.other_model_snapshot(),
+            runtime.social_mirror_snapshot(),
+        );
+        crate::l6_model::L6ModelRequest::new(snapshot, 2, 1)
+    }
+
+    fn l6_test_draft() -> crate::l6_proposal::L6ProposalDraft {
+        crate::l6_proposal::L6ProposalDraft {
+            source: crate::l6_proposal::L6ProposalSourceCategory::ReplayAdapter,
+            prompt_version: 99,
+            model_version: 99,
+            input_snapshot_fingerprint: 0,
+            evidence_refs: vec![42],
+            parent_event_id: 0,
+            confidence_bp: 6_500,
+            scope: crate::l6_proposal::L6ProposalScope::CurrentTick,
+            ttl_ns: 1_000,
+            payload: crate::l6_proposal::L6ProposalPayload::Abstain {
+                reason_code: crate::l6_proposal::L6_ABSTAIN_NO_EVIDENCE,
+            },
+        }
+    }
+
+    #[test]
+    fn placeholder_l6_lane_is_a_stateless_noop_and_keeps_stable_layers_empty() {
+        let mut runtime = Runtime::new(16, 64, 16);
+        let report = runtime.tick(0);
+
+        assert!(report.due_lanes.contains(&Some(LaneId::L6Model)));
+        assert_eq!(
+            runtime.l6_stats(),
+            crate::l6_coordinator::L6RuntimeStats::default()
+        );
+        assert!(runtime.l6_proposal_queue().is_empty());
+        assert_eq!(runtime.snapshot().memory_len, 0);
+        assert_eq!(runtime.snapshot().goal_len, 0);
+        assert_eq!(
+            runtime.l6_model_status().health,
+            crate::l6_model::L6ModelHealth::Unavailable
+        );
+    }
+
+    #[test]
+    fn scripted_l6_proposals_enter_only_the_in_memory_candidate_queue() {
+        let base = Runtime::new(16, 64, 16);
+        let request = l6_test_request(&base);
+        let response = crate::l6_model::L6ModelResponse::proposals(
+            &request,
+            1,
+            crate::l6_model::L6ModelHealth::Healthy,
+            vec![l6_test_draft()],
+        );
+        let mut runtime =
+            base.with_l6_model(crate::l6_model::ScriptedL6ModelPort::scripted(vec![Ok(
+                response,
+            )]));
+
+        let report = runtime.tick(0);
+        assert!(report.due_lanes.contains(&Some(LaneId::L6Model)));
+        assert_eq!(runtime.l6_stats().evaluations, 1);
+        assert_eq!(runtime.l6_stats().successful_evaluations, 1);
+        assert_eq!(runtime.l6_stats().proposals_submitted, 1);
+        assert_eq!(runtime.l6_stats().degradation_count, 0);
+        assert_eq!(
+            runtime.l6_circuit_state(),
+            crate::l6_coordinator::L6CircuitState::Closed
+        );
+        assert_eq!(runtime.l6_proposal_queue().active_len(), 1);
+        let envelope = runtime.l6_proposal_queue().get(1).expect("L6 envelope");
+        assert_eq!(
+            envelope.source,
+            crate::l6_proposal::L6ProposalSourceCategory::ScriptedAdapter
+        );
+        assert_eq!(envelope.model_version, 1);
+        assert_eq!(
+            envelope.input_snapshot_fingerprint,
+            request.snapshot_fingerprint()
+        );
+        assert_eq!(runtime.snapshot().memory_len, 0);
+        assert_eq!(runtime.snapshot().goal_len, 0);
+    }
+
+    #[test]
+    fn l6_timeout_circuit_uses_logical_cooldown_and_half_open_recovery_without_blocking_ticks() {
+        let failures = vec![Err(crate::l6_model::L6ModelFaultReason::Timeout); 3];
+        let mut runtime = Runtime::new(16, 64, 16)
+            .with_l6_model(crate::l6_model::ScriptedL6ModelPort::scripted(failures));
+
+        for now_ns in [0, 100_000_000, 200_000_000] {
+            let report = runtime.tick(now_ns);
+            assert!(report.due_lanes.contains(&Some(LaneId::L6Model)));
+            assert_eq!(
+                runtime.stats().scheduler_ticks,
+                u64::from(now_ns / 100_000_000 + 1)
+            );
+        }
+        assert_eq!(
+            runtime.l6_circuit_state(),
+            crate::l6_coordinator::L6CircuitState::Open
+        );
+        assert_eq!(runtime.l6_stats().timeouts, 3);
+        assert_eq!(runtime.l6_stats().circuit_openings, 1);
+
+        let skipped = runtime.tick(300_000_000);
+        assert!(skipped.due_lanes.contains(&Some(LaneId::L6Model)));
+        assert_eq!(runtime.l6_stats().evaluations, 3);
+        assert_eq!(runtime.l6_stats().open_circuit_skips, 1);
+
+        let recovered = runtime.tick(500_000_000);
+        assert!(recovered.due_lanes.contains(&Some(LaneId::L6Model)));
+        assert_eq!(
+            runtime.l6_circuit_state(),
+            crate::l6_coordinator::L6CircuitState::Closed
+        );
+        assert_eq!(runtime.l6_stats().half_open_probes, 1);
+        assert_eq!(runtime.l6_stats().circuit_recoveries, 1);
+        assert_eq!(runtime.l6_stats().abstentions, 1);
+        assert!(runtime.l6_proposal_queue().is_empty());
     }
 
     #[test]

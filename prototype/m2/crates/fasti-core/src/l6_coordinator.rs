@@ -1,0 +1,560 @@
+//! Deterministic in-process coordination state for the L6 model lane.
+//!
+//! This coordinator owns only volatile model-lane state and candidate
+//! envelopes. It has no stable-state writer, execution path, or wall-clock
+//! waiting. Timeout and recovery are immediate logical state transitions.
+
+use crate::l6_model::{
+    L6ModelFaultReason, L6ModelHealth, L6ModelRequest, L6ModelResponse, L6_PROTOCOL_VERSION,
+};
+use crate::l6_proposal::{
+    BoundedL6ProposalQueue, L6ProposalDraft, L6ProposalError, L6ProposalSourceCategory,
+    L6_PROMPT_VERSION,
+};
+
+pub const L6_CIRCUIT_FAILURE_THRESHOLD: u32 = 3;
+pub const L6_CIRCUIT_COOLDOWN_NS: u64 = 300_000_000;
+pub const L6_LOGICAL_CALL_BUDGET_TICKS: u64 = 1;
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum L6CircuitState {
+    #[default]
+    Closed = 0,
+    Open = 1,
+    HalfOpen = 2,
+}
+
+impl L6CircuitState {
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum L6DegradationPosture {
+    ContinueDeterministic = 0,
+    Wait = 1,
+    RequestClarification = 2,
+    SafeStop = 3,
+    Abstain = 4,
+}
+
+impl L6DegradationPosture {
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum L6CallDecision {
+    Call,
+    OpenSkip,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct L6CallBudget {
+    pub l6_tick: u64,
+    pub logical_deadline_tick: u64,
+    pub logical_budget_ticks: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct L6CallReport {
+    pub decision: L6CallDecision,
+    pub posture: L6DegradationPosture,
+    pub submitted_envelope_ids: Vec<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct L6RuntimeStats {
+    pub l6_ticks: u64,
+    pub evaluations: u64,
+    pub successful_evaluations: u64,
+    pub abstentions: u64,
+    pub proposals_submitted: u64,
+    pub capacity_rejections: u64,
+    pub invalid_responses: u64,
+    pub timeouts: u64,
+    pub adapter_unavailable: u64,
+    pub protocol_unsupported: u64,
+    pub invalid_requests: u64,
+    pub snapshot_expired: u64,
+    pub budget_exhausted: u64,
+    pub internal_faults: u64,
+    pub open_circuit_skips: u64,
+    pub circuit_openings: u64,
+    pub half_open_probes: u64,
+    pub circuit_recoveries: u64,
+    pub degradation_count: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct L6CircuitBreaker {
+    state: L6CircuitState,
+    consecutive_failures: u32,
+    opened_at_ns: u64,
+    probe_in_flight: bool,
+}
+
+impl Default for L6CircuitBreaker {
+    fn default() -> Self {
+        Self {
+            state: L6CircuitState::Closed,
+            consecutive_failures: 0,
+            opened_at_ns: 0,
+            probe_in_flight: false,
+        }
+    }
+}
+
+impl L6CircuitBreaker {
+    fn before_call(&mut self, now_ns: u64) -> L6CallDecision {
+        match self.state {
+            L6CircuitState::Closed => L6CallDecision::Call,
+            L6CircuitState::Open => {
+                if now_ns >= self.opened_at_ns.saturating_add(L6_CIRCUIT_COOLDOWN_NS) {
+                    self.state = L6CircuitState::HalfOpen;
+                    self.probe_in_flight = true;
+                    L6CallDecision::Call
+                } else {
+                    L6CallDecision::OpenSkip
+                }
+            }
+            L6CircuitState::HalfOpen => {
+                if self.probe_in_flight {
+                    L6CallDecision::OpenSkip
+                } else {
+                    self.probe_in_flight = true;
+                    L6CallDecision::Call
+                }
+            }
+        }
+    }
+
+    fn on_success(&mut self) -> bool {
+        let recovered = self.state == L6CircuitState::HalfOpen;
+        self.state = L6CircuitState::Closed;
+        self.consecutive_failures = 0;
+        self.opened_at_ns = 0;
+        self.probe_in_flight = false;
+        recovered
+    }
+
+    fn on_failure(&mut self, now_ns: u64) -> bool {
+        self.probe_in_flight = false;
+        if self.state == L6CircuitState::HalfOpen {
+            self.state = L6CircuitState::Open;
+            self.opened_at_ns = now_ns;
+            self.consecutive_failures = L6_CIRCUIT_FAILURE_THRESHOLD;
+            return true;
+        }
+
+        let was_open = self.state == L6CircuitState::Open;
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        if self.consecutive_failures >= L6_CIRCUIT_FAILURE_THRESHOLD {
+            self.state = L6CircuitState::Open;
+            self.opened_at_ns = now_ns;
+        }
+        !was_open && self.state == L6CircuitState::Open
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct L6RuntimeCoordinator {
+    queue: BoundedL6ProposalQueue,
+    circuit: L6CircuitBreaker,
+    stats: L6RuntimeStats,
+}
+
+impl Default for L6RuntimeCoordinator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl L6RuntimeCoordinator {
+    pub fn new() -> Self {
+        Self {
+            queue: BoundedL6ProposalQueue::new(),
+            circuit: L6CircuitBreaker::default(),
+            stats: L6RuntimeStats::default(),
+        }
+    }
+
+    pub fn queue(&self) -> &BoundedL6ProposalQueue {
+        &self.queue
+    }
+
+    pub fn circuit_state(&self) -> L6CircuitState {
+        self.circuit.state
+    }
+
+    pub fn stats(&self) -> L6RuntimeStats {
+        self.stats
+    }
+
+    pub fn prepare_call(&mut self, now_ns: u64) -> Option<L6CallBudget> {
+        self.queue.sweep_expired(now_ns);
+        self.stats.l6_ticks = self.stats.l6_ticks.saturating_add(1);
+        match self.circuit.before_call(now_ns) {
+            L6CallDecision::OpenSkip => {
+                self.stats.open_circuit_skips = self.stats.open_circuit_skips.saturating_add(1);
+                self.stats.degradation_count = self.stats.degradation_count.saturating_add(1);
+                None
+            }
+            L6CallDecision::Call => {
+                if self.circuit.state == L6CircuitState::HalfOpen {
+                    self.stats.half_open_probes = self.stats.half_open_probes.saturating_add(1);
+                }
+                self.stats.evaluations = self.stats.evaluations.saturating_add(1);
+                let l6_tick = self.stats.l6_ticks;
+                Some(L6CallBudget {
+                    l6_tick,
+                    logical_deadline_tick: l6_tick.saturating_add(L6_LOGICAL_CALL_BUDGET_TICKS),
+                    logical_budget_ticks: L6_LOGICAL_CALL_BUDGET_TICKS,
+                })
+            }
+        }
+    }
+
+    pub fn record_open_skip_report(&self) -> L6CallReport {
+        L6CallReport {
+            decision: L6CallDecision::OpenSkip,
+            posture: L6DegradationPosture::ContinueDeterministic,
+            submitted_envelope_ids: Vec::new(),
+        }
+    }
+
+    pub fn record_response(
+        &mut self,
+        now_ns: u64,
+        model_version: u64,
+        request: &L6ModelRequest,
+        response: Result<L6ModelResponse, L6ModelFaultReason>,
+    ) -> L6CallReport {
+        match response {
+            Ok(response) => {
+                if let Some(report) = self.validate_response(now_ns, request, &response) {
+                    return report;
+                }
+
+                if response.proposal_drafts.is_empty() {
+                    let recovered = self.circuit.on_success();
+                    if recovered {
+                        self.stats.circuit_recoveries =
+                            self.stats.circuit_recoveries.saturating_add(1);
+                    }
+                    self.stats.successful_evaluations =
+                        self.stats.successful_evaluations.saturating_add(1);
+                    self.stats.abstentions = self.stats.abstentions.saturating_add(1);
+                    return L6CallReport {
+                        decision: L6CallDecision::Call,
+                        posture: L6DegradationPosture::Abstain,
+                        submitted_envelope_ids: Vec::new(),
+                    };
+                }
+
+                let mut submitted_envelope_ids = Vec::new();
+                let mut invalid_draft = false;
+                for mut draft in response.proposal_drafts {
+                    Self::stamp_draft(&mut draft, model_version, request);
+                    match self.queue.submit(now_ns, draft) {
+                        Ok(envelope_id) => {
+                            submitted_envelope_ids.push(envelope_id);
+                            self.stats.proposals_submitted =
+                                self.stats.proposals_submitted.saturating_add(1);
+                        }
+                        Err(L6ProposalError::CapacityRejected) => {
+                            self.stats.capacity_rejections =
+                                self.stats.capacity_rejections.saturating_add(1);
+                            self.stats.degradation_count =
+                                self.stats.degradation_count.saturating_add(1);
+                            break;
+                        }
+                        Err(_) => {
+                            self.stats.invalid_responses =
+                                self.stats.invalid_responses.saturating_add(1);
+                            invalid_draft = true;
+                            break;
+                        }
+                    }
+                }
+                if invalid_draft {
+                    return self.record_fault(now_ns, L6ModelFaultReason::InvalidRequest);
+                }
+
+                let recovered = self.circuit.on_success();
+                if recovered {
+                    self.stats.circuit_recoveries = self.stats.circuit_recoveries.saturating_add(1);
+                }
+                self.stats.successful_evaluations =
+                    self.stats.successful_evaluations.saturating_add(1);
+
+                L6CallReport {
+                    decision: L6CallDecision::Call,
+                    posture: L6DegradationPosture::ContinueDeterministic,
+                    submitted_envelope_ids,
+                }
+            }
+            Err(reason) => self.record_fault(now_ns, reason),
+        }
+    }
+
+    fn validate_response(
+        &mut self,
+        now_ns: u64,
+        request: &L6ModelRequest,
+        response: &L6ModelResponse,
+    ) -> Option<L6CallReport> {
+        if response.health == L6ModelHealth::Unavailable {
+            return Some(self.record_fault(now_ns, L6ModelFaultReason::AdapterUnavailable));
+        }
+
+        let valid_outcome = match response.outcome {
+            crate::l6_model::L6ModelOutcome::Abstain => response.proposal_drafts.is_empty(),
+            crate::l6_model::L6ModelOutcome::Proposals => !response.proposal_drafts.is_empty(),
+        };
+        let valid = response.protocol_version == L6_PROTOCOL_VERSION
+            && response.snapshot_fingerprint == request.snapshot_fingerprint()
+            && response.proposal_drafts.len() <= BoundedL6ProposalQueue::capacity()
+            && valid_outcome;
+        if valid {
+            return None;
+        }
+        Some(self.record_fault(now_ns, L6ModelFaultReason::InvalidRequest))
+    }
+
+    fn record_fault(&mut self, now_ns: u64, reason: L6ModelFaultReason) -> L6CallReport {
+        let opened = self.circuit.on_failure(now_ns);
+        if opened {
+            self.stats.circuit_openings = self.stats.circuit_openings.saturating_add(1);
+        }
+        self.stats.degradation_count = self.stats.degradation_count.saturating_add(1);
+        match reason {
+            L6ModelFaultReason::AdapterUnavailable => {
+                self.stats.adapter_unavailable = self.stats.adapter_unavailable.saturating_add(1)
+            }
+            L6ModelFaultReason::ProtocolUnsupported => {
+                self.stats.protocol_unsupported = self.stats.protocol_unsupported.saturating_add(1)
+            }
+            L6ModelFaultReason::InvalidRequest => {
+                self.stats.invalid_requests = self.stats.invalid_requests.saturating_add(1)
+            }
+            L6ModelFaultReason::SnapshotExpired => {
+                self.stats.snapshot_expired = self.stats.snapshot_expired.saturating_add(1)
+            }
+            L6ModelFaultReason::BudgetExhausted => {
+                self.stats.budget_exhausted = self.stats.budget_exhausted.saturating_add(1)
+            }
+            L6ModelFaultReason::InternalFault => {
+                self.stats.internal_faults = self.stats.internal_faults.saturating_add(1)
+            }
+            L6ModelFaultReason::Timeout => {
+                self.stats.timeouts = self.stats.timeouts.saturating_add(1)
+            }
+        }
+        L6CallReport {
+            decision: L6CallDecision::Call,
+            posture: L6DegradationPosture::ContinueDeterministic,
+            submitted_envelope_ids: Vec::new(),
+        }
+    }
+
+    fn stamp_draft(draft: &mut L6ProposalDraft, model_version: u64, request: &L6ModelRequest) {
+        draft.source = L6ProposalSourceCategory::ScriptedAdapter;
+        draft.prompt_version = L6_PROMPT_VERSION;
+        draft.model_version = model_version;
+        draft.input_snapshot_fingerprint = request.snapshot_fingerprint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::l6_model::{L6ModelOutcome, L6ReadOnlySnapshot};
+    use crate::l6_proposal::{
+        L6ProposalPayload, L6ProposalScope, L6_ABSTAIN_NO_EVIDENCE, L6_MAX_PROPOSAL_TTL_NS,
+    };
+    use crate::other_model::OtherModel;
+    use crate::runtime::Runtime;
+    use crate::self_model::SelfModel;
+    use crate::social_mirror::SocialMirrorModel;
+
+    fn request_at(now_ns: u64) -> L6ModelRequest {
+        let runtime_snapshot = Runtime::new(1, 2, 3).snapshot();
+        let snapshot = L6ReadOnlySnapshot::new(
+            now_ns,
+            runtime_snapshot,
+            SelfModel::new().snapshot(),
+            OtherModel::new().snapshot(),
+            SocialMirrorModel::new().snapshot(),
+        );
+        L6ModelRequest::new(snapshot, 2, L6_LOGICAL_CALL_BUDGET_TICKS)
+    }
+
+    fn abstain_response(request: &L6ModelRequest) -> L6ModelResponse {
+        L6ModelResponse {
+            protocol_version: L6_PROTOCOL_VERSION,
+            model_version: 1,
+            health: L6ModelHealth::Healthy,
+            snapshot_fingerprint: request.snapshot_fingerprint(),
+            outcome: L6ModelOutcome::Abstain,
+            proposal_drafts: Vec::new(),
+        }
+    }
+
+    fn proposal_draft() -> L6ProposalDraft {
+        L6ProposalDraft {
+            source: L6ProposalSourceCategory::ReplayAdapter,
+            prompt_version: 99,
+            model_version: 99,
+            input_snapshot_fingerprint: 0,
+            evidence_refs: vec![10],
+            parent_event_id: 0,
+            confidence_bp: 7_000,
+            scope: L6ProposalScope::CurrentTick,
+            ttl_ns: L6_MAX_PROPOSAL_TTL_NS,
+            payload: L6ProposalPayload::Abstain {
+                reason_code: L6_ABSTAIN_NO_EVIDENCE,
+            },
+        }
+    }
+
+    #[test]
+    fn circuit_opens_after_three_logical_failures_and_allows_one_half_open_probe() {
+        let mut coordinator = L6RuntimeCoordinator::new();
+        let request = request_at(0);
+        for _ in 0..L6_CIRCUIT_FAILURE_THRESHOLD {
+            let budget = coordinator.prepare_call(0).expect("closed circuit calls");
+            assert_eq!(budget.logical_budget_ticks, L6_LOGICAL_CALL_BUDGET_TICKS);
+            coordinator.record_response(0, 1, &request, Err(L6ModelFaultReason::Timeout));
+        }
+        assert_eq!(coordinator.circuit_state(), L6CircuitState::Open);
+        assert_eq!(coordinator.stats().circuit_openings, 1);
+        assert!(coordinator.prepare_call(100).is_none());
+        assert_eq!(coordinator.stats().open_circuit_skips, 1);
+
+        assert!(coordinator.prepare_call(L6_CIRCUIT_COOLDOWN_NS).is_some());
+        assert_eq!(coordinator.circuit_state(), L6CircuitState::HalfOpen);
+        assert_eq!(coordinator.stats().half_open_probes, 1);
+        let report = coordinator.record_response(
+            L6_CIRCUIT_COOLDOWN_NS,
+            1,
+            &request,
+            Ok(abstain_response(&request)),
+        );
+        assert_eq!(report.posture, L6DegradationPosture::Abstain);
+        assert_eq!(coordinator.circuit_state(), L6CircuitState::Closed);
+        assert_eq!(coordinator.stats().circuit_recoveries, 1);
+    }
+
+    #[test]
+    fn invalid_proposal_drafts_are_faults_and_can_open_the_circuit() {
+        let mut coordinator = L6RuntimeCoordinator::new();
+        let request = request_at(0);
+        let mut invalid_draft = proposal_draft();
+        invalid_draft.ttl_ns = 0;
+        for now_ns in 0..3u64 {
+            coordinator.prepare_call(now_ns).expect("call budget");
+            let response = L6ModelResponse {
+                protocol_version: L6_PROTOCOL_VERSION,
+                model_version: 1,
+                health: L6ModelHealth::Healthy,
+                snapshot_fingerprint: request.snapshot_fingerprint(),
+                outcome: L6ModelOutcome::Proposals,
+                proposal_drafts: vec![invalid_draft.clone()],
+            };
+            coordinator.record_response(now_ns, 1, &request, Ok(response));
+        }
+        assert_eq!(coordinator.stats().invalid_responses, 3);
+        assert_eq!(coordinator.stats().invalid_requests, 3);
+        assert_eq!(coordinator.circuit_state(), L6CircuitState::Open);
+        assert_eq!(coordinator.stats().invalid_responses, 3);
+        assert_eq!(coordinator.stats().invalid_requests, 3);
+        assert!(coordinator.queue().is_empty());
+    }
+
+    #[test]
+    fn unavailable_health_in_an_ok_response_is_an_adapter_fault() {
+        let mut coordinator = L6RuntimeCoordinator::new();
+        let request = request_at(0);
+        coordinator.prepare_call(0).expect("call budget");
+        let response = L6ModelResponse::abstain(&request, 1, L6ModelHealth::Unavailable);
+        let report = coordinator.record_response(0, 1, &request, Ok(response));
+
+        assert_eq!(report.posture, L6DegradationPosture::ContinueDeterministic);
+        assert_eq!(coordinator.stats().adapter_unavailable, 1);
+        assert_eq!(coordinator.stats().invalid_requests, 0);
+        assert_eq!(coordinator.stats().abstentions, 0);
+        assert!(coordinator.queue().is_empty());
+        assert_eq!(coordinator.circuit_state(), L6CircuitState::Closed);
+    }
+
+    #[test]
+    fn full_candidate_capacity_is_reported_as_deterministic_degradation() {
+        let mut coordinator = L6RuntimeCoordinator::new();
+        let request = request_at(0);
+        coordinator.prepare_call(0).expect("call budget");
+        let first_response = L6ModelResponse {
+            protocol_version: L6_PROTOCOL_VERSION,
+            model_version: 1,
+            health: L6ModelHealth::Healthy,
+            snapshot_fingerprint: request.snapshot_fingerprint(),
+            outcome: L6ModelOutcome::Proposals,
+            proposal_drafts: vec![proposal_draft(); BoundedL6ProposalQueue::capacity()],
+        };
+        let first_report = coordinator.record_response(0, 1, &request, Ok(first_response));
+        assert_eq!(
+            first_report.submitted_envelope_ids.len(),
+            BoundedL6ProposalQueue::capacity()
+        );
+
+        coordinator.prepare_call(1).expect("call budget");
+        let second_response = L6ModelResponse {
+            protocol_version: L6_PROTOCOL_VERSION,
+            model_version: 1,
+            health: L6ModelHealth::Healthy,
+            snapshot_fingerprint: request.snapshot_fingerprint(),
+            outcome: L6ModelOutcome::Proposals,
+            proposal_drafts: vec![proposal_draft()],
+        };
+        coordinator.record_response(1, 1, &request, Ok(second_response));
+        assert_eq!(
+            coordinator.queue().active_len(),
+            BoundedL6ProposalQueue::capacity()
+        );
+        assert_eq!(coordinator.stats().proposals_submitted, 32);
+        assert_eq!(coordinator.stats().capacity_rejections, 1);
+        assert_eq!(coordinator.stats().degradation_count, 1);
+        assert_eq!(coordinator.circuit_state(), L6CircuitState::Closed);
+    }
+
+    #[test]
+    fn runtime_overwrites_controlled_draft_fields_before_queueing() {
+        let mut coordinator = L6RuntimeCoordinator::new();
+        let request = request_at(100);
+        let budget = coordinator.prepare_call(100).expect("call budget");
+        let response = L6ModelResponse {
+            protocol_version: L6_PROTOCOL_VERSION,
+            model_version: 1,
+            health: L6ModelHealth::Healthy,
+            snapshot_fingerprint: request.snapshot_fingerprint(),
+            outcome: L6ModelOutcome::Proposals,
+            proposal_drafts: vec![proposal_draft()],
+        };
+        let report = coordinator.record_response(100, 7, &request, Ok(response));
+        assert_eq!(report.submitted_envelope_ids, vec![1]);
+        let envelope = coordinator.queue().get(1).expect("envelope");
+        assert_eq!(envelope.source, L6ProposalSourceCategory::ScriptedAdapter);
+        assert_eq!(envelope.prompt_version, L6_PROMPT_VERSION);
+        assert_eq!(envelope.model_version, 7);
+        assert_eq!(
+            envelope.input_snapshot_fingerprint,
+            request.snapshot_fingerprint()
+        );
+        assert_eq!(coordinator.stats().proposals_submitted, 1);
+        let _ = budget;
+    }
+}
