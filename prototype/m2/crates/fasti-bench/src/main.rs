@@ -258,6 +258,7 @@ fn bench_decision(iterations: usize) {
             learning: LearningHint::default(),
             other_relationship: None,
             self_mirror: None,
+            identity: fasti_core::IdentityValueHint::default(),
         };
         let tick = Instant::now();
         let outcome = engine.decide(context);

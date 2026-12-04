@@ -11,7 +11,8 @@ use crate::bus::{bounded_channel, PublishError, Publisher, Subscriber};
 use crate::clock::LogicalClock;
 use crate::decision::{
     ActionKind, DecisionContext, DecisionDisposition, DecisionEngine, DecisionOutcome,
-    DecisionPolicy, GoalContext, PlanState,
+    DecisionPolicy, GoalContext, IdentityHintReason, IdentityValueHint, PlanState,
+    IDENTITY_CONSISTENCY_CAP_BP, IDENTITY_HINT_SLOTS, IDENTITY_VALUE_CONSISTENCY_BP,
 };
 use crate::drive::{DriveError, DriveKind, DriveState};
 use crate::endocrine::{
@@ -49,13 +50,14 @@ use crate::growth_registry::{
 };
 use crate::identity_narrative::{
     IdentityMigrationLedger, IdentityNarrativeChain, IdentityNarrativeRequest,
-    IdentityNarrativeVersion, ModelMigrationResolveRequest, ModelMigrationReview,
-    ModelMigrationReviewRequest,
+    IdentityNarrativeVersion, MigrationReviewStatus, ModelMigrationResolveRequest,
+    ModelMigrationReview, ModelMigrationReviewRequest,
 };
 use crate::identity_ownership::{
     IdentityConflict, IdentityConflictOpenRequest, IdentityConflictResolveRequest,
-    IdentityOwnershipEvent, IdentityOwnershipRegistry, IdentityRegistryError,
-    IdentityTransitionRequest, IdentityValueRecord, IdentityValueRegistrationRequest,
+    IdentityOwnershipEvent, IdentityOwnershipRegistry, IdentityRegistryError, IdentityScopeCode,
+    IdentityTransitionRequest, IdentityValueKind, IdentityValueRecord,
+    IdentityValueRegistrationRequest, IdentityValueStatus,
 };
 use crate::l6_coordinator::{
     L6CallBudget, L6CallDecision, L6CallReport, L6CircuitState, L6DegradationPosture,
@@ -79,8 +81,8 @@ use crate::language_session::{
     LanguageSessionError, LanguageSubmissionReport, LANGUAGE_DETAIL_CIRCUIT_OPEN,
 };
 use crate::learning::{
-    LearningFeedback, LearningLedger, LearningRateProfile, LearningUpdate, FAST_ALPHA_BP,
-    SLOW_ALPHA_BP,
+    LearningFeedback, LearningLedger, LearningRateProfile, LearningUpdate, ACTION_SLOTS,
+    FAST_ALPHA_BP, SLOW_ALPHA_BP,
 };
 use crate::learning_store::{InMemoryLearningStore, LearningStorePort};
 use crate::memory::{MemoryHistory, MemoryKind, MemoryRecord, MemoryWriteRequest};
@@ -3912,6 +3914,162 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             learning,
             other_relationship,
             self_mirror,
+            identity: self.identity_decision_hint(self.identity_decision_scope()),
+        }
+    }
+
+    /// 当前决策可被证明处于哪个身份 scope。只使用已冻结的运行时事实：配置了沙箱时
+    /// 决策世界就是沙箱；存在社会镜映上下文时处于社会语境；其余情况返回
+    /// `Unspecified`，身份提示保持中性。
+    pub fn identity_decision_scope(&self) -> IdentityScopeCode {
+        if self.sandbox.is_some() {
+            IdentityScopeCode::SandboxDomain
+        } else if self.social_mirror.latest_context_ref().is_some() {
+            IdentityScopeCode::SocialContext
+        } else {
+            IdentityScopeCode::Unspecified
+        }
+    }
+
+    /// 身份价值对决策的只读 `Copy` 提示。纯投影：不改账本、不改迁移账本、不分配
+    /// 自然语言。只有同时满足以下全部条件的价值才产生提示：稳定认领、scope 匹配、
+    /// 无未解决/保留异议/安全挂起冲突、无未决换模型审阅、模型版本与当前一致、未到
+    /// 复审。任何一条不满足即中性，并给出封闭原因码。
+    pub fn identity_decision_hint(&self, scope: IdentityScopeCode) -> IdentityValueHint {
+        let scope_code = scope.code();
+        if scope == IdentityScopeCode::Unspecified {
+            return IdentityValueHint::neutral(IdentityHintReason::NeutralDefault, scope_code);
+        }
+        let registry = self.identity_registry();
+        if registry.is_empty() {
+            return IdentityValueHint::neutral(IdentityHintReason::NeutralDefault, scope_code);
+        }
+        let now_ns = self.clock.now_ns();
+        let current_model_version = self.l6_model.model_version();
+        let migrations = self.identity_migrations();
+        let mut hint = IdentityValueHint {
+            active: false,
+            reason: IdentityHintReason::NeutralDefault,
+            scope: scope_code,
+            stable_count: 0,
+            consistency_bp: 0,
+            action_consistency_bp: [0; ACTION_SLOTS],
+            value_tokens: [0; IDENTITY_HINT_SLOTS],
+            model_version: current_model_version,
+        };
+        let mut blocked: Option<IdentityHintReason> = None;
+        let mut qualifying: Vec<&IdentityValueRecord> = Vec::new();
+        for record in registry.values() {
+            let token = record.request.value_token;
+            let pending_review = migrations.reviews().iter().any(|review| {
+                review.status == MigrationReviewStatus::Pending
+                    && review
+                        .affected_refs
+                        .iter()
+                        .any(|reference| reference.value_token == token)
+            });
+            let reason = if pending_review {
+                Some(IdentityHintReason::MigrationPending)
+            } else if record.current_status != IdentityValueStatus::StablyClaimed {
+                Some(IdentityHintReason::NoStableValue)
+            } else if record.current_scope != scope {
+                Some(IdentityHintReason::ScopeMismatch)
+            } else if registry.value_conflicts(token).any(|conflict| {
+                conflict.resolution.is_none() || conflict.dissent_alive || conflict.safety_hold
+            }) {
+                Some(IdentityHintReason::ConflictActive)
+            } else if Self::identity_value_model_version(registry, record) != current_model_version
+            {
+                Some(IdentityHintReason::ModelVersionStale)
+            } else if record.review_due_at_ns != 0 && now_ns >= record.review_due_at_ns {
+                Some(IdentityHintReason::ReviewDue)
+            } else {
+                None
+            };
+            match reason {
+                Some(reason) => {
+                    blocked = Some(match blocked {
+                        Some(current)
+                            if Self::identity_reason_rank(current)
+                                >= Self::identity_reason_rank(reason) =>
+                        {
+                            current
+                        }
+                        _ => reason,
+                    });
+                }
+                None => qualifying.push(record),
+            }
+        }
+        if qualifying.is_empty() {
+            hint.reason = blocked.unwrap_or(IdentityHintReason::NeutralDefault);
+            return hint;
+        }
+        hint.active = true;
+        hint.reason = IdentityHintReason::Active;
+        hint.stable_count = qualifying.len().min(u8::MAX as usize) as u8;
+        for (index, record) in qualifying.iter().enumerate() {
+            if index < IDENTITY_HINT_SLOTS {
+                hint.value_tokens[index] = record.request.value_token;
+            }
+            for kind in Self::identity_hint_slots(record.request.kind) {
+                if let Some(slot) = hint.action_consistency_bp.get_mut(kind.code() as usize) {
+                    *slot = slot
+                        .saturating_add(IDENTITY_VALUE_CONSISTENCY_BP)
+                        .min(IDENTITY_CONSISTENCY_CAP_BP);
+                }
+            }
+        }
+        hint.consistency_bp = hint
+            .action_consistency_bp
+            .iter()
+            .copied()
+            .fold(0u16, u16::saturating_add)
+            .min(IDENTITY_CONSISTENCY_CAP_BP);
+        hint
+    }
+
+    /// 价值当前生效的模型版本：取最新事件的版本包，注册态回落到注册版本包。
+    fn identity_value_model_version(
+        registry: &IdentityOwnershipRegistry,
+        record: &IdentityValueRecord,
+    ) -> u64 {
+        registry
+            .event(record.latest_event_seq)
+            .map_or(record.request.versions.model_version, |event| {
+                event.versions.model_version
+            })
+    }
+
+    /// 多个价值被阻断时原因码的确定性优先级（数值大者优先）。
+    fn identity_reason_rank(reason: IdentityHintReason) -> u8 {
+        match reason {
+            IdentityHintReason::ConflictActive => 6,
+            IdentityHintReason::MigrationPending => 5,
+            IdentityHintReason::ModelVersionStale => 4,
+            IdentityHintReason::ReviewDue => 3,
+            IdentityHintReason::ScopeMismatch => 2,
+            IdentityHintReason::NoStableValue => 1,
+            IdentityHintReason::NeutralDefault | IdentityHintReason::Active => 0,
+        }
+    }
+
+    /// 封闭映射：价值种类 → 允许获得一致性提示的动作槽。只映射到谨慎类动作
+    /// （观察、请求确认、缓解威胁、维护），且全部落在
+    /// [`crate::decision::IDENTITY_HINT_ALLOWED_KINDS`] 内；目标优先级与自我描述
+    /// 不映射，因此身份提示不会推动目标推进，也不会让自我描述驱动动作。
+    fn identity_hint_slots(kind: IdentityValueKind) -> &'static [ActionKind] {
+        match kind {
+            IdentityValueKind::EvidenceIntegrity => {
+                &[ActionKind::Observe, ActionKind::RequestConfirmation]
+            }
+            IdentityValueKind::SafetyBound => &[ActionKind::MitigateThreat, ActionKind::Maintain],
+            IdentityValueKind::ResourceBound => &[ActionKind::Maintain],
+            IdentityValueKind::CapabilityBound => &[ActionKind::Observe],
+            IdentityValueKind::SocialCoordination => {
+                &[ActionKind::RequestConfirmation, ActionKind::Observe]
+            }
+            IdentityValueKind::GoalPriority | IdentityValueKind::SelfDescription => &[],
         }
     }
 
@@ -6034,5 +6192,356 @@ mod tests {
                     && event.target_id == u64::from(memory_id)
             ));
         let _ = std::fs::remove_file(&path);
+    }
+
+    type ScriptedIdentityRuntime = Runtime<
+        crate::ports::InMemoryStore,
+        crate::goal_store::InMemoryGoalStore,
+        crate::learning_store::InMemoryLearningStore,
+        crate::l6_model::ScriptedL6ModelPort,
+    >;
+
+    fn identity_runtime(model_version: u64) -> ScriptedIdentityRuntime {
+        Runtime::with_store(16, 64, 16, crate::ports::InMemoryStore::new(16)).with_l6_model(
+            crate::l6_model::ScriptedL6ModelPort::new(
+                model_version,
+                std::collections::VecDeque::new(),
+            ),
+        )
+    }
+
+    fn identity_registration_request_with(
+        token: u32,
+        kind: crate::identity_ownership::IdentityValueKind,
+        scope: crate::identity_ownership::IdentityScopeCode,
+        model_version: u64,
+        created_at_ns: u64,
+    ) -> IdentityValueRegistrationRequest {
+        IdentityValueRegistrationRequest {
+            value_token: token,
+            content_token: 100 + u64::from(token),
+            content_fingerprint: 1_000 + u64::from(token),
+            kind,
+            initial_status: crate::identity_ownership::IdentityValueStatus::ExternalExpectation,
+            source: crate::stable_provenance::StableProvenanceSource::LanguageOtherMessage,
+            source_ref: 200,
+            scope,
+            scope_ref: 300,
+            evidence_refs: vec![400, 401],
+            understanding: None,
+            parent_event_id: 500,
+            confidence_bp: 3_000,
+            versions: identity_versions(model_version),
+            created_at_ns,
+            expires_at_ns: 0,
+        }
+    }
+
+    fn claim_identity_with(
+        runtime: &mut ScriptedIdentityRuntime,
+        token: u32,
+        kind: crate::identity_ownership::IdentityValueKind,
+        scope: crate::identity_ownership::IdentityScopeCode,
+        model_version: u64,
+        review_due_at_ns: u64,
+    ) -> u64 {
+        runtime
+            .register_identity_value(identity_registration_request_with(
+                token,
+                kind,
+                scope,
+                model_version,
+                1_000,
+            ))
+            .expect("value registered");
+        let mut head = 0;
+        for (event_type, to_status, offset, due) in [
+            (
+                crate::identity_ownership::IdentityEventType::InterpretationUpdated,
+                crate::identity_ownership::IdentityValueStatus::CandidateValue,
+                100,
+                0,
+            ),
+            (
+                crate::identity_ownership::IdentityEventType::TentativelyAccepted,
+                crate::identity_ownership::IdentityValueStatus::TentativelyAccepted,
+                200,
+                50_000,
+            ),
+            (
+                crate::identity_ownership::IdentityEventType::StablyClaimed,
+                crate::identity_ownership::IdentityValueStatus::StablyClaimed,
+                300,
+                review_due_at_ns,
+            ),
+        ] {
+            let mut request = identity_transition_request(
+                token,
+                event_type,
+                to_status,
+                head,
+                1_000 + offset,
+                if due == 0 { 0 } else { 1_000 + due },
+            );
+            request.scope = scope;
+            request.versions = identity_versions(model_version);
+            if due == review_due_at_ns && due != 0 {
+                request.review_due_at_ns = review_due_at_ns;
+            }
+            let event = runtime
+                .apply_identity_transition(request)
+                .expect("transition applied");
+            head = event.seq;
+        }
+        head
+    }
+
+    #[test]
+    fn identity_hint_is_neutral_without_a_registry_or_a_provable_scope() {
+        let runtime = identity_runtime(7);
+        assert_eq!(
+            runtime.identity_decision_scope(),
+            crate::identity_ownership::IdentityScopeCode::Unspecified
+        );
+        for scope in [
+            crate::identity_ownership::IdentityScopeCode::Unspecified,
+            crate::identity_ownership::IdentityScopeCode::SandboxDomain,
+            crate::identity_ownership::IdentityScopeCode::SocialContext,
+        ] {
+            let hint = runtime.identity_decision_hint(scope);
+            assert!(hint.is_neutral());
+            assert_eq!(hint.reason, IdentityHintReason::NeutralDefault);
+            assert_eq!(hint.slot_bp(ActionKind::Observe), 0);
+        }
+
+        let sandboxed =
+            identity_runtime(7).with_sandbox(crate::sandbox::DeterministicSandbox::new());
+        assert_eq!(
+            sandboxed.identity_decision_scope(),
+            crate::identity_ownership::IdentityScopeCode::SandboxDomain
+        );
+    }
+
+    #[test]
+    fn identity_hint_activates_for_a_qualified_stable_claim() {
+        let scope = crate::identity_ownership::IdentityScopeCode::SandboxDomain;
+        let mut runtime = identity_runtime(7);
+        claim_identity_with(
+            &mut runtime,
+            10,
+            crate::identity_ownership::IdentityValueKind::EvidenceIntegrity,
+            scope,
+            7,
+            1_000_000_000,
+        );
+
+        let hint = runtime.identity_decision_hint(scope);
+        assert!(hint.active);
+        assert_eq!(hint.reason, IdentityHintReason::Active);
+        assert_eq!(hint.stable_count, 1);
+        assert_eq!(hint.value_tokens[0], 10);
+        assert_eq!(hint.model_version, 7);
+        assert_eq!(
+            hint.slot_bp(ActionKind::Observe),
+            IDENTITY_VALUE_CONSISTENCY_BP
+        );
+        assert_eq!(
+            hint.slot_bp(ActionKind::RequestConfirmation),
+            IDENTITY_VALUE_CONSISTENCY_BP
+        );
+        assert_eq!(hint.slot_bp(ActionKind::AdvanceGoal), 0);
+        assert_eq!(hint.slot_bp(ActionKind::Wait), 0);
+        assert!(hint.consistency_bp <= IDENTITY_CONSISTENCY_CAP_BP);
+
+        // 目标优先级与自我描述不映射到任何动作槽：提示生效但对决策零影响。
+        let mut other = identity_runtime(7);
+        claim_identity_with(
+            &mut other,
+            20,
+            crate::identity_ownership::IdentityValueKind::GoalPriority,
+            scope,
+            7,
+            1_000_000_000,
+        );
+        let other_hint = other.identity_decision_hint(scope);
+        assert!(other_hint.active);
+        assert_eq!(other_hint.consistency_bp, 0);
+        assert!(other_hint.is_neutral());
+    }
+
+    #[test]
+    fn identity_hint_is_neutral_for_scope_mismatch_and_unclaimed_values() {
+        let mut runtime = identity_runtime(7);
+        claim_identity_with(
+            &mut runtime,
+            10,
+            crate::identity_ownership::IdentityValueKind::EvidenceIntegrity,
+            crate::identity_ownership::IdentityScopeCode::SandboxDomain,
+            7,
+            1_000_000_000,
+        );
+        let mismatch = runtime
+            .identity_decision_hint(crate::identity_ownership::IdentityScopeCode::SocialContext);
+        assert!(mismatch.is_neutral());
+        assert_eq!(mismatch.reason, IdentityHintReason::ScopeMismatch);
+
+        let mut unclaimed = identity_runtime(7);
+        unclaimed
+            .register_identity_value(identity_registration_request_with(
+                10,
+                crate::identity_ownership::IdentityValueKind::EvidenceIntegrity,
+                crate::identity_ownership::IdentityScopeCode::SandboxDomain,
+                7,
+                1_000,
+            ))
+            .expect("value registered");
+        let hint = unclaimed
+            .identity_decision_hint(crate::identity_ownership::IdentityScopeCode::SandboxDomain);
+        assert!(hint.is_neutral());
+        assert_eq!(hint.reason, IdentityHintReason::NoStableValue);
+    }
+
+    #[test]
+    fn identity_hint_is_neutral_while_a_conflict_is_open_or_dissent_survives() {
+        let scope = crate::identity_ownership::IdentityScopeCode::SandboxDomain;
+        let mut runtime = identity_runtime(7);
+        claim_identity_with(
+            &mut runtime,
+            10,
+            crate::identity_ownership::IdentityValueKind::EvidenceIntegrity,
+            scope,
+            7,
+            1_000_000_000,
+        );
+        runtime
+            .open_identity_conflict(IdentityConflictOpenRequest {
+                value_token: 10,
+                kind: crate::identity_ownership::IdentityConflictKind::AlternativeInterpretation,
+                reason: crate::identity_ownership::IdentityReviewReason::NewEvidence,
+                support_refs: vec![911],
+                counter_refs: vec![912],
+                versions: identity_versions(7),
+                at_ns: 1_500,
+            })
+            .expect("conflict opened");
+        let open = runtime.identity_decision_hint(scope);
+        assert!(open.is_neutral());
+        assert_eq!(open.reason, IdentityHintReason::ConflictActive);
+
+        runtime
+            .resolve_identity_conflict(IdentityConflictResolveRequest {
+                conflict_seq: 1,
+                resolution: crate::identity_ownership::IdentityConflictResolution::RetainPlurality,
+                reason: crate::identity_ownership::IdentityReviewReason::NewEvidence,
+                support_refs: vec![913],
+                counter_refs: vec![],
+                versions: identity_versions(7),
+                at_ns: 1_600,
+            })
+            .expect("conflict resolved");
+        let dissent = runtime.identity_decision_hint(scope);
+        assert!(dissent.is_neutral());
+        assert_eq!(dissent.reason, IdentityHintReason::ConflictActive);
+    }
+
+    #[test]
+    fn identity_hint_is_neutral_when_the_review_is_due() {
+        let scope = crate::identity_ownership::IdentityScopeCode::SandboxDomain;
+        let mut runtime = identity_runtime(7);
+        claim_identity_with(
+            &mut runtime,
+            10,
+            crate::identity_ownership::IdentityValueKind::EvidenceIntegrity,
+            scope,
+            7,
+            1_301,
+        );
+        assert!(runtime.identity_decision_hint(scope).active);
+        runtime.advance_ns(2_000);
+        let due = runtime.identity_decision_hint(scope);
+        assert!(due.is_neutral());
+        assert_eq!(due.reason, IdentityHintReason::ReviewDue);
+    }
+
+    #[test]
+    fn identity_hint_is_neutral_for_a_pending_migration_or_a_stale_model() {
+        let scope = crate::identity_ownership::IdentityScopeCode::SandboxDomain;
+        let mut runtime = identity_runtime(7);
+        let head = claim_identity_with(
+            &mut runtime,
+            10,
+            crate::identity_ownership::IdentityValueKind::EvidenceIntegrity,
+            scope,
+            7,
+            1_000_000_000,
+        );
+        assert!(head > 0);
+        runtime
+            .open_identity_migration_review(ModelMigrationReviewRequest {
+                from_versions: identity_versions(7),
+                to_versions: identity_versions(8),
+                input_snapshot_fingerprint: 4_242,
+                affected_value_tokens: vec![10],
+                evidence_refs: vec![921],
+                reason: crate::identity_ownership::IdentityReviewReason::ModelMigration,
+                rollback_narrative_seq: 0,
+                at_ns: 1_700,
+            })
+            .expect("review opened");
+        let pending = runtime.identity_decision_hint(scope);
+        assert!(pending.is_neutral());
+        assert_eq!(pending.reason, IdentityHintReason::MigrationPending);
+
+        let mut stale = identity_runtime(1);
+        claim_identity_with(
+            &mut stale,
+            10,
+            crate::identity_ownership::IdentityValueKind::EvidenceIntegrity,
+            scope,
+            7,
+            1_000_000_000,
+        );
+        let hint = stale.identity_decision_hint(scope);
+        assert!(hint.is_neutral());
+        assert_eq!(hint.reason, IdentityHintReason::ModelVersionStale);
+        assert_eq!(hint.model_version, 1);
+    }
+
+    #[test]
+    fn identity_hint_projection_is_read_only_and_deterministic() {
+        let scope = crate::identity_ownership::IdentityScopeCode::SandboxDomain;
+        let script = |runtime: &mut ScriptedIdentityRuntime| {
+            claim_identity_with(
+                runtime,
+                10,
+                crate::identity_ownership::IdentityValueKind::SafetyBound,
+                scope,
+                7,
+                1_000_000_000,
+            );
+        };
+        let mut first = identity_runtime(7);
+        script(&mut first);
+        let registry_before = first.identity_registry().clone();
+        let migrations_before = first.identity_migrations().clone();
+        let narratives_before = first.identity_narratives().clone();
+        let hint = first.identity_decision_hint(scope);
+        let hint_again = first.identity_decision_hint(scope);
+        assert_eq!(hint, hint_again);
+        assert_eq!(*first.identity_registry(), registry_before);
+        assert_eq!(*first.identity_migrations(), migrations_before);
+        assert_eq!(*first.identity_narratives(), narratives_before);
+        assert_eq!(
+            hint.slot_bp(ActionKind::MitigateThreat),
+            IDENTITY_VALUE_CONSISTENCY_BP
+        );
+        assert_eq!(
+            hint.slot_bp(ActionKind::Maintain),
+            IDENTITY_VALUE_CONSISTENCY_BP
+        );
+
+        let mut second = identity_runtime(7);
+        script(&mut second);
+        assert_eq!(second.identity_decision_hint(scope), hint);
     }
 }

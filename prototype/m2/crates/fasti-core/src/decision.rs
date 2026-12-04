@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 
 use crate::action::{ActionCandidate, ActionGate};
 use crate::goal::GoalKind;
-use crate::learning::LearningHint;
+use crate::learning::{LearningHint, ACTION_SLOTS};
 
 pub const DEFAULT_MAX_DEPTH: usize = 3;
 pub const DEFAULT_MAX_NODES: usize = 64;
@@ -481,6 +481,123 @@ impl ActionOption {
     }
 }
 
+/// M43.6 身份价值提示：固定槽、`Copy`、零自然语言。它只能抬高
+/// [`IDENTITY_HINT_ALLOWED_KINDS`] 内动作槽的一致性 bp，每个槽都被
+/// [`IDENTITY_CONSISTENCY_CAP_BP`] 封顶；不新增候选、不创建目标、不触碰任何
+/// 其他账本。安全门在 [`DecisionEngine::decide_options`] 中与账本无关地独立裁决。
+pub const IDENTITY_HINT_SLOTS: usize = 4;
+/// 单个动作槽可获得的一致性上限（bp）。测试锁定：任何槽都不得超过它。
+pub const IDENTITY_CONSISTENCY_CAP_BP: u16 = 200;
+/// 每个合格稳定认领价值对单个动作槽的贡献（bp）。
+pub const IDENTITY_VALUE_CONSISTENCY_BP: u16 = 50;
+/// 提示只允许作用于谨慎类动作。推进目标、等待、睡眠、放弃目标永远拿不到提示，
+/// 因此身份提示在结构上不可能推动冒险动作。
+pub const IDENTITY_HINT_ALLOWED_KINDS: [ActionKind; 4] = [
+    ActionKind::Observe,
+    ActionKind::RequestConfirmation,
+    ActionKind::MitigateThreat,
+    ActionKind::Maintain,
+];
+
+/// 提示为何中性或生效的封闭原因码。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u16)]
+pub enum IdentityHintReason {
+    /// 没有身份账本、没有请求 scope，或默认中性。
+    #[default]
+    NeutralDefault = 0,
+    /// 账本里没有稳定认领价值。
+    NoStableValue = 1,
+    /// 稳定认领价值的 scope 与当前决策 scope 不匹配。
+    ScopeMismatch = 2,
+    /// 存在未解决、仍保留异议或安全挂起的冲突。
+    ConflictActive = 3,
+    /// 复审到期，尚未复审。
+    ReviewDue = 4,
+    /// 存在未解决的换模型审阅。
+    MigrationPending = 5,
+    /// 价值的模型版本与当前模型版本不一致（未重检）。
+    ModelVersionStale = 6,
+    /// 至少一个合格价值产生提示。
+    Active = 7,
+}
+
+impl IdentityHintReason {
+    pub const COUNT: usize = 8;
+
+    pub const fn code(self) -> u16 {
+        self as u16
+    }
+
+    pub fn from_code(code: u16) -> Option<Self> {
+        Some(match code {
+            0 => Self::NeutralDefault,
+            1 => Self::NoStableValue,
+            2 => Self::ScopeMismatch,
+            3 => Self::ConflictActive,
+            4 => Self::ReviewDue,
+            5 => Self::MigrationPending,
+            6 => Self::ModelVersionStale,
+            7 => Self::Active,
+            _ => return None,
+        })
+    }
+
+    pub const fn is_active(self) -> bool {
+        matches!(self, Self::Active)
+    }
+}
+
+/// 身份价值对决策的只读提示：只含 code、token、bp 与版本号，零自然语言。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IdentityValueHint {
+    pub active: bool,
+    pub reason: IdentityHintReason,
+    /// 计算该提示时请求的 `IdentityScopeCode` code。
+    pub scope: u16,
+    /// 合格稳定认领价值个数，0..=32。
+    pub stable_count: u8,
+    /// 各动作槽之和，封顶于 [`IDENTITY_CONSISTENCY_CAP_BP`]，仅供审计。
+    pub consistency_bp: u16,
+    /// 各动作槽的一致性 bp（索引为 [`ActionKind`] code）。
+    pub action_consistency_bp: [u16; ACTION_SLOTS],
+    /// 前 [`IDENTITY_HINT_SLOTS`] 个合格价值 token，零填充。
+    pub value_tokens: [u32; IDENTITY_HINT_SLOTS],
+    /// 计算该提示时的当前模型版本。
+    pub model_version: u64,
+}
+
+impl IdentityValueHint {
+    pub fn neutral(reason: IdentityHintReason, scope: u16) -> Self {
+        Self {
+            active: false,
+            reason,
+            scope,
+            stable_count: 0,
+            consistency_bp: 0,
+            action_consistency_bp: [0; ACTION_SLOTS],
+            value_tokens: [0; IDENTITY_HINT_SLOTS],
+            model_version: 0,
+        }
+    }
+
+    pub fn is_neutral(&self) -> bool {
+        !self.active || self.consistency_bp == 0
+    }
+
+    /// 该动作可获得的一致性 bp：未生效、不在允许集合内或槽位为 0 时返回 0。
+    pub fn slot_bp(&self, kind: ActionKind) -> u16 {
+        if !self.active || !IDENTITY_HINT_ALLOWED_KINDS.contains(&kind) {
+            return 0;
+        }
+        self.action_consistency_bp
+            .get(kind.code() as usize)
+            .copied()
+            .unwrap_or(0)
+            .min(IDENTITY_CONSISTENCY_CAP_BP)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DecisionContext {
     pub now_ns: u64,
@@ -493,6 +610,7 @@ pub struct DecisionContext {
     pub learning: LearningHint,
     pub other_relationship: Option<crate::other_model::OtherRelationshipRef>,
     pub self_mirror: Option<crate::social_mirror::SelfMirrorRef>,
+    pub identity: IdentityValueHint,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -776,6 +894,15 @@ impl DecisionEngine {
                 if let Some(relationship) = context.other_relationship {
                     ledgers.relationship_bp = relationship.relation_weight_bp;
                 }
+            }
+            // M43.6：身份价值提示只允许在固定上限内抬高一致性 bp。它不触碰任何其他
+            // 账本、不改变候选集合；安全门在 decide_options 中与账本无关地独立裁决。
+            let identity_bp = context.identity.slot_bp(kind);
+            if identity_bp > 0 {
+                ledgers.consistency_bp = ledgers
+                    .consistency_bp
+                    .saturating_add(identity_bp)
+                    .min(10_000);
             }
             let option = ActionOption {
                 id: next_id,
@@ -1506,6 +1633,7 @@ mod tests {
             learning: LearningHint::default(),
             other_relationship: None,
             self_mirror: None,
+            identity: IdentityValueHint::default(),
         }
     }
 
@@ -2112,5 +2240,240 @@ mod tests {
             parent_event_id: 8,
         });
         assert_eq!(engine.generate(with_mirror, 1), without_mirror);
+    }
+
+    fn max_identity_hint() -> IdentityValueHint {
+        IdentityValueHint {
+            active: true,
+            reason: IdentityHintReason::Active,
+            scope: 4,
+            stable_count: 32,
+            consistency_bp: IDENTITY_CONSISTENCY_CAP_BP,
+            action_consistency_bp: [10_000; ACTION_SLOTS],
+            value_tokens: [10, 11, 12, 13],
+            model_version: 7,
+        }
+    }
+
+    fn goal_state() -> PlanState {
+        PlanState {
+            goal_progress_bp: 2_000,
+            threat_bp: 3_000,
+            uncertainty_bp: 4_000,
+            energy_bp: 10_000,
+            maintenance_bp: 1_000,
+            integrity_bp: 10_000,
+            hpa_bp: 1_000,
+            social_bp: 5_000,
+            ..PlanState::default()
+        }
+    }
+
+    fn goal_context() -> DecisionContext {
+        let mut context = context(goal_state());
+        context.active_goal = Some(GoalContext {
+            id: 1,
+            kind: GoalKind::Resource,
+            priority_bp: 8_000,
+            progress_bp: 0,
+            review_at_ns: 100,
+        });
+        context
+    }
+
+    #[test]
+    fn identity_hint_defaults_to_neutral_and_keeps_the_baseline_ledgers() {
+        let engine = DecisionEngine::default();
+        let baseline = engine.generate(goal_context(), 1);
+        let mut neutral = goal_context();
+        neutral.identity = IdentityValueHint::neutral(IdentityHintReason::NeutralDefault, 0);
+        assert!(neutral.identity.is_neutral());
+        assert_eq!(engine.generate(neutral, 1), baseline);
+
+        let mut inactive = goal_context();
+        inactive.identity = IdentityValueHint {
+            active: false,
+            reason: IdentityHintReason::ConflictActive,
+            scope: 4,
+            ..max_identity_hint()
+        };
+        assert_eq!(engine.generate(inactive, 1), baseline);
+        assert_eq!(inactive.identity.slot_bp(ActionKind::Observe), 0);
+    }
+
+    #[test]
+    fn identity_hint_only_raises_consistency_within_the_locked_cap() {
+        let engine = DecisionEngine::default();
+        let baseline = engine.generate(goal_context(), 1);
+        let mut hinted = goal_context();
+        hinted.identity = max_identity_hint();
+        let options = engine.generate(hinted, 1);
+
+        assert_eq!(options.len(), baseline.len());
+        for (hinted_option, baseline_option) in options.iter().zip(baseline.iter()) {
+            assert_eq!(hinted_option.kind, baseline_option.kind);
+            assert_eq!(hinted_option.id, baseline_option.id);
+            assert_eq!(hinted_option.risk, baseline_option.risk);
+            assert_eq!(hinted_option.reversible, baseline_option.reversible);
+            assert_eq!(hinted_option.goal_id, baseline_option.goal_id);
+            let delta = hinted_option
+                .ledgers
+                .consistency_bp
+                .saturating_sub(baseline_option.ledgers.consistency_bp);
+            let expected = hinted.identity.slot_bp(hinted_option.kind);
+            assert_eq!(delta, expected);
+            assert!(delta <= IDENTITY_CONSISTENCY_CAP_BP);
+            // 任何其他账本都不得被身份提示改动：Safety/Maintenance 不降低、成本不上升。
+            assert_eq!(
+                hinted_option.ledgers.goal_bp,
+                baseline_option.ledgers.goal_bp
+            );
+            assert_eq!(
+                hinted_option.ledgers.information_bp,
+                baseline_option.ledgers.information_bp
+            );
+            assert_eq!(
+                hinted_option.ledgers.capability_bp,
+                baseline_option.ledgers.capability_bp
+            );
+            assert_eq!(
+                hinted_option.ledgers.maintenance_bp,
+                baseline_option.ledgers.maintenance_bp
+            );
+            assert_eq!(
+                hinted_option.ledgers.relationship_bp,
+                baseline_option.ledgers.relationship_bp
+            );
+            assert_eq!(
+                hinted_option.ledgers.risk_cost_bp,
+                baseline_option.ledgers.risk_cost_bp
+            );
+            assert_eq!(
+                hinted_option.ledgers.resource_cost_bp,
+                baseline_option.ledgers.resource_cost_bp
+            );
+            assert!(hinted_option.ledgers.is_valid());
+        }
+    }
+
+    #[test]
+    fn identity_hint_slots_are_limited_to_cautious_action_kinds() {
+        for kind in [
+            ActionKind::AdvanceGoal,
+            ActionKind::Wait,
+            ActionKind::Sleep,
+            ActionKind::AbandonGoal,
+        ] {
+            assert!(!IDENTITY_HINT_ALLOWED_KINDS.contains(&kind));
+            assert_eq!(max_identity_hint().slot_bp(kind), 0);
+        }
+        for kind in IDENTITY_HINT_ALLOWED_KINDS {
+            assert_eq!(
+                max_identity_hint().slot_bp(kind),
+                IDENTITY_CONSISTENCY_CAP_BP
+            );
+        }
+        assert!(IDENTITY_CONSISTENCY_CAP_BP <= 10_000);
+        assert!(IDENTITY_VALUE_CONSISTENCY_BP <= IDENTITY_CONSISTENCY_CAP_BP);
+    }
+
+    #[test]
+    fn identity_hint_cannot_bypass_any_safety_gate() {
+        let engine = DecisionEngine::new(DecisionPolicy::default());
+        let option = |id: u32, kind: ActionKind, risk: f32, reversible: bool| ActionOption {
+            id,
+            kind,
+            goal_id: None,
+            risk,
+            reversible,
+            ambiguity_bp: 0,
+            consequence_bp: 0,
+            clarification: None,
+            ledgers: ValueLedgers::new(1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 0, 0),
+            switch_cost_bp: 0,
+            duration_ns: 1,
+            effect: StateEffect::default(),
+            repeat_key: id as u64,
+        };
+        let mut options = vec![
+            option(1, ActionKind::Observe, 0.99, false),
+            option(2, ActionKind::AdvanceGoal, 0.05, true),
+            option(3, ActionKind::Maintain, 0.05, true),
+            option(4, ActionKind::Observe, 0.05, true),
+            option(5, ActionKind::Wait, 0.05, true),
+        ];
+        options[1].ambiguity_bp = 9_000;
+        options[1].consequence_bp = 9_000;
+        options[2].ledgers.consistency_bp = 10_001;
+        options[4].repeat_key = options[3].repeat_key;
+
+        let baseline = engine.decide_options(options.clone(), goal_context());
+        let mut hinted = goal_context();
+        hinted.identity = max_identity_hint();
+        let with_hint = engine.decide_options(options, hinted);
+
+        assert_eq!(baseline.denied, with_hint.denied);
+        assert!(baseline
+            .denied
+            .iter()
+            .any(|entry| entry.reason == DeniedReason::SafetyGate));
+        assert!(baseline
+            .denied
+            .iter()
+            .any(|entry| entry.reason == DeniedReason::AmbiguityConfirmationRequired));
+        assert!(baseline
+            .denied
+            .iter()
+            .any(|entry| entry.reason == DeniedReason::InvalidLedger));
+        assert!(baseline
+            .denied
+            .iter()
+            .any(|entry| entry.reason == DeniedReason::Duplicate));
+    }
+
+    #[test]
+    fn identity_hint_never_creates_options_or_goals() {
+        let engine = DecisionEngine::default();
+        let baseline = engine.generate(goal_context(), 1);
+        let mut hinted = goal_context();
+        hinted.identity = max_identity_hint();
+        let options = engine.generate(hinted, 1);
+
+        let kinds = |options: &[ActionOption]| {
+            let mut kinds = options
+                .iter()
+                .map(|option| option.kind.code())
+                .collect::<Vec<_>>();
+            kinds.sort_unstable();
+            kinds
+        };
+        assert_eq!(kinds(&options), kinds(&baseline));
+        assert!(options
+            .iter()
+            .all(|option| option.goal_id.is_none() || option.goal_id == Some(1)));
+    }
+
+    #[test]
+    fn identity_hint_reason_codes_stay_closed() {
+        assert_eq!(IdentityHintReason::COUNT, 8);
+        for reason in [
+            IdentityHintReason::NeutralDefault,
+            IdentityHintReason::NoStableValue,
+            IdentityHintReason::ScopeMismatch,
+            IdentityHintReason::ConflictActive,
+            IdentityHintReason::ReviewDue,
+            IdentityHintReason::MigrationPending,
+            IdentityHintReason::ModelVersionStale,
+            IdentityHintReason::Active,
+        ] {
+            assert_eq!(IdentityHintReason::from_code(reason.code()), Some(reason));
+        }
+        assert_eq!(IdentityHintReason::from_code(8), None);
+        assert!(IdentityHintReason::Active.is_active());
+        assert!(!IdentityHintReason::ConflictActive.is_active());
+        assert_eq!(
+            IdentityValueHint::default(),
+            IdentityValueHint::neutral(IdentityHintReason::NeutralDefault, 0)
+        );
     }
 }

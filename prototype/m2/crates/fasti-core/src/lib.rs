@@ -48,11 +48,12 @@ pub use clock::LogicalClock;
 pub use decision::{
     ActionKind, ActionOption, Arbitration, ArbitrationPolicy, ClarificationRequest,
     ClarificationWait, DecisionContext, DecisionDisposition, DecisionEngine, DecisionOutcome,
-    DecisionPolicy, DeniedCandidate, DeniedReason, ExplorationRecord, GoalContext, LedgerKind,
-    Plan, PlanState, PlannedStep, StateEffect, ValueConflict, ValueLedgers,
-    DEFAULT_EXPLORATION_RATE_BP, DEFAULT_EXPLORATION_SEED, DEFAULT_HIGH_AMBIGUITY_BP,
-    DEFAULT_HIGH_CONSEQUENCE_BP, DEFAULT_MAX_DEPTH, DEFAULT_MAX_NODES, DEFAULT_MIN_EXECUTE_BP,
-    DEFAULT_SWITCH_COST_BP,
+    DecisionPolicy, DeniedCandidate, DeniedReason, ExplorationRecord, GoalContext,
+    IdentityHintReason, IdentityValueHint, LedgerKind, Plan, PlanState, PlannedStep, StateEffect,
+    ValueConflict, ValueLedgers, DEFAULT_EXPLORATION_RATE_BP, DEFAULT_EXPLORATION_SEED,
+    DEFAULT_HIGH_AMBIGUITY_BP, DEFAULT_HIGH_CONSEQUENCE_BP, DEFAULT_MAX_DEPTH, DEFAULT_MAX_NODES,
+    DEFAULT_MIN_EXECUTE_BP, DEFAULT_SWITCH_COST_BP, IDENTITY_CONSISTENCY_CAP_BP,
+    IDENTITY_HINT_ALLOWED_KINDS, IDENTITY_HINT_SLOTS, IDENTITY_VALUE_CONSISTENCY_BP,
 };
 pub use drive::{DriveError, DriveKind, DriveState};
 pub use endocrine::{
