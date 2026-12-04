@@ -22,11 +22,11 @@
 | 状态 | 数量 | 角色 |
 | --- | ---: | --- |
 | ✅ 实物 | 3 | Maintenance、AuditObserver、WorldBoundary（当前限定为进程内确定性内存边界） |
-| 🟡 代理/部分 | 6 | SomaticState、NeuralPlane、BrainRoles（含 M35 最小自我快照与 M36 他者派生视图子角色）、EndocrinePlane、MemoryHistory、Motivation |
+| 🟡 代理/部分 | 6 | SomaticState、NeuralPlane、BrainRoles（含 M35 最小自我快照、M36 他者派生视图与 M37 社会镜映修订层子角色）、EndocrinePlane、MemoryHistory、Motivation |
 | ❌ 空白 | 0 | 无；最小角色均已有工程载体或契约位，但多数仍是代理/部分承载 |
-| 🔌 行级占位 | 1 | SelfSocialPort 外部他者/关系适配器仍为占位；Runtime 内部已由 M36 `OtherModel` 派生视图承载身份引用、行为证据和有界关系权重，不代表外部社交端口、关系传记或完整他者心智已落地 |
+| 🔌 行级占位 | 1 | SelfSocialPort 外部他者/关系适配器仍为占位；Runtime 内部已由 M36 `OtherModel` 承载身份/关系证据、M37 `SocialMirrorModel` 承载候选修订与回滚，不代表外部社交端口、关系传记或完整社会认知已落地 |
 
-M36 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace --no-fail-fast -- --test-threads=1` 和 `cargo build --workspace --all-targets`，共 362 项测试（187 fasti-core unit + 160 fasti-core integration + 6 autonomy + 9 maintenance），0 失败、0 跳过。M36 他者派生视图证据集中在 `prototype/m2/crates/fasti-core/src/other_model.rs`、`runtime.rs`、`event.rs`、`decision.rs`、`prototype/m2/crates/fasti-core/tests/m36_other_model_tests.rs`；M35 自我快照、M34 分层记忆、M33 自持恢复、M32 语义对齐、M31 内分泌证据和既有集成测试继续保留。M36 不接 LLM、向量库、embedding、话语解析、外部账号、他者磁盘家族或身份叙事；BrainRoles/MemoryHistory 仍为 🟡，因为完整社会镜映、评价来源分级、冲突仲裁、自传版本链、自我校准权重和长期关系反馈行为尚未实现。
+M37 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace --no-fail-fast -- --test-threads=1` 和 `cargo build --workspace --all-targets`，共 381 项测试、0 失败、0 跳过。M37 社会镜映证据集中在 `prototype/m2/crates/fasti-core/src/social_mirror.rs`、`runtime.rs`、`event.rs`、`decision.rs`、`prototype/m2/crates/fasti-core/tests/m37_social_mirror_tests.rs` 与 `contract_tests.rs`；M36 他者证据、M35 自我快照、M34 分层记忆和既有安全门测试继续保留。M37 不接 LLM、向量库、embedding、话语解析、外部账号、社会镜映磁盘家族或身份叙事；BrainRoles/MemoryHistory 仍为 🟡，因为外部社交适配器、自传版本链、话语证据、Projection/Stereotype 主动检测和长期关系反馈行为尚未实现。
 
 ## 3. 顶层角色注册表
 
@@ -83,7 +83,7 @@ M36 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo che
 ### 3.4 BrainRoles｜🟡 代理/部分
 
 - 正本契约：`docs/architecture-design-spec.md:116`、`:125-139`、`:150`、`:169`。
-- 当前组合层证据：注意、评价、决策、行动门控、最小自我快照和内部他者派生视图有 Rust 代理；语言控制角色未落地。
+- 当前组合层证据：注意、评价、决策、行动门控、最小自我快照、内部他者派生视图和社会镜映修订层有 Rust 代理；语言控制角色未落地。
 
 | 子角色 | 当前状态 | 证据 | 未实现边界 |
 | --- | --- | --- | --- |
@@ -91,14 +91,15 @@ M36 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo che
 | 注意 | ✅ 代理 | `AttentionManager` 有焦点槽、队列、抢占、排队、降级、搁置、无进展见证、M30 疲劳/睡眠压力输入，以及 M31 HPA 威胁偏置和 HPT 唤醒偏置：`prototype/m2/crates/fasti-core/src/attention.rs` | 尚无关系证据；所有折减/偏置都是 bp 工程参数，不是主观困意或心理标签 |
 | 记忆接口 | 🟡 | Runtime 暴露 recall(kind)、recall_by_evidence、recall_relation、replay/restore/consolidate；M34 已有 Episodic/Semantic/Procedural/Relational 四类 u64 token 记录和证据/父事件/关系键索引：`memory.rs:6-69`、`:198-249`；M35 自我经验引用只读取这些账本证据编号，不复制正文或强度；M36 从 Relational 记录重建他者身份与证据引用，但 Relational 本身仍是事实证据账本 | 缺完整语义理解、程序技能迁移、关系反馈行为、跨进程自传连续性和遗忘策略；Relational 不复制为他者推断正文，也不形成信任/亲近标签 |
 | 评价 | 🟡 | `Appraisal` 六维评价与有界显著性：`prototype/m2/crates/fasti-core/src/attention.rs` | 缺自我状态、他者信念、关系证据输入 |
-| 决策 | ✅ 代理 | `DecisionEngine` 八账本、受限规划、Pareto/词典序仲裁，读取能量/疲劳/睡眠/完整性 bp 做躯体保护，并在 M31 读取 HPA/Social bp 收紧高层风险阈值；M32 集中维护 GoalKind—ActionKind 兼容表、`UnsupportedGoalAction` 拒绝原因和 Capability 主账本；M33 在能量低于 30% 时让 Sleep 获得维护价值并以 `SomaticProtection` 拒绝高层世界动作；M36 `DecisionContext` 携带有界 `OtherRelationshipRef`，关系权重只进入 `Observe` / `RequestConfirmation` 澄清或信息类候选：`prototype/m2/crates/fasti-core/src/decision.rs` | 候选生成仍不包含自我快照；关系权重不能放宽威胁处置或行动门控；Social 只做保守阈值，不形成关系放宽；Capability 只是 AdvanceGoal 工程练习分桶，不是技能树或人格成长；Decision 不直接写 SomaticState，低能量门控不阻断 M29 反射 |
+| 决策 | ✅ 代理 | `DecisionEngine` 八账本、受限规划、Pareto/词典序仲裁，读取能量/疲劳/睡眠/完整性 bp 做躯体保护，并在 M31 读取 HPA/Social bp 收紧高层风险阈值；M32 集中维护 GoalKind—ActionKind 兼容表、`UnsupportedGoalAction` 拒绝原因和 Capability 主账本；M33 在能量低于 30% 时让 Sleep 获得维护价值并以 `SomaticProtection` 拒绝高层世界动作；M36 `DecisionContext` 携带有界 `OtherRelationshipRef`，关系权重只进入 `Observe` / `RequestConfirmation` 澄清或信息类候选；M37 增加一条活跃社会镜映只读引用，但引擎不消费它调整收益或门控：`prototype/m2/crates/fasti-core/src/decision.rs` | 候选生成仍不包含自我事实快照；社会镜映和关系权重不能放宽威胁处置或行动门控；Social 只做保守阈值，不形成关系放宽；Capability 只是 AdvanceGoal 工程练习分桶，不是技能树或人格成长；Decision 不直接写 SomaticState，低能量门控不阻断 M29 反射 |
 | 行动门控 | ✅ 代理 | `ActionGate` 风险/可逆性放行：`prototype/m2/crates/fasti-core/src/action.rs:20-27`；Runtime 在沙箱前拒绝非世界动作、校验所有 goal-linked 动作必须指向 Active 目标，沙箱再校验动作—目标配对：`prototype/m2/crates/fasti-core/src/runtime.rs`、`sandbox.rs`；M26 `ActionPort::propose/authorize/execute` 只把执行位保留为 `Unavailable`：`port_contracts.rs:132-146`、`:310-330` | 权限、可逆性、风险等级仍偏简化；真实执行仍归沙箱/运行时二次门控 |
 | 自我模型 | 🟡 | M35 新增内部 `SelfModel` 与只读 `SelfModelSnapshot`：Runtime 是唯一写入口，快照含当前动作、Active/Suspended goal 引用、LearningLedger 能力情境引用、Episodic/Procedural 经验引用、连续性/修订版本、原因码、证据 ID 和父事件；`self_model.rs:65-89`、`runtime.rs:406-425`、`:1772-1812` | 尚无自传离线汇编、身份核心保护、跨进程修订日志、自我校准权重；快照不进入决策价值账本，不输出人格/情绪/自尊/身份核心结论 |
-| 他者模型 | 🟡 | M36 新增内部 `OtherModel` 与只读 `OtherModelSnapshot`：Runtime 是唯一写入口，按稳定 `relation_key` 归并 Other 行为证据、Observation 假设、支持/反例计数、置信度和关系权重；`other_model.rs:6-114`、`:168-337`；Runtime 暴露 `other_model_snapshot/query_other_model/record_other_counter`，重建从 Relational 记忆取证据：`runtime.rs:432-495`、`:1858-1906`；事件码 `MODULE_OTHER=16`、`KIND_OTHER_MODEL_UPDATED=44`、`KIND_OTHER_MODEL_QUERIED=45`：`event.rs:18`、`:63-64` | 只有 Behavior/Observation 落地；Belief/Desire/Intention/Emotion 为空假设槽位，反例修订不持久化到 Relational，外部 `SelfSocialPort` 仍是占位；缺完整话语证据、评价来源分级、冲突仲裁、社会镜映和自我校准，不形成读心结论、声誉排名或信任/亲近标签 |
+| 他者模型 | 🟡 | M36 新增内部 `OtherModel` 与只读 `OtherModelSnapshot`：Runtime 是唯一写入口，按稳定 `relation_key` 归并 Other 行为证据、Observation 假设、支持/反例计数、置信度和关系权重；`other_model.rs:6-114`、`:168-337`；Runtime 暴露 `other_model_snapshot/query_other_model/record_other_counter`，重建从 Relational 记忆取证据：`runtime.rs:432-495`、`:1858-1906`；事件码 `MODULE_OTHER=16`、`KIND_OTHER_MODEL_UPDATED=44`、`KIND_OTHER_MODEL_QUERIED=45`：`event.rs:18`、`:63-64` | 只有 Behavior/Observation 落地；Belief/Desire/Intention/Emotion 为空假设槽位，反例修订不持久化到 Relational，外部 `SelfSocialPort` 仍是占位；缺完整话语证据、共享意图、误解修复和外部社交适配，不形成读心结论、声誉排名或信任/亲近标签 |
+| 社会镜映 | 🟡 | M37 新增内部 `SocialMirrorModel` 与只读 `SocialMirrorSnapshot/SelfMirrorRef`：候选必须核验 Other 身份和证据链，按来源等级、权重、置信度和偏差 mask 得到确定性处置；同 key 冲突保留双方，回滚生成新 revision，Runtime 暴露 snapshot/query/record/rollback/rebuild；事件码复用 `MODULE_SELF=15`，新增 `KIND_SELF_MIRROR_UPDATED=46`、`KIND_SELF_MIRROR_QUERIED=47` | 只实现进程内候选修订层，不新增磁盘 DTO/文件家族，重启后候选链清空；DecisionEngine 不消费该字段调整价值或安全门；Projection/Stereotype 不自动触发，外部 `SelfSocialPort` 仍占位；不输出人格、情绪、信任、亲近、声誉、自尊、自我意识或读心结论 |
 | 语言控制 | ❌ | 当前无语言控制对象、意图信封或语言权限协议 | 待 M41，前置依赖边界、自我、他者和适配器 |
 
 - 测试口径：角色可由同一实现承载，但契约不得合并到无法独立测试和替换；替换脑角色实现不改变端口契约。
-- 下一里程碑：M37 补社会镜映与自我校准；语言控制仍待 M41，前置依赖边界、自我/他者引用和适配器。
+- 下一里程碑：M38 用最小个体集成场景串联自我、他者与社会镜映引用；语言控制仍待 M41，前置依赖边界、自我/他者引用和适配器。
 
 ### 3.5 EndocrinePlane｜🟡 代理/部分（EndocrinePort 当前三通道 L3 契约已 Implemented）
 
@@ -129,10 +130,10 @@ M36 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo che
 - 未实现边界：
   1. content 仍为 `u64` 工程 token/packed key，不承载自然语言正文、场景文本、大对象或向量；
   2. Semantic 只是重复 token 索引，不表示词义理解、真相判断或抽象概念；Procedural 不另造第二本冲突技能账；Relational 不形成信任、亲近、他者信念、意图猜测或全局人格标签；
-  3. 缺完整自传身份连续性、自我校准权重、完整他者社会语义、适应性遗忘、读后写版本链、语义冲突仲裁和离线巩固；M35/M36 只提供自我与他者派生引用视图，不替代长期记忆版本链；
+  3. 缺完整自传身份连续性、跨进程社会修订持久化、完整他者社会语义、适应性遗忘、读后写版本链、语义冲突仲裁和离线巩固；M35/M36/M37 只提供自我、他者和社会候选派生引用视图，不替代长期记忆版本链；
   4. 单一写者隔离测试已由既有静态引用检查固化，但四类记忆对下游决策/动机的行为反馈尚未闭环。
 - 测试口径：6 项 M34 集成测试覆盖重复内容双写、Other 关系守卫、成功学习 Procedural 引用与 duplicate 不重复、文件重启恢复类型/证据/父事件/关系键/顺序、V2 legacy 迁移与 V3 非法证据拒绝、同脚本重放确定性：`tests/m34_memory_tests.rs`。既有跨会话恢复、重复任务幂等、写入失败不污染热记忆测试继续保留；M26 边界测试禁止注意/决策/行动叶子模块引用记忆存储实现：`contract_tests.rs:545-561`。
-- 下一里程碑：M37 把他者评价经来源分级、权重和冲突审计接入自我校准；记忆对动机、决策和关系行为的消费者接线继续按路线图补齐。
+- 下一里程碑：M38 把自我、他者和社会镜映引用串入最小个体集成场景；记忆对动机、决策和关系行为的消费者接线继续按路线图补齐。
 
 ### 3.7 Motivation｜🟡 代理/部分
 
@@ -171,12 +172,12 @@ M36 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo che
 | # | 门槛 | 当前状态 | 工程证据 | 剩余缺口 |
 | --- | --- | --- | --- | --- |
 | 1 | 无用户特权节点，外部角色只是他者/观察者 | ✅（工程信封门槛） | `GoalOrigin` 无 User 变体且空闲探索独立为 `IdleExploration`：`goal.rs:31-53`；WorldBoundary 仅定义 Environment/Other/Observer：`world_boundary.rs:13-68` | 只证明外部角色信封和无特权节点成立；他者心智、关系历史和长期共处接受仍未落地 |
-| 2 | 大脑部件角色全部有承载位置，关键角色不被黑箱吞并 | 🟡 | 注意、评价、决策、行动门控、最小自我快照、内部他者派生视图有代理 | 语言控制角色仍空白；完整脑角色清单需在 M26 端口表逐项复核 |
+| 2 | 大脑部件角色全部有承载位置，关键角色不被黑箱吞并 | 🟡 | 注意、评价、决策、行动门控、最小自我快照、内部他者派生视图和社会镜映修订层有代理 | 语言控制角色仍空白；完整脑角色清单需在 M26 端口表逐项复核 |
 | 3 | 神经具备感觉、行动、反射、自主调节、内感受和行动图式闭环 | 🟡 | M29 已有有界神经订阅、四类调质、交感/副交感/唤醒、显著性、8000 bp 保护反射和当前动作反射快照；M30 已把疲劳、睡眠压力、完整性接入注意/决策/行动闭环；反射动作经过 ActionGate/沙箱/WorldBoundary | 肠神经代理、调质对注意/决策/学习/记忆巩固的行为权重、真实传感器和完整行动图式尚未落地 |
 | 4 | HPA、HPT、社会通道具备慢变量、反馈、清除和审计 | ✅（限当前三通道 L3 工程契约） | M31 三通道均有活动值、有界慢性基线、触发/推进报告、确定性衰减、审计和双 Runtime 重放；EndocrinePort 已标 Implemented | 发布/订阅视图、HPG、完整昼夜轴、真实传感和关系语义仍缺失，因此 EndocrinePlane 整体仍为 🟡 |
 | 5 | 躯体/调制状态能改变注意、决策、学习、行动和记忆巩固 | ✅（限当前工程参数） | M30 躯体状态影响注意、决策和行动；M31 HPA 影响威胁注意、风险门和记忆初始强度，HPT 影响学习 EMA、疲劳和睡眠恢复，Social 影响风险门；M33 低能量状态可让世界动作让位于 Sleep，并通过有界睡眠恢复维持长稳闭环 | M29 四类神经调质本身仍未接消费者；真实热传感器、主观体验、食物/代谢和生物物理仿真未落地 |
-| 6 | 跨会话连续记忆、持久目标、可修订自我模型 | 🟡 | 记忆/目标/学习可跨会话恢复；M28 目标提议带依据快照，ActionOutcome 可在同事务修订/续接目标，`IdleExploration=4` 已通过文件存储恢复；M32 五类 Active 目标均有动作和学习 bucket；M34 四类记忆带证据 ID、父事件和关系键，可按类型/时间/证据/关系键索引并重启恢复；M35 最小自我快照可从既有账本重建，带版本、原因、证据和父事件，双 Runtime 重放一致 | 自传版本链、身份核心保护、自我校准权重和持久价值账本/长期承诺仍缺失；完整语义/程序/关系行为证据不足；Capability 尚不是技能树或真实能力模型；Relational 仍是证据键索引，不是他者模型 |
-| 7 | 能与其他个体形成关系历史，关系历史反过来改变行为 | 🟡 | M36 已有 Other 身份引用、行为证据、支持/反例计数、有界关系权重、Relational 重建和双 Runtime 重放；关系权重进入 Observe/RequestConfirmation 候选 | 完整社会镜映、评价来源分级、冲突仲裁、关系反馈长期行为链路、自我校准和话语证据尚未落地 |
+| 6 | 跨会话连续记忆、持久目标、可修订自我模型 | 🟡 | 记忆/目标/学习可跨会话恢复；M28 目标提议带依据快照，ActionOutcome 可在同事务修订/续接目标，`IdleExploration=4` 已通过文件存储恢复；M32 五类 Active 目标均有动作和学习 bucket；M34 四类记忆带证据 ID、父事件和关系键，可按类型/时间/证据/关系键索引并重启恢复；M35 最小自我快照可从既有账本重建；M37 社会候选带来源、版本、冲突和回滚链，但只停留于进程内修订层，双 Runtime 重放一致 | 自传版本链、身份核心保护、跨进程社会修订持久化、持久价值账本/长期承诺仍缺失；完整语义/程序/关系行为证据不足；Capability 尚不是技能树或真实能力模型；Relational 仍是证据键索引，不是完整关系叙事 |
+| 7 | 能与其他个体形成关系历史，关系历史反过来改变行为 | 🟡 | M36 已有 Other 身份引用、行为证据、支持/反例计数、有界关系权重和 Relational 重建；M37 已补来源分级、冲突双方保留、偏差审计位、回滚和重放；关系权重进入 Observe/RequestConfirmation，活跃社会镜映只作只读上下文 | 关系反馈长期行为链路、话语证据、Projection/Stereotype 主动检测、外部社交适配器和自我校准对决策的有限消费尚未落地；当前不放宽任何安全门 |
 | 8 | 长期共处中人类逐渐把它当作“一个谁” | 观察项 | 暂无工程可宣称证据 | M44 起长期共处观察；代码里程碑不得提前宣称完成 |
 
 ## 5. 当前阶段回查结论
@@ -193,10 +194,10 @@ M36 Linux verify：Rust 1.100.1 通过 `cargo fmt --all -- --check`、`cargo che
 1. WorldBoundary 已独立，但当前只有进程内内存信封和队列，尚无网络、硬件、自然语言或认证适配器。
 2. M29 四类神经调质已有工程载体，但尚未像 M31 内分泌通道一样接入注意、决策、学习或记忆权重，肠神经代理仍缺失。
 3. Thermal 仍缺真实传感器或可验证代理，只保留 Unavailable 接口位；M31 的 HPT 已缩放疲劳、睡眠恢复和学习 EMA，但疲劳/睡眠压力本身仍不直接改写持久化记忆 DTO。
-4. Social 当前只认 WorldBoundary 校验的 Other 信封并收紧风险阈值；M36 只补内部他者派生视图，长期社会证据、话语证据、关系反馈行为和内分泌情境门控仍未落地。
+4. Social 当前只认 WorldBoundary 校验的 Other 信封并收紧风险阈值；M36 补内部他者派生视图，M37 补进程内社会镜映候选、冲突审计和回滚，但长期社会证据、话语证据、关系反馈行为、外部社交适配器和内分泌情境门控仍未落地。
 5. M34 已有四类工程记忆索引和证据引用，但内容仍是 `u64` token；完整语义理解、程序技能迁移和关系反馈行为仍缺失。
 6. 探索/能力目标已有 M32 动作和学习桶，但 Capability 仍不是技能树或真实能力迁移模型。
-7. M35 自我侧只有最小只读引用快照；自传版本链、身份核心保护、自我校准权重仍未落地。M36 他者侧只到行为证据与有界假设引用；社会镜映、关系历史行为、自我校准和语言控制面尚未落地。
+7. M35 自我侧只有最小只读事实引用快照，M36 他者侧到行为证据与有界假设引用，M37 社会侧到进程内候选、冲突和回滚引用；自传版本链、身份核心保护、跨进程社会修订链、关系历史行为、自我校准对决策的有限消费和语言控制面仍未落地。
 
 ### 5.3 对“完整的人”的当前口径
 

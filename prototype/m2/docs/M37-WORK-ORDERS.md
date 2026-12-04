@@ -337,3 +337,27 @@ M37 只落确定性审计位，不输出心理诊断或人格结论：
 - 外部 `SelfSocialPort` 仍是占位；M37 不把 Runtime 内部视图当作外部社交适配器。
 - Projection / Stereotype 目前只有保留槽位；缺少自我偏好账本、群体类别编码和替代解释账本，不能做主动偏差检测。
 - 社会镜映候选是否需要跨进程持久化、以何种事实/修订分层写入既有记忆账本，留 M38 集成场景或后续持久化里程碑复核。
+
+## 9. M37.2 实施证据：结构与 Runtime 入口
+
+- 新增 `crates/fasti-core/src/social_mirror.rs`，落地来源分级、目标区域、处置状态、冲突状态、偏差 bit mask、只读快照和 Runtime 内部 `SocialMirrorModel`。
+- Runtime 新增 `social_mirror_snapshot()`、`query_social_mirror()`、`record_social_mirror()` 和 `restore_memory()` 后的空视图重建；非法 observer、area、target、content、direction、evidence 或 parent 统一走 `record_social_mirror_fault()`。
+- `event.rs` 新增 `KIND_SELF_MIRROR_UPDATED=46`、`KIND_SELF_MIRROR_QUERIED=47`，继续复用 `MODULE_SELF=15`；`decision.rs` 增加只读 `self_mirror` 字段。
+- 保守收口：后续实现将 DecisionContext 收窄为只携带 Accepted / PartialAccepted 活跃候选，Held / Rejected / Countered 不进入决策上下文；DecisionEngine 不读取该字段调整价值或门控。
+- M37.2 后全量 371 passed / 0 failed / 0 ignored；提交 `dec7efa68deb9cc248662b0dbafd57658d8ed798`（`M37: add social mirror runtime entry`），GitHub Actions run `47240500153` success，URL：<https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47240500153>。
+
+## 10. M37.3 实施证据：冲突、原因码、回滚与重放
+
+- 新增 `MirrorReasonCode`，覆盖 DirectCandidate、ContextOnlySource、GeneralReference、LowWeight、LowConfidence、BiasAudit、ActiveConflict、CounteredSource、Rollback；命题保留 `base_disposition_code` 与本次 `reason_code`。
+- `MirrorSourceRef` 增加有界 `source_evidence_ids`，最多 16 条并保证关系最后证据不丢失；含 Vec 的引用类型改为 Clone，不再 derive Copy。
+- 同 key 同方向修订将旧当前命题置 Superseded 并入 recent；对立方向将旧命题标 Countered 且 conflict=Active，新普通候选 Held、Countered source 候选仍 Rejected；双方来源和证据链均保留。
+- Runtime 新增 `rollback_social_mirror(target_proposition_id, evidence_id, parent_event_id)`：找不到目标、目标已是当前、零 ID 等请求记 fault；有效回滚生成新 proposition/revision，恢复目标基础处置，reason=Rollback、conflict=Resolved，不原地删改历史。
+- 模块单元测试扩展到 5 个，M37 集成测试扩展到 13 个；`contract_tests.rs` 扩展叶子写者隔离和心理标签词静态扫描。
+- M37.3 本地完整验证通过：fmt、check、381 项全量测试和 all-targets build 均通过，check/build 无 warning；代码提交 `fefcf07dc6d6b8b5f08313ff0daed546578ef617`（`M37: add mirror conflict rollback contracts`），GitHub Actions run `47242042123` success，URL：<https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47242042123>。
+
+## 11. M37.4 收口证据
+
+- 文档回写范围：M26 路线图、架构总纲、组件注册表、根 README、M2 README、运维手册和本工单。
+- 最终测试口径以 M37.3 代码基线为准：381 passed / 0 failed / 0 ignored，其中 192 fasti-core unit、174 fasti-core integration、6 autonomy、9 maintenance；doc tests 0。
+- 最终代码边界：无新磁盘 DTO/文件家族、无网络、无线程、无异步 worker、无外部账号、无自然语言解析；社会候选链进程内有效、重启清空，事实 continuity 从 Self/Other 高水位恢复。
+- 最终 Git/CI 证据、完整 HEAD、Handoff 路径和 M38 开工指针在本次文档提交及 CI 成功后补记。

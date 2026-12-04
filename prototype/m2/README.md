@@ -65,6 +65,7 @@ prototype/m2/
 │   │   │   ├── memory.rs      有界内存四类记忆、证据/父事件/关系键索引
 │   │   │   ├── self_model.rs  M35 最小自我快照引用、版本/原因/证据/父事件与重建
 │   │   │   ├── other_model.rs M36 他者身份引用、行为证据、有界假设/反例/关系权重与重建
+│   │   │   ├── social_mirror.rs M37 社会镜映候选、来源分级、冲突/回滚与进程内修订层
 │   │   │   ├── ports.rs       内存/文件/故障注入端口适配
 │   │   │   ├── port_contracts.rs  九类端口元数据、trait、测试适配器与现有状态适配器
 │   │   │   ├── action.rs      行动候选与门控
@@ -94,7 +95,7 @@ prototype/m2/
 │       └── tests/autonomy_tests.rs 确定性重放、恢复、故障注入、学习有效性与预算测试
 ├── benchmarks/                实机基准报告与原始输出
 ├── deploy/systemd/            内置监督器与 systemd 外部监督部署样例
-├── docs/                      运维手册、M26 起路线图、M26–M36 工单与阶段收口记录
+├── docs/                      运维手册、M26 起路线图、M26–M37 工单与阶段收口记录
 └── scripts/                   Windows/Linux 验证、soak、Python IPC、维护进程基准与 M19 故障演练脚本
 ```
 
@@ -612,6 +613,16 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】新增 6 项 `other_model.rs` 单元测试和 10 项 `tests/m36_other_model_tests.rs` 集成测试，覆盖同键归并、反例保留、非法输入拒绝、Stale/衰减、文件重启重建、只读查询不改事实账本、双 Runtime 重放、叶子模块静态写者隔离、Observer/Environment 排除和标签词静态检查。全量验证通过：362 项测试（187 fasti-core unit + 160 fasti-core integration + 6 autonomy + 9 maintenance）、0 失败、0 跳过；M36.2 提交 `b92aaaa982eec2386b6e3f9a817a99c362f503fc`，CI run `47211569168` success；M36.3 提交 `37a5fbea1a69c4af017a462832374f3a8555840e`，CI run `47221891028` success。
 
 【工程约束】M36 是确定性派生视图，不接 LLM、向量库、embedding、自然语言话语解析、姓名生成、关系传记或全文检索；Belief/Desire/Intention/Emotion 只保留枚举槽位，不从单条行为证据推断内心事实；不新增他者磁盘 DTO/文件家族，反例修订不跨进程持久化。关系权重不是信任、亲近、好感、声誉分或人格评价，也不放宽威胁处置、ActionGate、WorldBoundary、沙箱二次门或 M30 躯体保护；社会镜映、评价来源分级、冲突仲裁和自我校准留 M37。
+
+## M37 社会镜映与自我校准（2026-12-04）
+
+【实读】M37 工单见 [`docs/M37-WORK-ORDERS.md`](docs/M37-WORK-ORDERS.md)。新增 `social_mirror.rs`：`SocialMirrorModel` 是 Runtime 内部进程内修订层，外部只能拿只读 `SocialMirrorSnapshot` / `SelfMirrorRef` 或走审计查询。候选必须核验 Other 身份和证据链，按 DirectObserved、RelationalHistory、ContextOnly、Unverified 分级，并结合权重、置信度和 bias mask 得到 Accepted、PartialAccepted、Held、Rejected、Countered 或 Superseded。
+
+【实读】Runtime 提供 record/query/rollback/rebuild 受控入口；同 key 对立方向保留双方来源、方向、证据和基础处置，Active conflict 的新普通候选 Held。回滚生成新 proposition/revision 并标 Rollback，不原地篡改历史，也不改 Goal、Learning、Memory、SelfModel、OtherModel、Somatic 或 Endocrine。重启后 proposition/recent 清空，continuity 取 Self/Other 事实高水位；外部 `SelfSocialPort` 仍为占位。
+
+【实读】`social_mirror.rs` 内有 5 项单元测试，`tests/m37_social_mirror_tests.rs` 有 13 项集成测试，覆盖来源分级、非法输入 fault、countered 与 malformed 区分、偏差 mask、容量、冲突、回滚、文件重启、双 Runtime 重放、只读隔离和决策账本边界；契约测试增加叶子写者隔离与心理标签词静态扫描。全量验证通过：381 项测试（192 fasti-core unit + 174 fasti-core integration + 6 autonomy + 9 maintenance）、0 失败、0 跳过，check/build 无 warning；M37.2 提交 `dec7efa68deb9cc248662b0dbafd57658d8ed798`，CI run `47240500153` success；M37.3 提交 `fefcf07dc6d6b8b5f08313ff0daed546578ef617`，CI run `47242042123` success。
+
+【工程约束】M37 不新增磁盘 DTO/文件家族、网络、线程、异步 worker、外部账号或自然语言解析；Projection/Stereotype 只是槽位，不能由单条行为自动触发。DecisionContext 只携带 Accepted/PartialAccepted 活跃候选的只读引用，DecisionEngine 不调整收益、不放宽 ActionGate/WorldBoundary/沙箱二次门/躯体保护，也不输出读心、人格、情绪、信任、亲近、声誉、自尊、身份核心或自我意识结论。
 
 ## Rust 工具链策略（2026-12-03）
 

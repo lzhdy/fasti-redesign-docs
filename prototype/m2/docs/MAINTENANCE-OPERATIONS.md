@@ -254,6 +254,16 @@ M23 将世界事件路径从固定 observe 改为决策引擎选行动。建议�
 
 【工程约束】他者快照只保存引用编号、有界计数和 bp 纯值，不复制记忆正文、不调整记忆强度，也不回写 `SelfModel`。运维排查时应先核对 `relation_key`、evidence_id、parent_event_id 是否能回链到 Relational 记忆或世界事件，再看 `other_model_faults` 与他者更新/查询事件；不要把快照误读为读心结论、必然信念/意图、情绪定性、信任度、亲近度、好感度、声誉排名或人格标签。Belief/Desire/Intention/Emotion 是空假设槽位，不从单条行为证据推断；反例修订属于进程内派生视图，不新增他者磁盘家族，重启只从已持久化 Relational 支持证据重建。关系权重只进入 `Observe` / `RequestConfirmation`，不放宽 ActionGate、WorldBoundary、沙箱二次门、M30 躯体保护或威胁处置；社会镜映、评价来源分级、冲突仲裁和自我校准留 M37。
 
+### 13.8 M37 社会镜映修订层
+
+`SocialMirrorModel` 是 Runtime 内部进程内结构，外部运维或叶子模块只能通过 `Runtime::social_mirror_snapshot()` 获取只读克隆，或通过 `Runtime::query_social_mirror(query_key)` 走审计查询；写入口只有 `record_social_mirror()`，回滚入口只有 `rollback_social_mirror()`。当前命题上限 16、recent revision 上限 32、每来源证据引用上限 16；候选必须带 Other 身份、非零 evidence_id、parent_event_id、内容 token、方向、来源等级、权重、置信度、原因码和偏差 mask。
+
+新增事件 `KIND_SELF_MIRROR_UPDATED=46`、`KIND_SELF_MIRROR_QUERIED=47`，模块码复用 `MODULE_SELF=15`。更新事件 payload 记录 revision、relation_key、area/计数/冲突/原因 packed word 和 evidence_id；查询事件记录 query_key、active_count、held_count、conflict_count，不写快照正文。零 observer、非 Other observer、非法 area、零 target/content/direction/evidence/parent、缺失身份或未知证据均拒绝并累加 `social_mirror_faults`；Countered 来源是有效但不可采信候选，记 Rejected，不等同 malformed fault。
+
+运维排查顺序：先在 M36 Other 快照中核对 relation_key 和证据是否存在，再核对 source_grade、weight/confidence、bias mask、disposition/reason 和 conflict 状态；涉及回滚时，沿新 revision 的 evidence_id/parent_event_id 找到回滚审计事件，再通过 source ref 的原始证据回到 Other/Relational 事实链。文件重启后 proposition、recent 和 next proposition id 必须清空，只保留从 Self/Other 高水位恢复的 continuity；若重启后仍看到旧社会候选，应视为持久化边界异常。
+
+【工程约束】社会镜映不是事实账本，不写 Goal、Learning、Memory、SelfModel、OtherModel、Somatic 或 Endocrine，不新增社会镜映文件、磁盘 DTO、网络、线程、异步 worker 或外部账号。DecisionContext 只携带 Accepted/PartialAccepted 活跃候选的只读引用，DecisionEngine 不用它调整收益或安全门。不要把该视图解释成读心、人格、情绪、信任度、亲近度、好感度、声誉分、自尊、身份核心或自我意识；Projection/Stereotype 仅为保留槽位，当前没有主动偏差检测账本。
+
 ## 14. M25 自主闭环 soak 运维
 
 ### 14.1 运行入口
