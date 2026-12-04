@@ -279,3 +279,70 @@ M38.4 已完成并推送，源码提交为 `ad19f007f824bce6298c4a44979cb33fb4f3
 ### 8.5 后续
 
 M38.5 接着实施 CI 与 verify 分层门禁：把 fmt/check/单线程全量测试/all-targets build/短 smoke 放入 PR 阻断门禁，把完整 verify、30 分钟 soak、长基准和基准 JSON 归档放到 nightly 或手动 release 证据链；本工单不提前修改 GitHub Actions workflow。
+
+## 9. M38.5 收口记录（2026-12-04）
+
+### 9.1 实施结论
+
+M38.5 已完成并推送，分为两个源码/工程提交：
+
+1. `d0a603b7911867061a94023bfc49a2f94dd5626e`，提交信息 `ci: split pr gate and release verify`，落地 PR 快速门禁、手动/夜间 Release Gate、短 smoke 脚本和完整 verify 分层；
+2. `c74247e50db99db79ede28c2d49d4da6011bc917`，提交信息 `fix(bench): align release verify with v3 contracts`，修复首次 Release Gate 实跑暴露的 goals benchmark 非零 evidence 夹具，以及 Python maintenance self-test 的 V2 旧文件头断言。
+
+大白话：现在 PR 门禁负责“快速拦住明显错误”，Release Gate 负责“上线前把长基准、维护进程和 IPC 全套再跑一遍”。两层都有固定命令和 GitHub Actions 证据；短 smoke 被 release verify 复用，避免两套脚本各说各话。
+
+### 9.2 门禁分层
+
+PR 阻断门禁 `.github/workflows/ci.yml` 在 push/PR 到 `main` 时运行，单 job 顺序执行：
+
+1. `cargo fmt --all -- --check`；
+2. `cargo check --workspace`；
+3. `cargo test --workspace --no-fail-fast -- --test-threads=1`；
+4. `cargo build --workspace --all-targets`；
+5. `./scripts/ci-smoke.sh`。
+
+`actions/checkout` 固定为 `v5`，工具链固定 Rust `1.100.1` 并启用 cargo cache；GitHub 运行结果未再出现 Node.js 20 deprecation 注解。
+
+新增 Release Gate `.github/workflows/release-gate.yml`：
+
+- 支持手动 `workflow_dispatch`；
+- 支持定时 schedule，cron 为 `0 18 * * *`（注释标明 Asia/Shanghai 02:00）；
+- job 超时 90 分钟；
+- 唯一验证命令为 `./scripts/verify.sh`；
+- 当前只做可复跑验证，还不上传 artifact；30 分钟 soak 和基准 JSON 归档明确留给 M38.6。
+
+`scripts/ci-smoke.sh` 固化 PR 级断言：sandbox 20,000 次迭代必须真实产生行动和学习更新；autonomy 1000 tick 必须 `passed=true`、`restarts>0`、`lost_goals=0`、`duplicate_completions=0`、sandbox/learning 行动大于 0，且 self/other/social 三类 fault 均为 0。`scripts/verify.sh` 在长验证中复用同一脚本，避免 PR 与 release 断言漂移。
+
+### 9.3 首次 Release Gate 失败与修复
+
+首次手动 Release Gate run `47271236746` 在旧 HEAD `d0a603b` 上失败。该失败被保留为工程证据，没有删除或重写历史；排查结论如下：
+
+- `fasti-bench --mode goals` 的 `GoalDraft.evidence` 首次迭代使用 0，而 M28 后 InternalDrive 目标要求非零 evidence，返回 `InvalidEvidence`。修复为 `index as u64 + 1`，只改 goals benchmark 夹具；attention/decision benchmark 已由完整 verify 证明不受同一问题影响，未扩大修改范围。
+- `scripts/maintenance_client.py --self-test` 仍断言 compact 后文件头为 `FASTI-MEMORY-V2,4`、旧五字段记录；当前 Rust 文件存储 compact 会原子重写为 `FASTI-MEMORY-V3,4` 和 V3 八字段。Python 自测更新为断言 `FASTI-MEMORY-V3,4` 与 `1,0,0,10,9000,0,0,0`，没有回退 MemoryRecord V3 契约。
+
+这两个问题都属于测试/基准夹具落后于现行工程契约，不是 Runtime 写边界、记忆 schema 或 ActionGate 的生产逻辑变更。
+
+### 9.4 验证与 CI 证据
+
+本地完整 `scripts/verify.sh` 在修复后退出码 0，日志归档为 `m38.5-full-verify.log`。覆盖结果包括：
+
+1. fmt/check/单线程全量 Rust 测试通过：403 项测试通过、0 失败、0 忽略；
+2. all-targets build 通过；
+3. 200k 微基准、burst/concurrent/scheduled、ports、memory、maintenance、journal compact、goals、attention、decision 等 release benchmark 通过；
+4. sandbox 20,000 迭代通过，`sandbox_actions=20000`、`learning_updates=20000`；
+5. autonomy 1000 tick smoke 通过，`restarts=142`、`last_progress_tick=952`、`max_progress_gap_ticks=48`、`progress_windows=20`、`stalled_windows=0`、三类模型 fault 为 0、trace hash `10618009838705198424`、`passed=true`；
+6. autonomy L2/L3 benchmark 通过，本地该轮 cognitive `p99_ns=3736`（门槛 50,000,000ns），regulation `p99_ns=575263`（门槛 100,000,000ns）；
+7. `maintenance_client.py`、`bench-python-maintenance.py`、`maintenance_resilience.py` 和 Python→Rust IPC bench/self-test 全部通过。
+
+远端证据：
+
+- PR CI run `47271970127`：success，HEAD `c74247e50db99db79ede28c2d49d4da6011bc917`，URL：`https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47271970127`；
+- Release Gate run `47272136891`：success，HEAD 同上，URL：`https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47272136891`；
+- 旧 HEAD 首次失败 Release Gate run `47271236746` 保留可审计：`https://github.com/lzhdy/fasti-redesign-docs/actions/runs/47271236746`。
+
+### 9.5 边界与后续
+
+- M38.5 只拆分并跑通确定性验证门禁，不接 LLM、不新增网络服务、线程或异步 worker，不新增磁盘 DTO/文件家族，不改变 Runtime 唯一事实写者。
+- MemoryRecord 保持 V3 八字段、MemoryWriteRequest 保持七字段；本次只更新落后的 Python 自测夹具。
+- 活性、fault、trace hash 和 benchmark 都是工程遥测/可重放证据，不输出心理标签、人格结论、关系历史定论、自我意识宣称或伪造生物机制。
+- M38.6 继续实施 1800 秒 soak、命令/环境/commit hash 记录和基准 JSON/artifact 归档；M38.7 再统一回写运维手册、文档矩阵和组件注册表。
