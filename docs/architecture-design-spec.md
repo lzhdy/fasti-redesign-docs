@@ -1,8 +1,8 @@
 # FasTI 类人心智架构总纲
 
-- 版本：v0.43
+- 版本：v0.44
 - 日期：2026-12-04
-- 状态：M37 在 M35 自我事实引用与 M36 他者派生视图之间增加进程内社会镜映修订层：Runtime 唯一写入口按 Other 身份、证据链、来源分级、权重、置信度和偏差审计位记录有界候选；对立方向进入冲突状态并可受控回滚，重启后候选链清空、事实连续性保留。当前仍是确定性引用编号和审计因果，不接 LLM、向量库、embedding、话语解析、自传正文、信任/亲近评价、自我意识宣称或身份核心结论；外部 `SelfSocialPort` 继续保持占位。v0.43 依据四轮外部评审闭环新增 L6 能力/权威边界、稳定条款 ID 和候选—稳定层分账规则：L6 只提供语言理解、候选提议和适配能力，不拥有事实裁定、稳定层直写或动作授权权。
+- 状态：M38 在不改变 Runtime 单一写者、Memory V3 八字段和既有磁盘文件家族的前提下，完成工程硬化：AutonomyReport 补活性窗口、最大无进展 gap 和 self/other/social 三类模型 fault；多速率调度修正 backlog 分派；M35–M37 增加多会话确定性集成测试；CI 拆分为 PR 短门禁与 release 完整验证；Release Gate 固化 1800 秒 realtime soak、18000 tick 无睡眠 deterministic replay、manifest、SHA-256 和 artifact 归档。M38 只产生工程遥测与证据链，不新增脑角色、磁盘 DTO、网络服务、线程或异步 worker，不接 LLM，不宣称人格、情绪、读心、信任排名、身份核心、自我意识或门槛 8 达成。M37 的社会镜映修订层与 v0.43 的 L6 能力/权威边界继续有效：L6 只提供语言理解、候选提议和适配能力，不拥有事实裁定、稳定层直写或动作授权权；外部 `SelfSocialPort` 继续保持占位。
 - 正本规则：本文件是机制设计总纲；`docs/architecture/` 下各卷是分卷细化，和本文件冲突时以本文件为准。
 
 ## 1. 目标与判定标准
@@ -183,6 +183,8 @@ M35 只把既有目标、学习和记忆账本派生为一张只读自我引用�
 M36 把他者侧收窄为经 WorldBoundary 校验的关系键、行为证据引用和有界派生假设，不做读心器。`OtherModel` 由 Runtime 组合根持有并在内部更新，外部只能拿到 `OtherModelSnapshot` 克隆或走 `query_other_model` 审计查询；身份键沿用 M34 关系键公式 `(observer_id as u64) << 16 | role.code() as u64`，只接受 `WorldObserverRole::Other`，Observer/Environment 不建账。Behavior 证据按关系键归并到同一身份；Observation 假设按支持/反例计数派生置信度和关系权重，反例保留原始支持证据，不删除、不静默覆盖。决策上下文只携带一条有界 `OtherRelationshipRef`，关系权重只进入 `Observe` / `RequestConfirmation` 等澄清或信息类候选，不放宽威胁处置、ActionGate、WorldBoundary、沙箱二次门或 M30 躯体保护。重启后不读取他者磁盘文件，而是从已恢复的 Relational 记忆重建身份、证据引用和 Observation 假设；零证据、零父事件、零关系键或非法 role 不计入身份并记 fault。Belief/Desire/Intention/Emotion 只保留枚举槽位，不从单条行为证据推断内心事实；不新增他者磁盘 DTO/文件家族，反例修订不跨进程持久化。社会镜映、评价来源分级、冲突仲裁和自我校准权重由 M37 在独立修订层承接。
 
 M37 把社会评价隔离成独立的进程内修订层，而不是改写 M35 自我事实账本。`SocialMirrorModel` 由 Runtime 持有，候选必须引用已存在的 Other 身份和可回链证据，按 DirectObserved、RelationalHistory、ContextOnly、Unverified 分级，并结合有界权重、置信度、SingleCue、MissingAlternative 和 OverMentalization 审计位得到 Accepted、PartialAccepted、Held、Rejected、Countered 或 Superseded 状态。对立方向只标记冲突并保留双方来源，不做平均、多数裁决或权威覆盖；回滚生成新的修订版本，不删除历史，也不改 Goal、Learning、Memory、Somatic、Endocrine、Other 或 SelfModel 事实层。`DecisionContext` 只携带活跃候选的只读 `SelfMirrorRef`，当前不进入收益账本，也不放宽任何安全门。重启后社会候选链清空，连续性版本取自我/他者事实高水位；Projection 与 Stereotype 仅保留槽位，单条行为证据不能自动触发，外部 `SelfSocialPort` 仍不是真实社交适配器。
+
+M38 是工程硬化而不是新增心智能力。M38.2 在 AutonomyReport 中增加最后进度 tick、最大无进展 gap、progress/stalled window、liveness 阈值和 self/other/social 三类模型 fault；通过条件为目标不丢不重、行动/学习非零、容量不越界、存储/审计/安全/模型 fault 为 0，且最大无进展 gap 不超过阈值。M38.3 将多速率调度器未服务 lane 保留在 pending 集合中，避免一次 `poll()` 后 backlog 被清空。M38.4 用独立集成测试锁定 M35–M37 链路确定性、社会候选只读、重启重建和事实账本不变。M38.5/M38.6 建立 `ci-smoke.sh`、`verify.sh`、`soak.sh`、GitHub PR CI 和 Release Gate；30 分钟 realtime 与无睡眠 deterministic replay 使用独立 state 目录，manifest 记录命令、commit、平台、字节数和 SHA-256。M38.6 两组运行共同 trace hash 为 `2679075127728463834`，三份同名状态文件哈希一致；GitHub realtime 的 7 次 tick overrun 作为平台调度抖动如实归档，不进入语义裁决。活性、fault、stalled window、tick overrun、RSS、trace hash 和 manifest 均为工程观测，不是心理标签、人格结论、关系历史、自我意识或生物机制证据。
 
 ### 5.5 端口契约
 
@@ -366,7 +368,7 @@ M2 冻结“Rust 核心运行时 + Python 适配/工具层”的方向。Rust �
 7. 系统能够与其他个体形成关系历史，关系历史能够反过来改变后续行为。
 8. 在长期共处中，人类逐渐把它当作“一个谁”，而不是工具、角色或助手。
 
-M27 的 WorldBoundary 只给门槛 1 提供工程信封证据：外部角色被限定为环境、他者或观察者，且不存在特权节点。M28 给门槛 6 补充了主动性和持久目标链路的工程证据；M35 进一步给门槛 6 补充了最小自我快照引用视图：当前动作、目标引用、能力情境引用、经验引用和版本/原因/证据/父事件可重建，但自传版本链、身份核心保护、自我校准权重和长期承诺仍未成立。M29 给门槛 3 补充了快速反射、有界神经投递、调质/自主神经状态和当前动作内感受的部分工程证据，但尚未形成完整肠神经代理，也未让调质系统改变注意/决策权重，因此门槛 3 只能记为部分成立。M36 给门槛 7 补充 Other 身份引用、行为证据、支持/反例计数、有界关系权重和 Relational 重建；M37 再补来源分级、偏差审计、冲突双方保留和受控回滚，但社会候选不改变决策收益或安全门，外部社交与长期关系反馈仍未落地，因此门槛 7 仍不是完整成立，也不能替代门槛 8 的长期共处观察。
+M27 的 WorldBoundary 只给门槛 1 提供工程信封证据：外部角色被限定为环境、他者或观察者，且不存在特权节点。M28 给门槛 6 补充了主动性和持久目标链路的工程证据；M35 进一步给门槛 6 补充了最小自我快照引用视图：当前动作、目标引用、能力情境引用、经验引用和版本/原因/证据/父事件可重建，但自传版本链、身份核心保护、自我校准权重和长期承诺仍未成立。M29 给门槛 3 补充了快速反射、有界神经投递、调质/自主神经状态和当前动作内感受的部分工程证据，但尚未形成完整肠神经代理，也未让调质系统改变注意/决策权重，因此门槛 3 只能记为部分成立。M36 给门槛 7 补充 Other 身份引用、行为证据、支持/反例计数、有界关系权重和 Relational 重建；M37 再补来源分级、偏差审计、冲突双方保留和受控回滚，但社会候选不改变决策收益或安全门，外部社交与长期关系反馈仍未落地，因此门槛 7 仍不是完整成立。M38 的集成测试、CI、30 分钟 soak、trace hash 和 artifact 提高了上述工程证据的可重复性与可审计性，但不新增门槛 1–7 的语义承载，也不能替代门槛 8 的长期共处观察。
 
 ## 8. 与分卷的关系
 
@@ -407,6 +409,7 @@ M27 的 WorldBoundary 只给门槛 1 提供工程信封证据：外部角色被�
 
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
+| 2026-12-04 | v0.44 | 完成 M38 工程硬化：AutonomyReport 增加活性窗口、最大无进展 gap 和 self/other/social 三类模型 fault；多速率 backlog 保留未服务 lane；新增 M35–M37 多会话确定性集成测试；建立 `ci-smoke.sh`/`verify.sh`/`soak.sh` 分层门禁、GitHub PR CI 与 Release Gate。403 项 workspace 测试通过；Release Gate 工程 HEAD `4894bb9df8207839bee1eb3d0aeaa9def8a01617` 完成 1800 秒 realtime 与 18000 tick deterministic replay，trace hash `2679075127728463834`，artifact `15814169545` 归档 30 天；GitHub 7 次 tick overrun 作为平台抖动保留。M38 不新增磁盘 DTO、网络、线程、异步 worker、脑角色或外部社交适配器，不宣称人格、情绪、读心、信任排名、身份核心、自我意识或门槛 8 达成。 |
 | 2026-12-04 | v0.43 | 完成四轮外部架构评审闭环的总纲勘误：新增 L6 能力/权威分离、只读快照、有界候选、Runtime 单一写者、提议权/授权权分离、候选层/稳定层分账和卫生指标边界六条稳定条款；建立首批稳定条款 ID，明确 M40/M41 不修改稳定记忆磁盘 DTO，M42a 才处理持久 provenance schema、版本迁移与双 Runtime 重放；卷 8 中“大模型驱动底座”统一解释为 L6 能力编排底座，事实、记忆、自我、目标和动作权威仍归总纲约束下的确定性账本与门控。 |
 | 2026-12-04 | v0.42 | 完成 M37 社会镜映修订层：新增内部 `SocialMirrorModel` 与只读快照，候选必须核验 Other 身份和证据链，按来源分级、权重、置信度、偏差 mask 和原因码形成 Accepted/Partial/Held/Rejected/Countered/Superseded；冲突保留双方，回滚生成新 revision 且事实账本不变。381 项 workspace 测试通过，0 失败、0 跳过；不新增磁盘 DTO、网络、线程、异步 worker 或外部账号，外部 SelfSocialPort 仍占位，不输出读心、人格、情绪、信任/亲近、声誉、自尊、身份核心或自我意识结论 |
 | 2026-12-04 | v0.41 | 完成 M36 他者派生视图：新增内部 `OtherModel` 与只读 `OtherModelSnapshot`，按稳定关系键归并 WorldBoundary 校验过的 Other 行为证据、Observation 假设、支持/反例计数、有界置信度和关系权重；重启从 Relational 记忆重建身份与证据引用，非法记录计 fault，双 Runtime 重放一致。362 项 workspace 测试通过，0 失败、0 跳过；代码提交 `37a5fbea1a69c4af017a462832374f3a8555840e`，远端 CI run `47221891028` success；关系权重只进入 Observe/RequestConfirmation，不接 LLM/向量检索/话语解析，不输出信任、亲近、人格、情绪、读心结论或声誉排名，社会镜映与自我校准留 M37 |

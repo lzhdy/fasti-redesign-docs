@@ -1,7 +1,7 @@
 # FasTI L5 维护子系统运维手册
 
-日期：2026-12-03
-适用范围：M16–M20 L5 维护子系统工程化闭环；M21 目标账本、M22 注意分配与 M24 沙箱/学习账本持久化/观测边界
+日期：2026-12-04
+适用范围：M16–M20 L5 维护子系统工程化闭环；M21–M38 目标账本、注意/决策、沙箱/学习、记忆、自我/他者/社会镜映观测、分层 CI 与 30 分钟 soak 证据链
 
 ## 1. 组件与边界
 
@@ -264,45 +264,80 @@ M23 将世界事件路径从固定 observe 改为决策引擎选行动。建议�
 
 【工程约束】社会镜映不是事实账本，不写 Goal、Learning、Memory、SelfModel、OtherModel、Somatic 或 Endocrine，不新增社会镜映文件、磁盘 DTO、网络、线程、异步 worker 或外部账号。DecisionContext 只携带 Accepted/PartialAccepted 活跃候选的只读引用，DecisionEngine 不用它调整收益或安全门。不要把该视图解释成读心、人格、情绪、信任度、亲近度、好感度、声誉分、自尊、身份核心或自我意识；Projection/Stereotype 仅为保留槽位，当前没有主动偏差检测账本。
 
-## 14. M25 自主闭环 soak 运维
+## 14. M25–M38 自主闭环 soak 运维
 
 ### 14.1 运行入口
 
-`fasti-autonomy` 是独立验收工位，不是 L0/L1 常驻服务。短 soak 与 30 分钟 soak 命令：
+`fasti-autonomy` 是独立验收工位，不是 L0/L1 常驻服务。M38 后优先使用固化脚本，避免手工命令和 CI 断言漂移：
 
 ```bash
-cargo run --release -p fasti-autonomy -- --ticks 1000 --tick-ms 20 --restart-ms 140 --decision-ms 40 --goal-cooldown-ms 500 --state-dir /tmp/fasti-autonomy-smoke
+# PR 级短烟测：sandbox 20k + autonomy 1000 tick
+./scripts/ci-smoke.sh
+
+# Release 级完整验证：全量测试、长 benchmark、maintenance/IPC 和短 smoke
+./scripts/verify.sh
+
+# Release 级长稳证据：1800 秒 realtime + 18000 tick 无睡眠 deterministic replay
+./scripts/soak.sh
+```
+
+需要单独复跑时，可直接使用与 `ci-smoke.sh`、`soak.sh` 一致的命令：
+
+```bash
+cargo run --release -p fasti-autonomy -- --ticks 1000 --tick-ms 20 --restart-ms 140 --decision-ms 40 --goal-cooldown-ms 500 --progress-sec 3600 --state-dir /tmp/fasti-autonomy-smoke
 cargo run --release -p fasti-autonomy -- --duration-sec 1800 --tick-ms 100 --restart-sec 300 --decision-ms 1000 --goal-cooldown-sec 45 --progress-sec 60 --state-dir /tmp/fasti-autonomy-soak
+cargo run --release -p fasti-autonomy -- --ticks 18000 --tick-ms 100 --restart-sec 300 --decision-ms 1000 --goal-cooldown-sec 45 --progress-sec 60 --state-dir /tmp/fasti-autonomy-replay
 cargo run --release -p fasti-autonomy bench --iterations 20000 --state-dir /tmp/fasti-autonomy-bench
 ```
 
-状态目录包含 `memory.fasti`、`goals.fasti`、`learning.fasti`。同一状态目录必须维持单写者，不得同时运行两个 soak 或多个 Runtime 写入。
+状态目录包含 `memory.fasti`、`goals.fasti`、`learning.fasti`。同一状态目录必须维持单写者，不得同时运行两个 soak 或多个 Runtime 写入。`soak.sh` 为 realtime 与 deterministic replay 使用两个独立 state 目录，归档既有三类状态文件，不新增磁盘 DTO 或文件家族。
 
 ### 14.2 报告字段
 
 stdout 输出一行 JSON，stderr 按 `--progress-sec` 输出进度。重点字段：
 
-- `restarts`、`logical_duration_ms`、`wall_duration_ms`、`tick_overruns`、`max_tick_us`；
-- `accepted_goals`、`completed_goals`、`abandoned_goals`、`completed_transitions`、`lost_goals`、`duplicate_completions`；
-- `world_events`、`decisions`、`sandbox_actions`、`learning_updates`；
-- `audit_faults`、`sandbox_action_failures`、`goal_store_failures`、`learning_store_failures`、`memory_write_failures`；
-- `max_queue_len`、`max_output_len`、`max_audit_len`、`max_goal_len`、`max_memory_len`、`max_learning_entries`；
-- `max_rss_kb`、`max_state_bytes`、`trace_hash`、`final_zones`、`passed`。
+- 墙钟与逻辑时钟：`restarts`、`logical_duration_ms`、`wall_duration_ms`、`tick_overruns`、`max_tick_us`；
+- 目标与行为：`accepted_goals`、`completed_goals`、`abandoned_goals`、`completed_transitions`、`lost_goals`、`duplicate_completions`；
+- 运行计数：`world_events`、`decisions`、`sandbox_actions`、`learning_updates`、`attention_sleeps`；
+- M38 活性字段：`last_progress_tick`、`max_progress_gap_ticks`、`progress_windows`、`stalled_windows`、`liveness_window_ticks`、`max_allowed_progress_gap_ticks`；
+- M35–M37 模型 fault：`self_model_faults`、`other_model_faults`、`social_mirror_faults`；
+- 其他故障：`audit_faults`、`sandbox_action_failures`、`goal_store_failures`、`learning_store_failures`、`memory_write_failures`、`decision_safety_denied`；
+- 容量与资源：`max_queue_len`、`max_output_len`、`max_audit_len`、`max_goal_len`、`max_memory_len`、`max_learning_entries`、`max_rss_kb`、`max_state_bytes`；
+- 重放与裁决：`trace_hash`、`final_zones`、`passed`。
 
-正常 soak 的 `passed=true` 要求：至少完成 1 个目标、0 丢失、0 重复完成、行动与学习非零、各容器不超过容量、0 审计/存储/沙箱行动故障。故障注入测试单独验证 `passed=false` 的故障场景不会崩溃，并检查 `KIND_AUDIT_FAULT`。
+正常 soak 的 `passed=true` 要求：至少完成 1 个目标、0 丢失、0 重复完成、行动与学习非零、各容器不超过容量、0 审计/存储/沙箱行动故障、三类模型 fault 为 0，且 `max_progress_gap_ticks <= max_allowed_progress_gap_ticks`。故障注入测试单独验证 `passed=false` 的故障场景不会崩溃，并检查 `KIND_AUDIT_FAULT`。
 
-M25 最终 30 分钟 soak 记录：18,000 tick、5 次重启、1,077 次行动与学习、40 目标全完成、0 丢失/重复/故障；峰值 RSS 2,404 KB、状态文件 139,562 B。另有 3 次 tick 超时、最大 tick 198.109 ms，说明慢路径文件 I/O 与宿主调度仍会产生尾延迟。
+【工程约束】`stalled_windows` 是观测值，不是“必须为 0”的硬门槛；硬门槛看最大无进展间隔。M38.6 默认 18,000 tick soak 的 `stalled_windows=54`，但 `max_progress_gap_ticks=69`，小于阈值 500。`tick_overruns` 表示某个墙钟 tick 的实际耗时超过配置间隔，是宿主调度/文件 I/O 尾延迟证据，不进入语义状态；不得通过删除 sleep、跳过审计或降低门控来清零。`trace_hash` 只证明相同逻辑脚本可重放，不证明主观体验、人格或自我意识。
 
-### 14.3 重启与恢复排查
+M38.6 当前 30 分钟 soak 基线：18,000 tick、5 次重启、866 次 sandbox action 与 866 次 learning update、40 目标全完成、0 丢失/重复/模型 fault；共同 trace hash 为 `2679075127728463834`，最大状态文件 124,147 B，最大无进展 gap 为 69/500。本地 realtime 本次 `tick_overruns=0`、RSS 3,128 KB；GitHub realtime 如实验证到 `tick_overruns=7`、最大 tick 242,381us、RSS 5,780 KB，报告仍为 `passed=true`。两类环境的差异按平台观测值归档，不外推为硬实时承诺。
+
+M25 历史 30 分钟基线保留作演进对照：18,000 tick、5 次重启、1,077 次行动与学习、40 目标全完成、0 丢失/重复/故障，峰值 RSS 2,404 KB、状态文件 139,562 B，并记录 3 次 tick 超时、最大 tick 198.109 ms。该组数值代表 M25 当时脚本和实现，不再作为 M38.6 默认门禁读数。
+
+### 14.3 M38.6 artifact 与 manifest
+
+`scripts/soak.sh` 在 artifact 目录写入：
+
+- `soak-realtime.json` / `soak-realtime.stderr.log`；
+- `soak-deterministic.json` / `soak-deterministic.stderr.log`；
+- `state-realtime/` 与 `state-deterministic/` 下的 `goals.fasti`、`learning.fasti`、`memory.fasti`；
+- `manifest.json`：UTC 时间、git commit、tick 参数、完整复现命令、Rust/Cargo/uname/Python/平台信息，以及每个证据文件的字节数和 SHA-256。
+
+GitHub Release Gate 使用 `actions/upload-artifact@v7.0.2` 上传证据，`if-no-files-found=error`、保留期 30 天。运维复跑时应先核对 manifest 中的 commit、命令和文件哈希，再比较两份 JSON 的语义字段与 trace hash；墙钟、RSS、stderr 时间戳允许随平台不同而变化。
+
+### 14.4 重启与恢复排查
 
 - 重启时驱动先消费新增审计并汇总统计，再重新打开三份文件存储，调用 `restore_memory`、`restore_goals`、`restore_learning`，最后把逻辑时钟推进到重启前水位。
 - 若重开目标文件返回 `Corrupted`，保留现场并检查是否为完整坏行；只有末行撕裂可按规则恢复。M25 已修复「紧凑快照后继续追加 `T` 行」的合法格式被误判问题。
 - 沙箱四区不持久化，重启后从固定初始水位开始；`final_zones` 只代表最后一个会话段，不代表整个 soak 的沙箱历史。
 - 若 `tick_overruns` 持续增长，先检查文件系统延迟、磁盘空间和同机负载，不要通过跳过恢复或关闭审计来掩盖。
 - 若行动与学习计数停滞而逻辑时钟仍推进，先检查 `attention_sleeps`/`decisions_slept`、躯体能量和 Sandbox Resource 水位。M33 默认闭环应通过内部 Sleep 有界恢复；如果睡眠计数为 0 且能量/资源持续下降，再检查 Decision 低能量门控、Attention 睡眠窗和审计中的内部恢复 marker。历史 M25 的外部燃料回补已不再是默认 soak 依赖。
+- 若 `stalled_windows` 非 0，不立即判失败；先核对 `max_progress_gap_ticks` 是否小于等于 `max_allowed_progress_gap_ticks`，再看最后进度 tick 和 goal/action/learning 计数。只有超阈值、最后无进展或目标丢失才构成失败。
+- 若 `self_model_faults`、`other_model_faults` 或 `social_mirror_faults` 非 0，按对应审计事件检查零证据、零父事件、非法 Other 身份、候选引用断裂或重启重建缺口；这些字段是工程 fault，不输出人格、读心、自尊、信任排名或关系历史结论。
+- 若 realtime 与 deterministic replay 的 `trace_hash`、语义计数或三份状态文件 SHA-256 不一致，保留两个 state 目录和 stderr，禁止只重跑覆盖；先核对命令参数、代码 commit、manifest 哈希和是否存在平台时间/路径泄漏到确定性状态。
+- 若 Release Gate artifact 缺失，检查 workflow 是否使用工作区相对路径 `target/soak-artifacts/release-gate`，并确认 upload 步骤 `if: always()` 与 `if-no-files-found=error`；不要把平台临时目录表达式写入门禁 env。
 
-### 14.4 能量恢复慢路径与 M33 内部睡眠恢复
+### 14.5 能量恢复慢路径与 M33 内部睡眠恢复
 
 `Runtime::restore_energy` 只用于真实环境适配器、维护或运维脚本，不进入 L0/L1。它拒绝负数和非有限值，按 100% 饱和恢复，并写 `KIND_SOMATIC_CHANGED` 审计。M33 后默认 autonomy soak 不再每 5 秒回补 5,000 bp Resource 与 40.0 躯体能量，而是由 Sleep 在 Runtime 内部有界恢复：躯体每次最多 25 个百分点 energy，Sandbox Resource 每次最多 1,500 bp。不要把定时器直接当内生动机，也不要把外部慢路径塞进认知 tick；外部注入只能代表经环境边界接入的真实资源或运维动作。
 
-【工程约束】`fasti-autonomy` 的文件读写发生在慢速验收/运维路径，不进入 L0/L1。该工位不提供网络服务、认证、多租户、多写者或断电级持久化承诺；30 分钟 soak 只代表当前云主机 Linux 环境。
+【工程约束】`fasti-autonomy` 的文件读写发生在慢速验收/运维路径，不进入 L0/L1。该工位不提供网络服务、认证、多租户、多写者或断电级持久化承诺；30 分钟 soak 只代表当前脚本、云主机/GitHub Runner Linux 环境和本次基准。活性、fault、RSS、stalled window、tick overrun、trace hash 与 manifest 都是工程遥测或证据链字段，不是心理标签、生物机制、自我意识宣称或门槛 8 的替代证据。

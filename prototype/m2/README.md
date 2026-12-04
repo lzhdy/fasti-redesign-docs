@@ -90,13 +90,13 @@ prototype/m2/
 │       └── src/bin/fasti-maintenancectl.rs
 │                                  start/stop/status 运维入口
 │   └── fasti-autonomy/
-│       ├── src/lib.rs              M25 自主闭环驱动、重启恢复、trace hash 与 L2/L3 基准
+│       ├── src/lib.rs              M25 自主闭环驱动、M38 活性/模型 fault 报告、重启恢复、trace hash 与 L2/L3 基准
 │       ├── src/main.rs             soak/bench CLI
 │       └── tests/autonomy_tests.rs 确定性重放、恢复、故障注入、学习有效性与预算测试
 ├── benchmarks/                实机基准报告与原始输出
 ├── deploy/systemd/            内置监督器与 systemd 外部监督部署样例
-├── docs/                      运维手册、M26 起路线图、M26–M37 工单与阶段收口记录
-└── scripts/                   Windows/Linux 验证、soak、Python IPC、维护进程基准与 M19 故障演练脚本
+├── docs/                      运维手册、M26 起路线图、M26–M38 工单与阶段收口记录
+└── scripts/                   Linux 分层门禁/soak、Windows 验证、Python IPC、维护进程基准与 M19 故障演练脚本
 ```
 
 ## 运行验证
@@ -115,7 +115,7 @@ cd prototype/m2
 ./scripts/verify.sh
 ```
 
-CI workflow 位于仓库根 `.github/workflows/ci.yml`：当前在 Ubuntu/Rust 1.100.1 上执行 `cargo fmt --all -- --check` 和 `cargo test --workspace`；`rust-toolchain.toml` 同步固定本地 Rust 1.100.1 与 rustfmt 组件。微基准、M24/M25 smoke、soak、真实子进程演练和 Python IPC 自测后置为可选/夜间 job，不阻塞每次提交。M26/M27 首版 CI 曾使用 Rust 1.75，当时暴露的 `const fn` 浮点限制已由 `283fbe5` 修复、监督器 clean-exit stdout 竞态已由 `12502e1` 修复；这些是历史记录，当前 MSRV 已升至 1.100.1。
+CI 分为两层：仓库根 `.github/workflows/ci.yml` 是 PR 阻断门禁，在 Ubuntu/Rust 1.100.1 上执行 `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace --no-fail-fast -- --test-threads=1`、`cargo build --workspace --all-targets` 和 `./scripts/ci-smoke.sh`；`.github/workflows/release-gate.yml` 是 release 长门禁，先运行完整 `./scripts/verify.sh`，再运行 `./scripts/soak.sh` 并通过 `actions/upload-artifact@v7.0.2` 上传 manifest、双份 JSON/stderr、状态文件和 SHA-256 证据。`rust-toolchain.toml` 固定 Rust 1.100.1 与 rustfmt 组件。真实子进程演练和 Python IPC 自测保留在 release `verify.sh`，30 分钟 realtime soak 只进入 Release Gate/手工复跑，不阻塞普通 PR。M26/M27 首版 CI 曾使用 Rust 1.75，当时暴露的 `const fn` 浮点限制已由 `283fbe5` 修复、监督器 clean-exit stdout 竞态已由 `12502e1` 修复；这些是历史记录，当前 MSRV 已升至 1.100.1。
 
 只跑基准：
 
@@ -208,20 +208,29 @@ cargo run --release -p fasti-bench -- --mode sandbox --iterations 20000
 
 烟测要求输出包含 `iterations=20000`，且 `sandbox_actions`、`learning_updates` 与迭代数同量级；若计数仍停留在个位数/低十位（Runtime 空转模式），判定基准未覆盖真实行动与学习路径，不得视为通过。
 
-M25 自主闭环短 soak 与 L2/L3 tick 基准：
+M38 分层自主闭环烟测与长稳入口：
 
 ```bash
-cargo run --release -p fasti-autonomy -- --ticks 1000 --tick-ms 20 --restart-ms 140 --decision-ms 40 --goal-cooldown-ms 500 --state-dir /tmp/fasti-autonomy-smoke
+# PR 级：sandbox 20k + autonomy 1000 tick，硬断言 passed、目标不丢不重和三类模型 fault 为 0
+./scripts/ci-smoke.sh
+
+# Release 级：全量测试、长 benchmark、maintenance/IPC 与 PR smoke
+./scripts/verify.sh
+
+# Release Gate：1800 秒 realtime + 18000 tick 无睡眠 deterministic replay + manifest/SHA-256 artifact
+./scripts/soak.sh
+```
+
+需要手工复跑单条命令时，短 soak 与 L2/L3 tick 基准如下：
+
+```bash
+cargo run --release -p fasti-autonomy -- --ticks 1000 --tick-ms 20 --restart-ms 140 --decision-ms 40 --goal-cooldown-ms 500 --progress-sec 3600 --state-dir /tmp/fasti-autonomy-smoke
 cargo run --release -p fasti-autonomy bench --iterations 20000 --state-dir /tmp/fasti-autonomy-bench
 ```
 
-30 分钟真实 soak：
+30 分钟真实 soak 与同逻辑无睡眠重放优先由 `./scripts/soak.sh` 统一执行；手工命令保留在运维手册 `docs/MAINTENANCE-OPERATIONS.md` 第 14 节。
 
-```bash
-cargo run --release -p fasti-autonomy -- --duration-sec 1800 --tick-ms 100 --restart-sec 300 --decision-ms 1000 --goal-cooldown-sec 45 --progress-sec 60 --state-dir /tmp/fasti-autonomy-soak
-```
-
-`fasti-autonomy` 只通过 Runtime 公开 API 注入环境事件、提议/激活目标、执行 tick/pump 和恢复文件存储；定时器不直接生成目标。输出 JSON 包含目标、行动、学习、故障、队列/审计/学习容量、RSS、状态文件字节数和 trace hash。
+`fasti-autonomy` 只通过 Runtime 公开 API 注入环境事件、提议/激活目标、执行 tick/pump 和恢复文件存储；定时器不直接生成目标。输出 JSON 包含目标、行动、学习、活性窗口/最大无进展 gap、self/other/social 模型 fault、队列/审计/学习容量、RSS、状态文件字节数、tick overrun 和 trace hash。`stalled_windows` 不是必须清零的字段，硬断言是 `max_progress_gap_ticks <= max_allowed_progress_gap_ticks`；tick overrun 是平台调度观测，不进入确定性语义状态。
 
 L5 独立维护进程与 Python 编排：
 
@@ -623,6 +632,16 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【实读】`social_mirror.rs` 内有 5 项单元测试，`tests/m37_social_mirror_tests.rs` 有 13 项集成测试，覆盖来源分级、非法输入 fault、countered 与 malformed 区分、偏差 mask、容量、冲突、回滚、文件重启、双 Runtime 重放、只读隔离和决策账本边界；契约测试增加叶子写者隔离与心理标签词静态扫描。全量验证通过：381 项测试（192 fasti-core unit + 174 fasti-core integration + 6 autonomy + 9 maintenance）、0 失败、0 跳过，check/build 无 warning；M37.2 提交 `dec7efa68deb9cc248662b0dbafd57658d8ed798`，CI run `47240500153` success；M37.3 提交 `fefcf07dc6d6b8b5f08313ff0daed546578ef617`，CI run `47242042123` success。
 
 【工程约束】M37 不新增磁盘 DTO/文件家族、网络、线程、异步 worker、外部账号或自然语言解析；Projection/Stereotype 只是槽位，不能由单条行为自动触发。DecisionContext 只携带 Accepted/PartialAccepted 活跃候选的只读引用，DecisionEngine 不调整收益、不放宽 ActionGate/WorldBoundary/沙箱二次门/躯体保护，也不输出读心、人格、情绪、信任、亲近、声誉、自尊、身份核心或自我意识结论。
+
+## M38 工程硬化与 Release Gate（2026-12-04）
+
+【实读】M38 工单见 [`docs/M38-WORK-ORDERS.md`](docs/M38-WORK-ORDERS.md)。M38.2 为 AutonomyReport 增加 `last_progress_tick`、`max_progress_gap_ticks`、`progress_windows`、`stalled_windows`、`liveness_window_ticks`、`max_allowed_progress_gap_ticks` 以及 self/other/social 三类模型 fault；硬断言是最大无进展 gap 不超过阈值，而不是 stalled window 必须为 0。M38.3 修正多速率调度 backlog：同一 tick 已到期但未服务的 lane 保留在 pending 中，后续 `pop_due()` 仍可按优先级取出。
+
+【实读】M38.4 新增 2 项 M35–M37 多会话集成测试，锁定社会镜映只读、重启从持久事实重建候选和双 Runtime 确定性。M38.5 建立 `scripts/ci-smoke.sh` 与 `scripts/verify.sh` 分层门禁；M38.6 建立 `scripts/soak.sh`，一次执行 1800 秒 realtime soak 和 18000 tick 无睡眠 deterministic replay，并归档 manifest、JSON/stderr、三份状态文件和 SHA-256。全量 release 验证为 403 项测试通过；Release Gate run `47274448405` success，artifact `15814169545` 保留 30 天。
+
+【实读】M38.6 本地与 GitHub 两组语义运行共同 trace hash 为 `2679075127728463834`，18,000 tick、5 次重启、866 次 sandbox action/learning update、40 个目标完成、lost/duplicate/三类模型 fault 均为 0，最大无进展 gap 为 69/500。GitHub realtime 记录 7 次 tick overrun、最大 tick 242,381us；该值作为平台调度抖动保留，不掩盖、不重跑清零，也不影响确定性语义状态。
+
+【工程约束】M38 不新增脑角色、磁盘 DTO/文件家族、网络服务、线程、异步 worker、外部社交适配器或 LLM 接入；SocialMirror 仍是进程内修订层，Runtime 仍是唯一事实写者。活性、fault、RSS、stalled window、tick overrun、trace hash、manifest 和 artifact 哈希只证明工程可观测、可重放和可审计，不输出人格、情绪、读心、信任排名、自尊、身份核心、关系历史定论、自我意识宣称或真实生物机制，也不替代门槛 8 的长期共处观察。
 
 ## Rust 工具链策略（2026-12-03）
 

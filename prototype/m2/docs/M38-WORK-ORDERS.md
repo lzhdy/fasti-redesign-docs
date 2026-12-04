@@ -456,3 +456,25 @@ GitHub Artifact 元数据：
 - tick overrun、RSS、stalled window 和 trace hash 都是工程遥测；不输出人格、情绪、读心、信任排名、身份核心、关系历史定论、自我意识宣称或伪造生物机制。
 - 30 分钟 soak 通过不等于断电、多租户、真实硬件或长期共处承诺；门槛 8 仍保持外部长期观察，不能由 CI 成功或 soak 通过替代。
 - M38.7 接着回写运维手册、卷 1 工程组件名、卷 3 缺口矩阵、`component-registry.md` 和最终文档矩阵。
+
+## 11. M38.7 文档矩阵与组件注册表收口
+
+### 11.1 回写范围
+
+M38.7 只做文档对齐，不改 Rust 运行时代码、磁盘 DTO、脚本门控或 workflow：
+
+- `prototype/m2/docs/MAINTENANCE-OPERATIONS.md`：第 14 节更新为 M25–M38 自主闭环运维，补齐 `ci-smoke.sh`、`verify.sh`、`soak.sh` 分层入口、AutonomyReport 新字段、manifest/artifact、stalled window 与 max gap 口径、模型 fault、trace hash 和 tick overrun 排查。
+- `docs/component-registry.md`：基线更新为 M38/v0.44；计数维持 3 ✅、6 🟡、0 ❌、1 🔌，新增 M38 跨切面工程硬化小节并明确 CI/soak 不抬升脑角色完整度。
+- `docs/architecture-design-spec.md`：版本更新为 v0.44，补 M38 机制说明、门槛 8 边界和 changelog。
+- 根 `README.md` 与 `prototype/m2/README.md`：补 M38 当前门禁、Release Gate、trace hash、artifact、403 项测试和工程遥测边界。
+- `prototype/m2/docs/M26-ROADMAP-2026-12-03.md`：补 v0.44/M38 入库注记。
+
+### 11.2 跨卷命名与双标签纪律
+
+卷 1 的能力角色命名继续作为工程组件基线：M38 没有新增解剖式或脑区式组件，只在既有 Runtime、AuditObserver、WorldBoundary、BrainRoles 子角色和测试/门禁脚本上增加可观测与可审计证据。卷 3 中情绪、性格、价值观、关系等虚件仍不能由工程参数直接命名或推断；M38 的 liveness、fault、stalled window、tick overrun、RSS、trace hash、manifest 和 SHA-256 一律标为【工程约束】下的遥测/证据字段。
+
+SelfModel、OtherModel、SocialMirror 的口径保持不变：前两者是 Runtime 内部只读引用/派生视图，SocialMirror 是进程内 revision layer；三者都不是人格、读心器、信任/亲近排名、自尊、身份核心、关系历史定论或自我意识。L6 仍不接真实 LLM，不持有事实写句柄；外部 `SelfSocialPort` 继续占位。
+
+### 11.3 收口结论
+
+M38.7 后，文档矩阵与 M38.1–M38.6 的代码、测试、CI 和 artifact 使用同一口径：工程证据可引用、可审计、可重放，但不把测试成功写成心理或生物事实，也不把组件注册表中的代理层误升级为完整实物。组件计数不变，语言控制仍 ❌，门槛 8 仍未达成。Git 提交与 CI run 在本轮推送后补录到本节。
