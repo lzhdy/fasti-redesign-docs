@@ -9,6 +9,7 @@ pub mod endocrine;
 pub mod event;
 pub mod goal;
 pub mod goal_store;
+pub mod l6_model;
 pub mod learning;
 pub mod learning_store;
 pub mod memory;
@@ -71,6 +72,11 @@ pub use goal::{
     GoalTransition, GoalTransitionKind,
 };
 pub use goal_store::{FileGoalStore, GoalStorePort, InMemoryGoalStore};
+pub use l6_model::{
+    L6ModelFaultReason, L6ModelHealth, L6ModelOutcome, L6ModelPort, L6ModelRequest,
+    L6ModelResponse, L6ModelStatus, L6ReadOnlySnapshot, PlaceholderL6ModelPort,
+    L6_PLACEHOLDER_MODEL_VERSION, L6_PROTOCOL_VERSION, L6_SNAPSHOT_SCHEMA_VERSION,
+};
 pub use learning::{
     pack_key, LearningApplication, LearningEntryState, LearningError, LearningFallback,
     LearningFeedback, LearningHint, LearningLedger, LearningRateProfile, LearningSnapshot,
