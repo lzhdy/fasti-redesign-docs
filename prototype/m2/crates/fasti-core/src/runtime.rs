@@ -85,8 +85,8 @@ use crate::learning::{
     FAST_ALPHA_BP, SLOW_ALPHA_BP,
 };
 use crate::learning_store::{
-    InMemoryLearningStore, LearningDisposition, LearningDispositionReason,
-    LearningDispositionStatus, LearningStorePort,
+    InMemoryLearningStore, LearningCompactionHealth, LearningDisposition,
+    LearningDispositionReason, LearningDispositionStatus, LearningStorePort,
 };
 use crate::memory::{MemoryHistory, MemoryKind, MemoryRecord, MemoryWriteRequest};
 use crate::motivation::{
@@ -322,6 +322,8 @@ pub struct RuntimeStats {
     pub learning_candidate_aborts: u64,
     /// 候选无法自动处置（已压缩进条目镜像）、需显式重写快照的次数。
     pub learning_candidate_manual_required: u64,
+    /// 学习 journal 达硬上界后拒绝追加的次数（fail-closed，不静默丢弃）。
+    pub learning_journal_bound_rejections: u64,
     pub self_model_faults: u64,
     pub other_model_faults: u64,
     pub social_mirror_faults: u64,
@@ -4799,6 +4801,15 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             }
             Err(error) => {
                 self.stats.learning_store_failures += 1;
+                if error == PortError::Capacity
+                    && self
+                        .learning_store
+                        .learning_compaction_health()
+                        .at_hard_bound
+                {
+                    // journal 达硬上界：拒绝追加是 fail-closed 的有意取舍，不是静默丢弃。
+                    self.stats.learning_journal_bound_rejections += 1;
+                }
                 self.record_learning_fault(error, update.outcome_id);
                 return true;
             }
@@ -5307,6 +5318,12 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
                 Err(error)
             }
         }
+    }
+
+    /// 只读：学习 journal 压缩健康度（行数、失败计数、连续失败次数、最近失败原因 code、
+    /// 是否达硬上界）。全部为纯数值；不写任何状态。
+    pub fn learning_compaction_health(&self) -> LearningCompactionHealth {
+        self.learning_store.learning_compaction_health()
     }
 
     fn record_learning_fault(&mut self, error: PortError, record_id: u64) {

@@ -166,8 +166,9 @@ pub use learning::{
     LearningUpdate, DEFAULT_LEARNING_CAPACITY,
 };
 pub use learning_store::{
-    FileLearningStore, InMemoryLearningStore, LearningDisposition, LearningDispositionReason,
-    LearningDispositionStatus, LearningStorePort, COMPACT_JOURNAL_LINES, MAX_LEARNING_DISPOSITIONS,
+    FileLearningStore, InMemoryLearningStore, LearningCompactionHealth, LearningDisposition,
+    LearningDispositionReason, LearningDispositionStatus, LearningStorePort, COMPACT_JOURNAL_LINES,
+    MAX_LEARNING_DISPOSITIONS, MAX_LEARNING_JOURNAL_LINES,
 };
 pub use memory::{MemoryHistory, MemoryKind, MemoryRecord, MemoryRestoreError, MemoryWriteRequest};
 pub use motivation::{

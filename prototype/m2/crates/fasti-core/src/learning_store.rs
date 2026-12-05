@@ -17,6 +17,13 @@
 //! 只把水位推进到该编号，原 `U` 行保留供审计；`ManualRequired` 表示候选已压缩进条目镜像、
 //! 效果无法撤销，需显式重写快照。`C` 行跨压缩保留。**新文件对旧二进制 fail-closed**
 //! （旧加载器把未知前缀判为 `Corrupted`），与 M43.5 同向，不提供向前兼容升级路径。
+//!
+//! 压缩可观测与硬上界（M39.3）：压缩失败**不回滚本次追加**（否则重试会重复写 `U` 行
+//! 导致回放 `Corrupted`），只累加失败计数、保留高水位并在下次追加再次尝试。失败计数、
+//! 连续失败次数与最近失败原因 code 经 [`LearningCompactionHealth`] 只读透出，不写入文件、
+//! 不新增行类型，因此**不改变文件格式**、不新增旧二进制不兼容面。journal 行数达到
+//! [`MAX_LEARNING_JOURNAL_LINES`] 时先给一次压缩恢复机会，仍达界则**拒绝新追加**
+//! （fail-closed，不静默丢弃、不无限增长）；上界按文件实际 `U` 行数判定，重启不能绕过。
 
 use std::collections::BTreeSet;
 use std::fs::OpenOptions;
@@ -37,8 +44,30 @@ const LEARNING_HEADER: &str = "FASTI-LEARNING-V1";
 const GOAL_NONE_CODE: u16 = 7;
 /// 追加日志行数阈值：达到后压缩为条目镜像。
 pub const COMPACT_JOURNAL_LINES: usize = 1_024;
+/// 未压缩 `U` 行数硬上界：达到后拒绝新追加（fail-closed，不静默丢弃、不无限增长）。
+///
+/// 取 `4 * COMPACT_JOURNAL_LINES`：正常稳态 journal 不超过阈值，硬上界为瞬时磁盘故障
+/// （只读挂载、空间不足、权限抖动）留出 3 072 次连续压缩重试机会，同时把 `learning.fasti`
+/// 的追加历史上界钉在约 4 096 行（数百 KB 量级）。触发即拒绝追加并记 fault，而不是
+/// 静默丢弃：学习账本是决策依据，静默丢弃会让「可重放」失真。
+pub const MAX_LEARNING_JOURNAL_LINES: usize = 4 * COMPACT_JOURNAL_LINES;
 /// 候选处置记录条数硬上界：达到后拒绝追加（fail-closed，不静默丢弃审计记录）。
 pub const MAX_LEARNING_DISPOSITIONS: usize = 64;
+
+/// 压缩健康度只读视图：全部为纯数值，不含自然语言原文。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LearningCompactionHealth {
+    /// 当前未压缩的 `U` 行数（文件内实际行数，重启后按文件重算）。
+    pub journal_lines: u64,
+    /// 本实例累计压缩失败次数。
+    pub compaction_failures: u64,
+    /// 连续压缩失败次数；压缩成功后清零。
+    pub consecutive_compaction_failures: u64,
+    /// 最近一次压缩失败的端口错误 code；0 表示尚未失败。
+    pub last_failure_code: u64,
+    /// journal 行数是否已达 [`MAX_LEARNING_JOURNAL_LINES`]（达界后拒绝新追加）。
+    pub at_hard_bound: bool,
+}
 
 /// 候选更新落盘后的处置状态。只保存枚举 code，不含自然语言原文。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +187,12 @@ pub trait LearningStorePort {
     fn learning_dispositions(&self) -> Vec<LearningDisposition> {
         Vec::new()
     }
+
+    /// 只读：压缩健康度（journal 行数、失败计数、连续失败次数、最近失败原因 code、
+    /// 是否达硬上界）。默认实现表示端口不维护压缩状态。
+    fn learning_compaction_health(&self) -> LearningCompactionHealth {
+        LearningCompactionHealth::default()
+    }
 }
 
 /// 纯内存学习存储，用于测试与无持久化部署。
@@ -254,6 +289,14 @@ impl LearningStorePort for InMemoryLearningStore {
     fn learning_dispositions(&self) -> Vec<LearningDisposition> {
         self.dispositions.clone()
     }
+
+    fn learning_compaction_health(&self) -> LearningCompactionHealth {
+        // 内存实现的折叠不会失败，journal 长度因此永不超过阈值。
+        LearningCompactionHealth {
+            journal_lines: self.journal.len() as u64,
+            ..LearningCompactionHealth::default()
+        }
+    }
 }
 
 impl InMemoryLearningStore {
@@ -284,6 +327,12 @@ pub struct FileLearningStore {
     /// 自上次压缩以来追加的 `U` 行编号：中止候选时据此判断效果是否仍可撤销。
     journal_ids: BTreeSet<u64>,
     dispositions: Vec<LearningDisposition>,
+    /// 本实例累计压缩失败次数（只读透出，不写入文件）。
+    compaction_failures: u64,
+    /// 连续压缩失败次数；压缩成功后清零。
+    consecutive_compaction_failures: u64,
+    /// 最近一次压缩失败的端口错误 code；0 表示尚未失败。
+    last_compaction_failure_code: u64,
     #[cfg(test)]
     fail_compact: bool,
 }
@@ -297,6 +346,9 @@ impl FileLearningStore {
             journal_lines: 0,
             journal_ids: BTreeSet::new(),
             dispositions: Vec::new(),
+            compaction_failures: 0,
+            consecutive_compaction_failures: 0,
+            last_compaction_failure_code: 0,
             #[cfg(test)]
             fail_compact: false,
         };
@@ -395,6 +447,36 @@ impl FileLearningStore {
             serialize_snapshot(snapshot, &self.dispositions).as_bytes(),
         )
     }
+
+    /// 达到阈值时尝试压缩为条目镜像。
+    ///
+    /// 失败**不回滚本次追加**（`U` 行已落盘并 sync，回滚会让重试重复写 `U` 行导致回放
+    /// `Corrupted`），只累加失败计数并保留高水位，下次追加再次尝试。成功则清零 journal
+    /// 与连续失败计数。
+    fn attempt_compaction(&mut self) {
+        if self.journal_lines < COMPACT_JOURNAL_LINES {
+            return;
+        }
+        let result = match self.snapshot.as_ref() {
+            Some(snapshot) => self.compact(snapshot),
+            None => return,
+        };
+        match result {
+            Ok(()) => {
+                self.journal_lines = 0;
+                self.journal_ids.clear();
+                self.consecutive_compaction_failures = 0;
+            }
+            Err(error) => self.record_compaction_failure(error),
+        }
+    }
+
+    fn record_compaction_failure(&mut self, error: PortError) {
+        self.compaction_failures = self.compaction_failures.saturating_add(1);
+        self.consecutive_compaction_failures =
+            self.consecutive_compaction_failures.saturating_add(1);
+        self.last_compaction_failure_code = error.code();
+    }
 }
 
 impl LearningStorePort for FileLearningStore {
@@ -415,6 +497,14 @@ impl LearningStorePort for FileLearningStore {
         if !apply_update(&mut candidate, update)? {
             return Ok(false);
         }
+        // 硬上界：先给一次压缩恢复机会（磁盘可能已恢复），仍达界则拒绝追加。
+        // 幂等回放（重复编号）不受上界影响：它不写任何行。
+        if self.journal_lines >= MAX_LEARNING_JOURNAL_LINES {
+            self.attempt_compaction();
+            if self.journal_lines >= MAX_LEARNING_JOURNAL_LINES {
+                return Err(PortError::Capacity);
+            }
+        }
         let mut line = String::from("U,");
         append_update_fields(&mut line, update);
         line.push('\n');
@@ -423,26 +513,20 @@ impl LearningStorePort for FileLearningStore {
         self.snapshot = Some(candidate);
         self.journal_lines += 1;
         self.journal_ids.insert(update.outcome_id);
-        if self.journal_lines >= COMPACT_JOURNAL_LINES {
-            // Best-effort 压缩：失败时保留高水位 journal_lines，下次追加再次尝试，
-            // 不在此处返回 Err（否则重试会重复写 U 行导致回放 Corrupted）。
-            if self
-                .compact(self.snapshot.as_ref().expect("snapshot just committed"))
-                .is_ok()
-            {
-                self.journal_lines = 0;
-                self.journal_ids.clear();
-            }
-        }
+        self.attempt_compaction();
         Ok(true)
     }
 
     fn replace_learning_snapshot(&mut self, snapshot: &LearningSnapshot) -> Result<(), PortError> {
         validate_snapshot(snapshot)?;
-        self.compact(snapshot)?;
+        if let Err(error) = self.compact(snapshot) {
+            self.record_compaction_failure(error);
+            return Err(error);
+        }
         self.snapshot = Some(snapshot.clone());
         self.journal_lines = 0;
         self.journal_ids.clear();
+        self.consecutive_compaction_failures = 0;
         Ok(())
     }
 
@@ -477,9 +561,17 @@ impl LearningStorePort for FileLearningStore {
     fn learning_dispositions(&self) -> Vec<LearningDisposition> {
         self.dispositions.clone()
     }
-}
 
-/// 把更新应用到候选快照；返回 `false` 表示重复（不写盘、不计数）。
+    fn learning_compaction_health(&self) -> LearningCompactionHealth {
+        LearningCompactionHealth {
+            journal_lines: self.journal_lines as u64,
+            compaction_failures: self.compaction_failures,
+            consecutive_compaction_failures: self.consecutive_compaction_failures,
+            last_failure_code: self.last_compaction_failure_code,
+            at_hard_bound: self.journal_lines >= MAX_LEARNING_JOURNAL_LINES,
+        }
+    }
+}
 fn apply_update(
     snapshot: &mut LearningSnapshot,
     update: &LearningUpdate,
@@ -1654,6 +1746,165 @@ mod tests {
             FileLearningStore::new(&path).err(),
             Some(PortError::Corrupted)
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn sustained_compaction_failure_counts_up_and_stops_at_the_hard_bound() {
+        let path = temp_path("learning-hard-bound");
+        let mut store = FileLearningStore::new(&path).unwrap();
+        store.fail_compact = true;
+        for id in 1..=MAX_LEARNING_JOURNAL_LINES as u64 {
+            assert!(store.append_learning_update(&build_update(id)).unwrap());
+        }
+        // 每个超阈值追加都重试一次压缩并失败：计数递增、原因 code 只读可见。
+        let expected_failures = (MAX_LEARNING_JOURNAL_LINES - COMPACT_JOURNAL_LINES + 1) as u64;
+        let health = store.learning_compaction_health();
+        assert_eq!(health.journal_lines, MAX_LEARNING_JOURNAL_LINES as u64);
+        assert!(health.at_hard_bound);
+        assert_eq!(health.compaction_failures, expected_failures);
+        assert_eq!(health.consecutive_compaction_failures, expected_failures);
+        assert_eq!(health.last_failure_code, PortError::Io.code());
+
+        // 达界后拒绝追加：fail-closed，不写第二个 U 行、不推进水位。
+        let next = MAX_LEARNING_JOURNAL_LINES as u64 + 1;
+        assert_eq!(
+            store.append_learning_update(&build_update(next)).err(),
+            Some(PortError::Capacity)
+        );
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            raw.lines().filter(|line| line.starts_with("U,")).count(),
+            MAX_LEARNING_JOURNAL_LINES,
+            "拒绝路径不得写出第二个 U 行"
+        );
+        assert_eq!(
+            store.snapshot().unwrap().last_outcome_id,
+            MAX_LEARNING_JOURNAL_LINES as u64
+        );
+        // 恢复机会已用掉一次：计数继续递增，journal 仍被上界钉住。
+        let health = store.learning_compaction_health();
+        assert_eq!(health.compaction_failures, expected_failures + 1);
+        assert_eq!(health.journal_lines, MAX_LEARNING_JOURNAL_LINES as u64);
+
+        // 幂等回放不受上界影响：重复编号不写任何行。
+        assert!(!store.append_learning_update(&build_update(1)).unwrap());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn hard_bound_recovers_on_the_next_append_after_the_disk_heals() {
+        let path = temp_path("learning-hard-bound-heal");
+        let mut store = FileLearningStore::new(&path).unwrap();
+        store.fail_compact = true;
+        for id in 1..=MAX_LEARNING_JOURNAL_LINES as u64 {
+            assert!(store.append_learning_update(&build_update(id)).unwrap());
+        }
+        assert!(store.learning_compaction_health().at_hard_bound);
+
+        // 磁盘恢复：达界时先给一次压缩机会，压缩成功后追加照常进行（上界不是死锁）。
+        store.fail_compact = false;
+        let next = MAX_LEARNING_JOURNAL_LINES as u64 + 1;
+        assert!(store.append_learning_update(&build_update(next)).unwrap());
+        let health = store.learning_compaction_health();
+        assert_eq!(health.journal_lines, 1, "压缩成功清空 journal");
+        assert!(!health.at_hard_bound);
+        assert_eq!(health.consecutive_compaction_failures, 0, "连续失败清零");
+        assert!(health.compaction_failures > 0, "历史失败计数保留");
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(raw.lines().filter(|line| line.starts_with("U,")).count(), 1);
+        assert_eq!(store.snapshot().unwrap().last_outcome_id, next);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_hard_bound_survives_a_reopen() {
+        let path = temp_path("learning-hard-bound-reopen");
+        {
+            let mut store = FileLearningStore::new(&path).unwrap();
+            store.fail_compact = true;
+            for id in 1..=MAX_LEARNING_JOURNAL_LINES as u64 {
+                assert!(store.append_learning_update(&build_update(id)).unwrap());
+            }
+        }
+        // 重启后按文件实际 U 行数重算：磁盘仍坏时上界不能靠重启绕过。
+        let mut reopened = FileLearningStore::new(&path).unwrap();
+        let health = reopened.learning_compaction_health();
+        assert_eq!(health.journal_lines, MAX_LEARNING_JOURNAL_LINES as u64);
+        assert!(health.at_hard_bound);
+        assert_eq!(
+            health.compaction_failures, 0,
+            "失败计数是本实例的，不跨重启"
+        );
+        reopened.fail_compact = true;
+        assert_eq!(
+            reopened
+                .append_learning_update(&build_update(MAX_LEARNING_JOURNAL_LINES as u64 + 1))
+                .err(),
+            Some(PortError::Capacity)
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn snapshot_replace_failure_is_counted_and_cleared_on_success() {
+        let path = temp_path("learning-replace-fail");
+        let mut store = FileLearningStore::new(&path).unwrap();
+        store.append_learning_update(&build_update(1)).unwrap();
+        let snapshot = store.snapshot().unwrap().clone();
+
+        store.fail_compact = true;
+        assert_eq!(
+            store.replace_learning_snapshot(&snapshot).err(),
+            Some(PortError::Io)
+        );
+        let health = store.learning_compaction_health();
+        assert_eq!(health.compaction_failures, 1);
+        assert_eq!(health.consecutive_compaction_failures, 1);
+        assert_eq!(health.last_failure_code, PortError::Io.code());
+        assert_eq!(health.journal_lines, 1, "替换失败不丢已追加的 journal 计数");
+
+        store.fail_compact = false;
+        store.replace_learning_snapshot(&snapshot).unwrap();
+        let health = store.learning_compaction_health();
+        assert_eq!(health.compaction_failures, 1, "累计计数不清零");
+        assert_eq!(health.consecutive_compaction_failures, 0, "连续失败清零");
+        assert_eq!(health.journal_lines, 0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn in_memory_health_reports_the_journal_without_failures() {
+        let mut store = InMemoryLearningStore::new();
+        store.append_learning_update(&build_update(1)).unwrap();
+        store.append_learning_update(&build_update(2)).unwrap();
+        let health = store.learning_compaction_health();
+        assert_eq!(health.journal_lines, 2);
+        assert_eq!(health.compaction_failures, 0);
+        assert_eq!(health.consecutive_compaction_failures, 0);
+        assert_eq!(health.last_failure_code, 0);
+        assert!(!health.at_hard_bound);
+    }
+
+    #[test]
+    fn compaction_health_adds_no_line_type_to_the_file() {
+        // 可观测性只走只读健康度与计数，不新增行类型：文件格式与旧二进制兼容面不变。
+        let path = temp_path("learning-health-format");
+        let mut store = FileLearningStore::new(&path).unwrap();
+        store.fail_compact = true;
+        for id in 1..=COMPACT_JOURNAL_LINES as u64 + 1 {
+            assert!(store.append_learning_update(&build_update(id)).unwrap());
+        }
+        assert!(store.learning_compaction_health().compaction_failures > 0);
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.lines().next().unwrap().starts_with(LEARNING_HEADER));
+        for line in raw.lines().skip(1) {
+            let prefix = line.split(',').next().unwrap();
+            assert!(
+                matches!(prefix, "E" | "U" | "C"),
+                "压缩健康度不得引入新行类型：{prefix}"
+            );
+        }
         let _ = std::fs::remove_file(&path);
     }
 }
