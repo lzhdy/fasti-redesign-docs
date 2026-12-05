@@ -182,3 +182,45 @@ M36 做了「记住某个他者做过什么」，M37 做了「别人对我的评
 ## 10. 子工单拍板记录（随实现回写）
 
 （待 M44.2 起逐轮回写；格式沿用 M39 §10：拍板项 + 利弊 + 门禁数值 + 证据位置。）
+
+### 10.1 M44.2 关系衰减节奏显式化
+
+**改动**：`crates/fasti-core/src/other_model.rs` 的 `advance` 由「每次调用减一步」改为「按完整陈旧周期计次」，并在 `crates/fasti-core/src/lib.rs` 再导出新增常量。
+
+**拍板项**
+
+1. **周期长度 `OTHER_DECAY_PERIOD_NS = 60_000_000_000`（60 s）是拍板值，不是推导值**。依据：与 autonomy 进度窗口同量级；关系权重 10 000 bp 需 20 个周期（20 分钟无新证据）归零，置信度下限 1 000 bp 需 2 个周期触底。
+   - 利：衰减只取决于逻辑时钟刻度，与 `advance` 调用频率解耦；可重放、可审计（同一 `now_ns` 序列必得同一结果）。
+   - 弊：数值是人为选定的，没有外部实证支撑；若后续要按真实交互节奏标定，需另立工单重推导，不在本轮暗改。
+2. **用 per-identity `decay_periods_applied: u64` 做幂等**，只补齐新增周期（`delta = age / PERIOD − applied`），避免同一段时长被重复扣减。
+   - 利：把「推进频率」从语义里彻底移除；`advance` 任意次调用结果一致。
+   - 弊：多一个内存字段；不持久化（与「衰减不跨会话」一致），重启后按证据计数重算。
+3. **不足一个完整周期只置 `Stale`、不动数值**。`age > OTHER_STALE_AFTER_NS` 的状态标记语义与 `Countered` 不被覆盖的语义**完全不变**，只把数值衰减改为周期计次。
+4. **新证据到达（`record_behavior` / `record_counter`）时 `decay_periods_applied` 清零**，与「权重按证据计数重算」同步；`rebuild` 初始化为 0，衰减不跨会话。
+5. **溢出防护**：`u32::try_from(delta).unwrap_or(u32::MAX)` → `saturating_mul(500)` → `.min(u16::MAX as u32) as u16`，极端大周期数不会 panic、不会回绕。
+6. **不改历史工单**：M36 工单 §「固定步长衰减」与 README 的旧口径留到 M44.6 文档矩阵统一对齐；M36 工单「后续如微调必须沿用逻辑时钟刻度」的要求本轮仍然满足（仍基于 ns 逻辑时钟、确定性、有界、无 wall-clock 依赖）。
+
+**门禁实跑**（提交 `6fad796` 之前，本地全绿）
+
+- `cargo fmt --all -- --check` 通过；`cargo check --workspace --all-targets` 通过、0 warning。
+- `cargo test --workspace --no-fail-fast -- --test-threads=1`：**710 passed / 0 failed / 0 ignored**（48 个 `test result: ok` 块），fasti-core lib **412 passed**（基线 705 / 407，净增 5 项新单测）。
+- `bash scripts/ci-smoke.sh`：`passed=true`、trace hash `10618009838705198424` **未漂移**（本轮无他者事件注入，衰减语义变更不触及 trace 基线）。
+- `git diff --check` 通过。日志：`/tmp/m442_gates.log`、`/tmp/m442_fmt.log`、`/tmp/m442_check.log`、`/tmp/m442_test_full.log`、`/tmp/m442_smoke.log`。
+
+**新增/更新单测（`other_model.rs` 模块内，共 11 项）**
+
+| 用例 | 断言要点 |
+| --- | --- |
+| `stale_identity_decays_without_dropping_evidence_references`（更新） | 推进整一个周期后：Stale、置信度 1 000、权重 0、证据引用仍 1 条 |
+| `advance_below_one_decay_period_marks_stale_without_decaying`（新） | 只越过陈旧阈值：置 Stale，置信度 1 500 / 权重 500 不动 |
+| `repeated_advance_within_same_period_does_not_double_decay`（新） | 同周期重复推进不重复扣减；跨到第 3 周期只补 2 步 |
+| `new_evidence_resets_decay_progress`（新） | 新证据后权重满血重算、周期计数清零；重算后整一周期只扣一步 |
+| `countered_hypothesis_keeps_status_but_still_decays`（新） | `Countered` 状态不被 `Stale` 覆盖，置信度仍按周期衰减 |
+| `rebuild_restores_full_weight_and_resets_decay_progress`（新） | 重建给满权重、衰减进度为 0；重建后整一周期只扣一步 |
+
+**远端 CI 证据**
+
+- 代码提交 `6fad796434b841e8fdb394b0a4c99b21a6c31a5f` → CI run `47484110166`（`CI`，`.github/workflows/ci.yml`）conclusion=**success**，job `Linux PR deterministic gate` success，`headSha` 与本地完整 SHA 一致。
+- 本轮未触发 Release Gate（`release-gate.yml` 为 `workflow_dispatch` + `schedule`）。
+
+**回滚**：单提交 revert（`6fad796`）；纯内存逻辑、无持久化副作用，revert 后 M36 既有语义与 705 基线立即恢复。
