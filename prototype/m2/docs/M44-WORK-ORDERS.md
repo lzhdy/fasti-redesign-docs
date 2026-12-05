@@ -172,6 +172,12 @@ M36 做了「记住某个他者做过什么」，M37 做了「别人对我的评
 - 工具链：Rust 1.100.1（`export PATH=/home/user/.cargo/bin:$PATH`）；**本机无 cargo-clippy 组件**。
 - M44.1 本轮门禁实跑（纯文档改动，数值与 M39.7 一致）：`cargo fmt --all -- --check` 通过；`cargo check --workspace --all-targets` 通过、0 warning；`cargo test --workspace --no-fail-fast -- --test-threads=1` **705 passed / 0 failed / 0 ignored**（48 个 `test result: ok` 块），fasti-core lib 407 passed；`bash scripts/ci-smoke.sh` `passed=true`、trace hash `10618009838705198424` 未漂移；`git diff --check` 通过。日志：`/tmp/m441_gates.log`、`/tmp/m441_fmt.log`、`/tmp/m441_check.log`、`/tmp/m441_test_full.log`、`/tmp/m441_smoke.log`。
 - M44.1 远端 CI：本工单提交 `d81b71b` → CI run `47480659816`（`CI`，`.github/workflows/ci.yml`）conclusion=success，`headSha` 与本地完整 SHA 一致。本工单为纯文档改动，未触发 Release Gate。
+- M44.1 证据回写提交 `7c17435` → CI run `47481053875`：**attempt 1 失败、attempt 2 成功**。
+  - attempt 1 失败定位：`Linux PR deterministic gate` 的 `Run deterministic workspace tests` 步骤，失败用例 `tick_benchmarks_remain_within_l2_l3_budgets`，断言 `report.regulation_tick.p99_ns < 100_000_000`（`crates/fasti-autonomy/tests/autonomy_tests.rs:213`）。
+  - 与本轮改动无因果关系：该提交 `git show --stat` 仅 1 行 markdown（`prototype/m2/docs/M44-WORK-ORDERS.md`）；本轮本地全量门禁 705 passed（含 `autonomy_tests` 9 项）全绿。
+  - 该断言是 wall-clock 预算，M39 收口记录已把它列为遗留（CI wall-clock 抖动只记录未硬化）。
+  - attempt 2（`gh run rerun 47481053875`）conclusion=success。
+- 拍板（因上述失败而新增）：**「CI wall-clock p99 抖动硬化」独立小工单排在 M44.2 之前执行**，不并入 M44 关系口径。理由：它现在会阻塞任意一轮（含纯文档提交）的远端 CI 核验，继续拖会让每轮门禁都依赖重跑。利：先止血。弊：M44.2 顺延一轮。
 
 ## 10. 子工单拍板记录（随实现回写）
 
