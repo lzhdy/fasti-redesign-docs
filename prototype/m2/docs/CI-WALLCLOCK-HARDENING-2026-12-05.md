@@ -84,7 +84,8 @@ M44.1 那一轮，一个只改了 1 行 markdown 的提交在远端 CI 变红了
   日志：`/tmp/cih_gates.log`、`/tmp/cih_fmt.log`、`/tmp/cih_check.log`、`/tmp/cih_test_full.log`、`/tmp/cih_smoke.log`。
 - 重试路径验证（临时把两个预算常量压到 0，随后从 `/tmp/autonomy_tests.rs.bak` 还原并 `git diff --stat` 复核）：
   三次尝试全部执行（25.22 s），失败信息打印三次 p50/p99/max，测试按预期 FAILED；还原后快路径 8.69 s 通过。
-- 远端 CI 证据见本节末尾回写（提交后回写；回写前不在别处声明本工单远端 CI success）。
+- 远端 CI：本工单提交 `99aad7d` → CI run `47482736850`（`CI`，`.github/workflows/ci.yml`）conclusion=success，
+  `headSha` 与本地完整 SHA 一致，**首次尝试即通过**（未触发重跑）。本工单只改测试文件与文档，未触发 Release Gate。
 
 ## 8. 未成立项与后续
 
