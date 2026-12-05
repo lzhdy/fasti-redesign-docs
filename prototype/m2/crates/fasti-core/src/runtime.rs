@@ -60,6 +60,7 @@ use crate::identity_ownership::{
     IdentityTransitionRequest, IdentityValueKind, IdentityValueRecord,
     IdentityValueRegistrationRequest, IdentityValueStatus,
 };
+use crate::identity_scope_jump::{evaluate_identity_scope_jump, IdentityScopeJump};
 use crate::l6_coordinator::{
     L6CallBudget, L6CallDecision, L6CallReport, L6CircuitState, L6DegradationPosture,
     L6RuntimeCoordinator, L6RuntimeStats,
@@ -98,7 +99,9 @@ use crate::neural::{
     NeuralDeliveryReport, NeuralPlane, NeuralPlaneSnapshot, NeuralReflexDecision,
     NeuralReflexRequest,
 };
-use crate::other_model::{OtherModel, OtherModelSnapshot};
+use crate::other_model::{
+    other_relation_key, OtherModel, OtherModelSnapshot, OtherRelationshipRef,
+};
 use crate::other_recovery::{evaluate_other_recovery, OtherRecoveryReport};
 use crate::port_contracts::NeuralSignal;
 use crate::ports::{
@@ -339,6 +342,12 @@ pub struct RuntimeStats {
     pub other_recovery_invalid_records: u64,
     /// M44.3：最近一次恢复全部 entry 的封闭原因码并集（快照，非累积）。
     pub other_recovery_reason_union: u32,
+    /// M44.4：身份 scope 重建边界评估次数（累积）。
+    pub identity_scope_boundaries: u64,
+    /// M44.4：观察到身份 scope 跳变的边界次数（累积）。
+    pub identity_scope_jumps: u64,
+    /// M44.4：全部边界的封闭原因码并集（累积按位或）。
+    pub identity_scope_reason_union: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -418,6 +427,8 @@ pub struct Runtime<
     other_model: OtherModel,
     /// M44.3：最近一次关系恢复差异只读报告（不持久化、不发审计事件）。
     other_recovery: OtherRecoveryReport,
+    /// M44.4：最近一次身份 scope 跳变只读报告（不持久化、不发审计事件）。
+    identity_scope_jump: IdentityScopeJump,
     social_mirror: SocialMirrorModel,
     l6_model: M,
     l6: L6RuntimeCoordinator,
@@ -589,6 +600,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort>
             self_model: SelfModel::new(),
             other_model: OtherModel::new(),
             other_recovery: OtherRecoveryReport::default(),
+            identity_scope_jump: IdentityScopeJump::default(),
             social_mirror: SocialMirrorModel::new(),
             l6_model: PlaceholderL6ModelPort::new(),
             l6: L6RuntimeCoordinator::new(),
@@ -661,6 +673,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             self_model,
             other_model,
             other_recovery,
+            identity_scope_jump,
             social_mirror,
             l6_model: _,
             l6,
@@ -705,6 +718,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             self_model,
             other_model,
             other_recovery,
+            identity_scope_jump,
             social_mirror,
             l6_model,
             l6,
@@ -821,6 +835,22 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
     /// M44.3：最近一次关系恢复差异只读报告。纯数值与封闭原因码，不含自然语言原文。
     pub fn other_recovery_report(&self) -> &OtherRecoveryReport {
         &self.other_recovery
+    }
+
+    /// M44.4：最近一次身份 scope 跳变只读报告。纯数值与封闭原因码，不含自然语言原文。
+    pub fn identity_scope_jump_report(&self) -> &IdentityScopeJump {
+        &self.identity_scope_jump
+    }
+
+    /// M44.4：按当前交互对象作用域化的关系引用。只有传入「当前 tick 确有该他者事件」的
+    /// `relation_key` 时才返回引用；`None`（无当前他者事件）或未知 key 一律返回 `None`
+    /// （中性）。不再提供「全局最近他者」，避免历史他者影响与当前对象无关的决策。
+    pub fn scoped_other_relationship(
+        &self,
+        current_other_relation_key: Option<u64>,
+    ) -> Option<OtherRelationshipRef> {
+        current_other_relation_key
+            .and_then(|relation_key| self.other_model.relationship_ref(relation_key))
     }
 
     pub fn query_other_model(&mut self, query_key: u64) -> OtherModelSnapshot {
@@ -3656,12 +3686,47 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
     }
 
     fn rebuild_social_mirror(&mut self) {
+        // M44.4：重建边界处只读观测身份 scope 跳变。边界前后各取一次派生 scope，两端都在
+        // 本进程内可得；不做社会镜映持久化、不发审计事件、不改任何状态文件。
+        let scope_before = self.identity_decision_scope();
         let continuity = self
             .self_model
             .snapshot()
             .continuity_version
             .max(self.other_model.snapshot().continuity_version);
         self.social_mirror.rebuild(continuity);
+        let scope_after = self.identity_decision_scope();
+        let (stable_values, suppressed_values) = self.identity_scope_value_counts(scope_after);
+        let jump = evaluate_identity_scope_jump(
+            scope_before,
+            scope_after,
+            stable_values,
+            suppressed_values,
+        );
+        self.stats.identity_scope_boundaries =
+            self.stats.identity_scope_boundaries.saturating_add(1);
+        if jump.jumped {
+            self.stats.identity_scope_jumps = self.stats.identity_scope_jumps.saturating_add(1);
+        }
+        self.stats.identity_scope_reason_union |= jump.reason_mask;
+        self.identity_scope_jump = jump;
+    }
+
+    /// M44.4 只读计数：稳定认领价值条数，以及其中 `current_scope` 与给定决策 scope 不匹配
+    /// （因而按既有提示规则必然中性）的条数。纯计数，不改注册表、不发审计事件。
+    fn identity_scope_value_counts(&self, scope: IdentityScopeCode) -> (u32, u32) {
+        let mut stable_values = 0u32;
+        let mut suppressed_values = 0u32;
+        for record in self.identity.values() {
+            if record.current_status != IdentityValueStatus::StablyClaimed {
+                continue;
+            }
+            stable_values = stable_values.saturating_add(1);
+            if record.current_scope != scope {
+                suppressed_values = suppressed_values.saturating_add(1);
+            }
+        }
+        (stable_values, suppressed_values)
     }
 
     fn record_other_world_event(&mut self, event: Event, world_meta: Option<&WorldEnvelopeMeta>) {
@@ -3850,7 +3915,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
     }
 
     pub fn decide_now(&mut self) -> DecisionOutcome {
-        let context = self.decision_context(0, false);
+        let context = self.decision_context(0, false, None);
         let outcome = self.decision_engine.decide(context);
         self.record_decision_outcome(&outcome, 0);
         let witness = if outcome.disposition.is_effective() {
@@ -3866,7 +3931,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
         &mut self,
         options: Vec<crate::decision::ActionOption>,
     ) -> DecisionOutcome {
-        let context = self.decision_context(0, false);
+        let context = self.decision_context(0, false, None);
         let outcome = self.decision_engine.decide_options(options, context);
         self.record_decision_outcome(&outcome, 0);
         let witness = if outcome.disposition.is_effective() {
@@ -3889,7 +3954,12 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
         drives
     }
 
-    fn decision_context(&self, world_threat_bp: u16, novel_evidence: bool) -> DecisionContext {
+    fn decision_context(
+        &self,
+        world_threat_bp: u16,
+        novel_evidence: bool,
+        current_other_relation_key: Option<u64>,
+    ) -> DecisionContext {
         let drives = self.effective_drives();
         let mut active_goal: Option<Goal> = None;
         for goal in self
@@ -3954,7 +4024,9 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             state.energy_bp,
             state.maintenance_bp,
         );
-        let other_relationship = self.other_model.latest_relationship();
+        // M44.4：关系引用按当前交互对象作用域化——只有当前 tick 确有该他者事件时才提供，
+        // 否则中性（`None`）。不再使用「全局最近他者」。
+        let other_relationship = self.scoped_other_relationship(current_other_relation_key);
         let self_mirror = self.social_mirror.latest_context_ref();
         DecisionContext {
             now_ns: self.clock.now_ns(),
@@ -4662,7 +4734,10 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
                 ..episodic_request
             });
         }
-        if world_meta.is_some_and(|meta| meta.observer_role == WorldObserverRole::Other) {
+        if world_meta
+            .as_ref()
+            .is_some_and(|meta| meta.observer_role == WorldObserverRole::Other)
+        {
             let relation_key = event.payload.word(2);
             if relation_key != 0 {
                 self.commit_memory_write(MemoryWriteRequest {
@@ -4710,7 +4785,14 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
                 context_novel = false;
             }
         }
-        let context = self.decision_context(context_threat_bp, context_novel);
+        // M44.4：只有当前世界事件确实来自某个他者时，才把该他者的关系引用带进决策上下文；
+        // 环境/观察者事件与无 envelope 的事件一律中性。
+        let current_other_relation_key = world_meta.as_ref().and_then(|meta| {
+            (meta.observer_role == WorldObserverRole::Other && meta.observer_id != 0)
+                .then(|| other_relation_key(meta.observer_id, meta.observer_role.code()))
+        });
+        let context =
+            self.decision_context(context_threat_bp, context_novel, current_other_relation_key);
         let outcome = self.decision_engine.decide(context);
         self.record_decision_outcome(&outcome, event.id);
         if outcome.disposition.is_effective() {
@@ -6791,5 +6873,168 @@ mod tests {
         let mut second = identity_runtime(7);
         script(&mut second);
         assert_eq!(second.identity_decision_hint(scope), hint);
+    }
+
+    #[test]
+    fn decision_context_is_neutral_without_a_current_other_event() {
+        let mut runtime = Runtime::new(32, 256, 32);
+        runtime
+            .inject_world_envelope(WorldInputRequest::other(23, 0.0, 602, 77))
+            .expect("world envelope admitted");
+        runtime.pump();
+        assert_eq!(runtime.other_model_snapshot().identities.len(), 1);
+
+        // M44.4：历史里存在他者，但当前 tick 没有他者事件 → 关系引用必须中性。
+        assert!(runtime.scoped_other_relationship(None).is_none());
+        let context = runtime.decision_context(0, false, None);
+        assert!(context.other_relationship.is_none());
+    }
+
+    #[test]
+    fn decision_context_scopes_the_relationship_to_the_current_other() {
+        let mut runtime = Runtime::new(32, 256, 32);
+        for observer_id in [23u16, 24u16] {
+            runtime
+                .inject_world_envelope(WorldInputRequest::other(observer_id, 0.0, 602, 77))
+                .expect("world envelope admitted");
+            runtime.pump();
+        }
+        let key_a = other_relation_key(23, WorldObserverRole::Other.code());
+        let key_b = other_relation_key(24, WorldObserverRole::Other.code());
+        let key_unknown = other_relation_key(99, WorldObserverRole::Other.code());
+
+        let scoped_a = runtime
+            .decision_context(0, false, Some(key_a))
+            .other_relationship
+            .map(|relationship| relationship.relation_key);
+        assert_eq!(scoped_a, Some(key_a));
+
+        let scoped_b = runtime
+            .decision_context(0, false, Some(key_b))
+            .other_relationship
+            .map(|relationship| relationship.relation_key);
+        assert_eq!(scoped_b, Some(key_b));
+
+        // 当前事件来自尚未建模的他者：保持中性，不回落到任何历史他者。
+        assert!(runtime
+            .decision_context(0, false, Some(key_unknown))
+            .other_relationship
+            .is_none());
+        assert!(runtime
+            .scoped_other_relationship(Some(key_unknown))
+            .is_none());
+    }
+
+    #[test]
+    fn mirror_rebuild_boundary_reports_the_identity_scope_jump() {
+        let mut runtime = Runtime::new(32, 256, 32);
+        let mut last_event_id = 0;
+        for index in 0..7u16 {
+            let event = runtime
+                .inject_world_envelope(WorldInputRequest::other(
+                    23,
+                    0.0,
+                    u64::from(600 + index),
+                    77 + u32::from(index),
+                ))
+                .expect("world envelope admitted");
+            runtime.pump();
+            last_event_id = event.id;
+        }
+        assert!(runtime.record_other_counter(23, 608, last_event_id));
+        assert!(runtime.record_social_mirror(
+            23,
+            crate::social_mirror::MirrorTargetArea::CapabilityReference.code(),
+            21,
+            700,
+            250,
+            u64::from(last_event_id),
+            last_event_id,
+        ));
+        assert_eq!(
+            runtime.identity_decision_scope(),
+            crate::identity_ownership::IdentityScopeCode::SocialContext
+        );
+        let before = runtime.stats();
+
+        runtime.rebuild_social_mirror();
+
+        assert_eq!(
+            runtime.identity_decision_scope(),
+            crate::identity_ownership::IdentityScopeCode::Unspecified
+        );
+        let jump = *runtime.identity_scope_jump_report();
+        assert!(jump.jumped);
+        assert_eq!(
+            jump.from_code,
+            crate::identity_ownership::IdentityScopeCode::SocialContext.code()
+        );
+        assert_eq!(
+            jump.to_code,
+            crate::identity_ownership::IdentityScopeCode::Unspecified.code()
+        );
+        assert_ne!(
+            jump.reason_mask & crate::identity_scope_jump::IDENTITY_SCOPE_MIRROR_REBUILD_CLEARED,
+            0
+        );
+        assert_ne!(
+            jump.reason_mask & crate::identity_scope_jump::IDENTITY_SCOPE_MIRROR_NOT_PERSISTED,
+            0
+        );
+        assert_ne!(
+            jump.reason_mask & crate::identity_scope_jump::IDENTITY_SCOPE_SANDBOX_NOT_PERSISTED,
+            0
+        );
+        assert_eq!(
+            jump.reason_mask & crate::identity_scope_jump::IDENTITY_SCOPE_SANDBOX_CONFIG_CHANGED,
+            0
+        );
+
+        let after = runtime.stats();
+        assert_eq!(
+            after.identity_scope_boundaries,
+            before.identity_scope_boundaries + 1
+        );
+        assert_eq!(after.identity_scope_jumps, before.identity_scope_jumps + 1);
+        assert_ne!(
+            after.identity_scope_reason_union
+                & crate::identity_scope_jump::IDENTITY_SCOPE_MIRROR_REBUILD_CLEARED,
+            0
+        );
+        // 检测只读：重复读取报告不改变任何计数。
+        assert_eq!(*runtime.identity_scope_jump_report(), jump);
+        assert_eq!(
+            runtime.stats().identity_scope_boundaries,
+            after.identity_scope_boundaries
+        );
+    }
+
+    #[test]
+    fn rebuild_boundary_counts_stable_values_suppressed_by_the_new_scope() {
+        let mut runtime = identity_runtime(7);
+        claim_identity_with(
+            &mut runtime,
+            10,
+            crate::identity_ownership::IdentityValueKind::EvidenceIntegrity,
+            crate::identity_ownership::IdentityScopeCode::SocialContext,
+            7,
+            1_000_000_000,
+        );
+
+        runtime.rebuild_social_mirror();
+
+        let jump = *runtime.identity_scope_jump_report();
+        assert_eq!(
+            jump.to_code,
+            crate::identity_ownership::IdentityScopeCode::Unspecified.code()
+        );
+        assert_eq!(jump.stable_values, 1);
+        assert_eq!(jump.suppressed_values, 1);
+        assert_ne!(
+            jump.reason_mask & crate::identity_scope_jump::IDENTITY_SCOPE_VALUES_SUPPRESSED,
+            0
+        );
+        // 只读：注册表不被检测改动。
+        assert_eq!(runtime.identity_registry().len(), 1);
     }
 }

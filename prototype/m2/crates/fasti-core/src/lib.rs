@@ -13,6 +13,7 @@ pub mod goal_store;
 pub mod growth_registry;
 pub mod identity_narrative;
 pub mod identity_ownership;
+pub mod identity_scope_jump;
 pub mod l6_coordinator;
 pub mod l6_model;
 pub mod l6_proposal;
@@ -121,6 +122,12 @@ pub use identity_ownership::{
     MAX_IDENTITY_MIGRATION_REVIEWS, MAX_IDENTITY_NARRATIVE_VERSIONS,
     MAX_IDENTITY_RECEIPT_TEXT_BYTES, MAX_IDENTITY_VALUES, MAX_IDENTITY_VALUE_REFS_PER_NARRATIVE,
     MIN_IDENTITY_STABLE_SUPPORT_EVIDENCE,
+};
+pub use identity_scope_jump::{
+    evaluate_identity_scope_jump, IdentityScopeJump, IDENTITY_SCOPE_JUMP_REASONS,
+    IDENTITY_SCOPE_JUMP_REASON_SLOTS, IDENTITY_SCOPE_MIRROR_NOT_PERSISTED,
+    IDENTITY_SCOPE_MIRROR_REBUILD_CLEARED, IDENTITY_SCOPE_SANDBOX_CONFIG_CHANGED,
+    IDENTITY_SCOPE_SANDBOX_NOT_PERSISTED, IDENTITY_SCOPE_VALUES_SUPPRESSED,
 };
 pub use l6_coordinator::{
     L6CallBudget, L6CallDecision, L6CallReport, L6CircuitState, L6DegradationPosture,

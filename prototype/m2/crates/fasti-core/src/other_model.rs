@@ -486,13 +486,9 @@ impl OtherModel {
         Some(Self::relationship_from_state(state, hypothesis))
     }
 
-    pub(crate) fn latest_relationship(&self) -> Option<OtherRelationshipRef> {
-        let state = self
-            .identities
-            .values()
-            .max_by_key(|state| (state.identity.last_seen_ns, state.identity.relation_key))?;
-        self.relationship_ref(state.identity.relation_key)
-    }
+    /// M44.4：按 §4.3 删除原「全局最近他者」投影（`latest_relationship`）。决策上下文的
+    /// 关系引用必须按「当前 tick 确有该他者事件」作用域化，见
+    /// `Runtime::scoped_other_relationship`；需要历史全量视图时用 `relationship_refs`。
 
     /// 全部身份的关系引用，按 `relation_key` 升序（`identities` 是 `BTreeMap`）。
     /// 供 M44.3 恢复差异只读检测使用，不修改任何状态。

@@ -172,6 +172,12 @@ pub struct AutonomyReport {
     pub other_recovery_invalid_records: u64,
     /// M44.3：最近一次恢复全部 entry 的封闭原因码并集（快照）。
     pub other_recovery_reason_union: u32,
+    /// M44.4：身份 scope 重建边界评估次数（累积）。
+    pub identity_scope_boundaries: u64,
+    /// M44.4：观察到身份 scope 跳变的边界次数（累积）。
+    pub identity_scope_jumps: u64,
+    /// M44.4：全部边界的封闭原因码并集（累积按位或）。
+    pub identity_scope_reason_union: u32,
     pub final_zones: Option<[u16; 4]>,
     pub passed: bool,
 }
@@ -204,6 +210,8 @@ impl AutonomyReport {
                 "\"other_recovery_rebuilds\":{},\"other_recovery_restored\":{},",
                 "\"other_recovery_evicted\":{},\"other_recovery_invalid_records\":{},",
                 "\"other_recovery_reason_union\":{},",
+                "\"identity_scope_boundaries\":{},\"identity_scope_jumps\":{},",
+                "\"identity_scope_reason_union\":{},",
                 "\"final_zones\":{},\"passed\":{}}}"
             ),
             self.ticks,
@@ -268,6 +276,9 @@ impl AutonomyReport {
             self.other_recovery_evicted,
             self.other_recovery_invalid_records,
             self.other_recovery_reason_union,
+            self.identity_scope_boundaries,
+            self.identity_scope_jumps,
+            self.identity_scope_reason_union,
             self.final_zones
                 .map(|zones| format!("[{},{},{},{}]", zones[0], zones[1], zones[2], zones[3]))
                 .unwrap_or_else(|| "null".to_string()),
@@ -331,6 +342,9 @@ struct Totals {
     other_recovery_evicted: u64,
     other_recovery_invalid_records: u64,
     other_recovery_reason_union: u32,
+    identity_scope_boundaries: u64,
+    identity_scope_jumps: u64,
+    identity_scope_reason_union: u32,
 }
 
 impl Totals {
@@ -356,6 +370,10 @@ impl Totals {
         self.other_recovery_evicted = stats.other_recovery_evicted;
         self.other_recovery_invalid_records = stats.other_recovery_invalid_records;
         self.other_recovery_reason_union = stats.other_recovery_reason_union;
+        // M44.4：边界数与跳变数跨会话累积；原因码并集按位或累积。
+        self.identity_scope_boundaries += stats.identity_scope_boundaries;
+        self.identity_scope_jumps += stats.identity_scope_jumps;
+        self.identity_scope_reason_union |= stats.identity_scope_reason_union;
     }
 }
 
@@ -866,6 +884,9 @@ impl AutonomyDriver {
             other_recovery_evicted: self.totals.other_recovery_evicted,
             other_recovery_invalid_records: self.totals.other_recovery_invalid_records,
             other_recovery_reason_union: self.totals.other_recovery_reason_union,
+            identity_scope_boundaries: self.totals.identity_scope_boundaries,
+            identity_scope_jumps: self.totals.identity_scope_jumps,
+            identity_scope_reason_union: self.totals.identity_scope_reason_union,
             final_zones: self
                 .session
                 .runtime
