@@ -1,0 +1,177 @@
+# M44 工单：长期关系 soak（关系历史是否真的改变后续选择）
+
+- 冻结时间：2026-12-05
+- 开工 HEAD：`df6594f5849e96748271d8b3c784912c3661daaf`（M39.7 远端 CI 证据回写）
+- 主线位置：阶段 F 首个里程碑；M39 持久化加固已收口；M36/M37 他者模型与社会镜映已收口；M45 运维与部署加固的**前置**
+- 主要范围：关系衰减节奏显式化、跨会话关系恢复差异检测、决策关系引用按当前交互对象作用域化、多会话多他者对照验收、外部长期观察协议立项
+- 范围纪律：本里程碑只交付可引用、可审计、可重放、可回滚的**工程可观测性与口径修正**；不接外部平台、不接真实社交反馈、不把「关系权重进了账本」包装成关系能力、依恋、信任、人格或门槛 7/8 成立
+
+## 1. 大白话目标
+
+M36 做了「记住某个他者做过什么」，M37 做了「别人对我的评价先记下来、不直接改我是谁」。但从来没人验证过一件事：**这段关系历史到底有没有改变过它之后的选择？**
+
+现状实读给出的答案是「机制上有，但目前测不出来，而且有三个地方会让它失真」：
+
+1. 关系权重是**证据条数的纯函数**，不是独立累积量；衰减只在内存里改权重、重启就满血恢复、反证（counter）和威胁值重启即丢。
+2. 衰减节奏是「每次推进时间减 500 bp、超过 0.1 ms 就算陈旧」，而典型推进是 100 ms 一次——也就是**二十次推进权重归零**。长会话里关系权重几乎必然是 0。
+3. 决策用的关系引用是**全局最近出现的那个他者**，不是当前正在交互的对象；而 `ci-smoke.sh` 与 `soak.sh` **完全不注入他者事件**，所以现有门禁里关系路径是空的。
+
+所以 M44 不做「关系能力」，只做三件事：把口径修正到可测、把跨会话差异变成可审计、把「不同关系条件下选择是否不同」用受控对照测出来并可归因。
+
+一句话：**M44 让「关系历史是否改变后续选择」从一句没人验证过的话，变成有对照、有归因、有边界的工程结论（可能是「在某某条件下可观测」，也可能是「不可观测」，两种都要有证据）。**
+
+## 2. 现状实读（M44.1）
+
+### 2.1 路线图与正本要求
+
+1. 路线图 `M26-ROADMAP-2026-12-03.md:383-386` 定义 M44：「多会话、稳定他者模型、关系历史、参数漂移、适应性遗忘；验证关系历史是否真的改变后续选择」，验收三条：跨会话关系权重恢复；不同关系条件下候选估值/行动有可观测差异；无关系记忆泄漏到全局人格标签。
+2. 路线图 `:50`（门槛 7）写明现状「🟡 部分：M36/M37 已有他者证据、关系权重、社会候选和回滚，但社会候选当前不改收益或安全门，外部社交端口仍占位」，并要求「M44 做长期关系验证」。
+3. 路线图 `:51`（门槛 8）写明门槛 8「不能由代码里程碑、模型语气或指标单独宣称；属于外部纵向观察」，且「M44 前立项，M47 矩阵归档」。
+4. 路线图 `:432` 写明「M44 依赖 M36/M37/M39 且必须另立外部长期观察协议」。
+5. 路线图 `:281`（M39 后续边界）写明「M44 长期关系 soak 与 M45 运维部署加固另立工单」。
+6. 路线图 `:435-445`（§12）要求每个里程碑回写：契约卡或端口定义、实现与测试、故障注入/边界/soak 证据、基准数值与资源上界、总纲段落与 changelog、README/运维手册必要段落、Git 提交与交接件、未实现边界清单。
+
+### 2.2 当前代码证据（已核实）
+
+1. **关系权重是证据计数的纯函数**：`crates/fasti-core/src/other_model.rs:519-524` `weight_bp(support, counter) = (support*500 − counter*500).clamp(0, 10_000)`；`record_behavior` 每次都重算 `state.relationship_weight_bp`（`:254-255`），`record_counter` 同理（`:322-323`）。**权重没有独立累积量，任何衰减都会被下一条证据覆盖。**
+2. **衰减只在内存、且与推进幅度无关**：`advance(now_ns)`（`:438-455`）对 `age > OTHER_STALE_AFTER_NS`（`:10`，100 000 ns = 0.1 ms）的身份把假设置 `Stale`（`Countered` 除外）、置信度与关系权重各减 `OTHER_DECAY_STEP_BP`（`:11`，500 bp）；`advance` 由 `Runtime::advance_ns` **每次调用**触发（`runtime.rs:2866-2883`，`:2882`）。典型 tick 为 100 ms（`scripts/soak.sh` `SOAK_TICK_MS=100`），因此无新证据时**每 tick 减 500 bp、20 tick 归零**。
+3. **跨会话重建会丢三类信息**：`rebuild`（`other_model.rs:339-436`，由 `runtime.rs:3620-3626` `rebuild_other_model` 调用）从 `MemoryKind::Relational` 记忆按 `relation_key` 分组重建，固定 `counter_count = 0`、`threat_bp = 0`、`support_count = evidence.len()`、`relationship_weight_bp = weight_bp(support_count, 0)`、`revision_version = continuity`。即**反证历史、威胁值、衰减结果全部不跨会话**，重启后权重按证据条数满血重算。更底层的事实是：**反证证据从未被持久化**——`record_other_counter`（`runtime.rs:822-869`）只更新内存 `other_model` 并推审计事件，**不写任何记忆记录**，其 `evidence_id` 是本地铸造的审计事件 id、威胁值固定 0；因此 counter 跨会话必丢，`rebuild` 恒 `counter_count = 0`（`other_model.rs:406`）只是这一事实的结果。
+4. **关系记忆的生产写入存在且键一致**：`runtime.rs:4635-4645` 在 `world_meta.observer_role == Other` 且 `relation_key = event.payload.word(2) != 0` 时写一条 `MemoryKind::Relational`；`word(2)` 的编码（`world_boundary.rs:318-319`：低 16 位 role、高 16 位 observer_id）与 `other_relation_key`（`other_model.rs:132`）一致，因此重建能对上号。
+5. **关系权重确实进决策，但只进两类动作**：`runtime.rs:3927` `other_model.latest_relationship()` → `DecisionContext.other_relationship`（`decision.rs:611`）；`decision.rs:893-897` **仅**对 `Observe | RequestConfirmation` 写 `ledgers.relationship_bp = relation_weight_bp`，其余动作保持基线（单测 `relationship_weight_only_applies_to_clarification_or_information_options`，`decision.rs:1641`，断言 `:1678-1681`：`Observe`/`RequestConfirmation` 取关系权重、`MitigateThreat`/`AdvanceGoal` 为 0）。
+6. **关系账本参与候选筛选**：`relationship_bp` 计入 `total_benefit()`（`decision.rs:180-188`），而 `total_benefit() >= min_execute_bp` 决定计划是否可执行（`:1448-1453`），`dominates()` 逐账本比较含 `LedgerKind::Relationship`（`:190-207`、`:1454-1461`）。即**关系权重在原理上能改变可执行集合与前沿集合**，但从未被实测。
+7. **关系引用是全局最近他者**：`latest_relationship()`（`other_model.rs:465-471`）取 `max_by_key((last_seen_ns, relation_key))`，**不区分当前交互对象**。决策上下文里没有「当前他者」这一维。
+8. **社会镜映不跨会话、不改决策，但会改身份 scope**：`SocialMirrorModel::rebuild`（`social_mirror.rs:248-256`，单测 `:914`）清空 `propositions`/`recent_revisions`/`evicted_revision_ids`/`fault_counts`，只保留 `continuity_version`；`DecisionContext.self_mirror` 有单测证明**不改变候选与安全阈值**（`decision.rs:2223`）；但 `identity_decision_scope()` 在 `social_mirror.latest_context_ref().is_some()` 时返回 `SocialContext`（`runtime.rs:3947-3955`），身份提示 scope 随之变化（提示封顶 200 bp、仅四类谨慎动作）。`social_mirror.rs` 与 `self_model.rs` 互不引用（grep 无命中），**无直接写入自我模型的路径**。
+9. **容量与截断偏置**：`MAX_OTHER_IDENTITIES = 16`（`:6`）、`MAX_EVIDENCE_REFS_PER_OTHER = 16`（`:8`）、`MAX_RECENT_EVIDENCE_REFS = 32`（`:9`）。`rebuild` 在满 16 时 `break`（`:381-383`），按 `BTreeMap` 升序遍历即**保留 `relation_key` 最小的 16 个、丢弃最近的他者**；live 路径满 16 时 `record_behavior` 直接返回 false（`:194-197`）。`support_count` 口径也不同：live 累加全部证据（`:246`），rebuild 用 `evidence.len()`（`:389`，受记忆容量与压缩影响）。
+10. **关系路径不在任何门禁覆盖内**：`scripts/ci-smoke.sh` 与 `scripts/soak.sh` grep `Other|observer` **零命中**；autonomy loop 注入的是 **environment 信封**（`try_inject_world_event` → `WorldInputRequest::environment`，`runtime.rs:2825-2836`），因此 `record_other_world_event` 在 `meta.observer_role != Other` 时直接返回（`runtime.rs:3641`）、关系记忆写入分支（`:4635`）也不触发——M44.1 门禁实跑的 smoke 报告里 `other_model_faults=0` 是「**没有他者事件**」而不是「他者路径无故障」。可注入他者/反证/社会命题的 API 存在（`record_other_counter` `runtime.rs:822`、`record_social_mirror` `runtime.rs:892`），但生产 loop 与门禁脚本均未调用。测试侧：`crates/fasti-core/tests/m36_other_model_tests.rs` 有 10 个 `#[test]`（含 `file_restart_rebuilds_other_identity_from_relational_memory`，只覆盖 support 证据），`m37_social_mirror_tests.rs` 16 个，`m38_integration_tests.rs` 2 个。**没有任何测试断言「关系条件不同 → 估值或行动不同」。**
+
+### 2.3 已确认缺口（按 M44 验收三条逐项核对）
+
+| 验收条 | 现状 | 缺口 |
+| --- | --- | --- |
+| ① 跨会话关系权重恢复 | 机制存在（关系记忆 → `rebuild`） | 恢复值与重启前值**不逐位相等**：counter 丢失、threat 丢失、衰减不持久、容量截断、`support_count` 口径差异；且**没有任何检测或报告**说明差在哪 |
+| ② 不同关系条件下候选估值/行动有可观测差异 | 机制存在（`relationship_bp` 进 `total_benefit`/`dominates`） | 无对照实验；衰减 20 tick 归零使长会话几乎必然测不到；关系引用全局取最近，差异**无法归因到具体他者**；smoke/soak 不注入他者事件 |
+| ③ 无关系记忆泄漏到全局人格标签 | 无直接写入自我模型/身份注册表的路径 | 决策关系引用是**全局作用域**（不区分当前对象）；社会镜映跨会话清空会让身份 scope 在重启后从 `SocialContext` 跳回 `Unspecified`，这一跳变**无检测** |
+
+## 3. 自主拍板的设计方案
+
+### 3.1 先修口径再测，不先做 soak
+
+拍板：M44 先做「衰减节奏显式化 + 跨会话差异检测 + 关系引用作用域化」，再做对照验收。理由：按现状直接跑长 soak 只会得到「权重为 0、差异不可观测」的假阴性。利：结论可信。弊：M44 的可见产出先是口径修正而不是 soak 数字。
+
+### 3.2 衰减改为按陈旧周期计次，不按调用次数
+
+拍板：`advance` 的衰减从「每次调用减一次」改为「每经过一个陈旧周期减一次」，周期长度作为新常量（拍板值，文档须标注为拍板非推导）。利：与推进幅度解耦，长会话可测。弊：改动 M36 已冻结行为，需回归 `other_model.rs:629` 等既有单测；参数为拍板值，需在文档写明。
+
+### 3.3 跨会话差异只做检测与封闭原因码，不扩记忆 schema
+
+拍板：M44.3 只做**只读检测 + 报告字段 + 封闭原因码**（counter 丢失 / threat 丢失 / 衰减不持久 / 容量截断 / 计数口径差），**不改** `memory.fasti` 行格式、不新增持久字段。理由：Memory V4 行格式刚在 M42a 冻结，扩字段需迁移与回滚测试，投入与风险都大于 M44 目标；且 M44 要的是「差异可解释」而不是「差异消失」。利：不碰持久化底座，可回滚。弊：验收①只能做到「可恢复且差异可解释」，做不到逐位相等——此限制必须写进 closure 与后续文档。
+
+### 3.4 关系引用按当前交互对象作用域化，无对象时中性
+
+拍板：决策上下文的关系引用只在「当前 tick 存在该他者事件」时提供，否则为 `None`（中性）。利：满足验收③的可归因要求，避免「张三的权重影响与李四的交互」。弊：关系对决策的影响窗口变窄，②的对照必须设计在有他者事件的 tick 上。
+
+### 3.5 社会镜映跨会话 scope 跳变只做检测
+
+拍板：M44.4 增加「重启前后身份 scope 跳变」的检测与报告字段，不做社会镜映持久化（另立工单）。理由：身份提示封顶 200 bp 且只作用于四类谨慎动作，风险可控；但跳变必须可见。利：诚实可见、不扩持久化。弊：社会镜映跨会话仍为空，门槛 7 的「关系历史」只能靠他者模型一侧承载。
+
+### 3.6 对照验收不进 ci-smoke，独立脚本承载
+
+拍板：M44.5 的他者事件注入**不进** `scripts/ci-smoke.sh`，以保持 ci-smoke trace hash `10618009838705198424` 不漂移；新增独立脚本承载关系对照，trace hash 单独记录。利：既有门禁基线不被污染，关系口径可独立重放。弊：关系路径仍不在 CI 主门禁内，需靠独立脚本 + 测试文件保证。
+
+### 3.7 继续零新端口、零网络、零异步、零第三方依赖、零第四主状态文件
+
+沿用 M39.7 已冻结边界。
+
+### 3.8 外部长期观察协议只立项，不实现
+
+拍板：M44.6 交付协议文档（观察项、记录口径、不可宣称事项），**不接入任何外部平台、不实现自动上报**。理由：路线图要求「M44 前立项」，而门槛 8 明确不能由代码单独宣称。利：满足立项要求且不越界。弊：协议本身不产生数据。
+
+## 4. 冻结的 M44 契约方向
+
+### 4.1 衰减节奏方向
+
+`advance` 改为按陈旧周期计次衰减；周期长度与步长均为具名常量；衰减结果仍不跨会话（由 §4.2 检测）。既有「`Countered` 假设不置 `Stale`」语义保持不变。
+
+### 4.2 跨会话差异检测方向
+
+恢复后对每个 `relation_key` 产出封闭原因码集合，说明恢复值与重启前值差异来源；差异检测只读，不修复、不改写任何状态文件；结果进 autonomy 报告字段与 closure 文档。
+
+### 4.3 关系引用作用域方向
+
+决策上下文的关系引用必须可归因到具体 `relation_key`；无当前他者事件时为中性；不得因「存在某个历史他者」而改变估值。
+
+### 4.4 对照验收方向
+
+同一脚本、仅关系条件不同（他者身份 / 证据条数 / 反证条数），比较候选估值与最终行动；差异必须可观测且可归因；不要求「行动必然不同」，要求「差异与归因可审计」；同时以静态 + 动态双证确认关系数据未写入自我模型、身份注册表或任何全局标签。
+
+## 5. 拆分工单
+
+### M44.1 现状复核与工单冻结
+
+读 M36/M37 代码与文档，逐条核实关系权重、衰减、重建、决策消费、容量与门禁覆盖，冻结本工单。纯文档，零代码改动。
+
+### M44.2 关系衰减节奏显式化
+
+按 §4.1 改 `advance` 语义并新增周期常量；补单测（无新证据时按周期衰减、有新证据时重算、`Countered` 不置 `Stale`）；回归 M36 既有测试。
+
+### M44.3 跨会话关系恢复差异检测与封闭原因码
+
+按 §4.2 只读检测恢复前后差异并给封闭原因码；进 autonomy 报告字段；不改记忆 schema、不新增持久字段。
+
+### M44.4 决策关系引用作用域化与身份 scope 跳变检测
+
+按 §4.3 改关系引用提供条件（当前 tick 有该他者事件才提供）；按 §3.5 增加重启前后身份 scope 跳变检测与报告字段。
+
+### M44.5 多会话多他者对照验收
+
+按 §4.4 做关系条件 A/B 对照（跨会话恢复 + 条件差异 + 归因），补静态与动态无泄漏边界测试，新增独立关系对照脚本（不进 ci-smoke）。
+
+### M44.6 外部长期观察协议立项、文档矩阵与 Git/CI 收口
+
+交付观察协议文档；回写总纲、组件注册表、README、路线图 M44 收口状态、运维手册必要段落与 M44 closure；全量门禁、分提交 push、远端 CI 核验、handoff。
+
+## 6. 全局验收口径
+
+1. 跨会话关系权重**可恢复**，且恢复值与重启前值的差异有封闭原因码与报告字段；不要求逐位相等（§3.3）。
+2. 不同关系条件下，候选估值或最终行动存在**可观测且可归因到具体 `relation_key`** 的差异；若无差异，必须给出可复现的「不可观测」证据与原因（不得只写「未观察到」）。
+3. 关系数据未写入自我模型、身份注册表或任何全局标签：静态边界测试 + 动态对照双证。
+4. 决策关系引用在无当前他者事件时为中性，不因历史他者存在而改变估值。
+5. 重启前后身份 scope 跳变可检测、可报告。
+6. 衰减语义与推进幅度解耦，且既有 `Countered` 语义与 M36 单测不回归。
+7. ci-smoke trace hash `10618009838705198424` 不漂移；关系对照脚本的 trace hash 单独记录并在 closure 中列明。
+8. 门禁五条全绿：fmt、check `--all-targets`、workspace test、ci-smoke、`git diff --check`；远端 CI conclusion=success。
+9. 本机无 `cargo-clippy`，任何文档不得写「本地 clippy 通过」。
+
+## 7. 明确不做
+
+- 不接外部平台、真实社交反馈、真实人类观察数据；不做自动上报。
+- 不扩 `memory.fasti` 行格式、不新增持久字段、不新增第四个主状态文件（§3.3）。
+- 不做社会镜映持久化（另立工单）。
+- 不把关系权重、关系账本或对照差异包装成信任、依恋、亲密关系、人格、情感或门槛 7/8 成立的证据。
+- 不宣称门槛 8；不把「关系历史改变选择」的工程结论升格为「关系历史已经改变选择」的普遍结论。
+- 不改 `ci-smoke.sh` 既有轨迹（§3.6）。
+- 不做群体统计到个体标签的映射（沿用 M36 §3.3）；不做多方评价平均、多数人裁决或权威权重自动覆盖（沿用 M37 §3.3）。
+- 不做动态长期目标权重、身份数值审计（M43 遗留，另立工单）。
+- M39 遗留缺口（`goals.fasti`/`learning.fasti` 无 schema 版本号字段、压缩失败无外部告警通道）**不在 M44 实施**，归 M45 运维与部署加固。
+
+## 8. 风险与回滚
+
+| 风险 | 缓解 | 回滚 |
+| --- | --- | --- |
+| 改衰减语义导致 M36 既有行为与测试回归 | M44.2 先补单测再改；`Countered` 语义不动 | 单提交 revert；纯内存逻辑，无持久化副作用 |
+| 关系引用作用域化使关系影响窗口变窄，②测不到差异 | 对照设计在有他者事件的 tick 上；允许「不可观测」结论但必须有证据 | 单提交 revert；恢复全局最近他者语义 |
+| 差异检测误报/漏报 | 封闭原因码 + 单测覆盖五类原因 | 关闭报告字段，不影响主流程 |
+| 关系对照脚本引入新门禁面 | 不进 ci-smoke；独立脚本 + 独立 trace hash | 删除脚本与测试文件 |
+| 结论被误读为关系能力/门槛 7 成立 | closure 与文档矩阵固定写「工程可观测性结论，非关系能力证据」 | 文档 revert |
+
+## 9. M44.1 基线证据
+
+- 开工 HEAD `df6594f5849e96748271d8b3c784912c3661daaf`，`origin/main` 同 SHA，工作区干净。
+- 远端 CI：`df6594f` → run `47479602372` success；`a0c7017` → `47479179102` success；`234fcff` → `47478989901` success。
+- 本地门禁基线（M39.7 实跑）：workspace **705 passed / 0 failed / 0 ignored**（48 个 `test result: ok` 块）、fasti-core lib **407 passed**、fmt clean、check clean 0 warning、ci-smoke `passed=true` trace hash `10618009838705198424`、`git diff --check` clean。
+- 工具链：Rust 1.100.1（`export PATH=/home/user/.cargo/bin:$PATH`）；**本机无 cargo-clippy 组件**。
+- M44.1 本轮门禁实跑（纯文档改动，数值与 M39.7 一致）：`cargo fmt --all -- --check` 通过；`cargo check --workspace --all-targets` 通过、0 warning；`cargo test --workspace --no-fail-fast -- --test-threads=1` **705 passed / 0 failed / 0 ignored**（48 个 `test result: ok` 块），fasti-core lib 407 passed；`bash scripts/ci-smoke.sh` `passed=true`、trace hash `10618009838705198424` 未漂移；`git diff --check` 通过。日志：`/tmp/m441_gates.log`、`/tmp/m441_fmt.log`、`/tmp/m441_check.log`、`/tmp/m441_test_full.log`、`/tmp/m441_smoke.log`。
+
+## 10. 子工单拍板记录（随实现回写）
+
+（待 M44.2 起逐轮回写；格式沿用 M39 §10：拍板项 + 利弊 + 门禁数值 + 证据位置。）
