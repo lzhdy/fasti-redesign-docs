@@ -965,19 +965,21 @@ fn bench_memory(iterations: usize) {
     let mut memory = MemoryHistory::new(CAPACITY);
     for id in 0..CAPACITY as u32 {
         let kind = MemoryKind::try_from_code((id % 4) as u16).unwrap();
-        memory.write(MemoryWriteRequest {
-            time_ns: id as u64,
-            kind,
-            content: u64::from(id),
-            strength_bp: 5_000,
-            evidence_id: u64::from(id) + 100,
-            parent_event_id: id + 1,
-            relation_key: if kind == MemoryKind::Relational {
-                77
-            } else {
-                0
-            },
-        });
+        memory
+            .write(MemoryWriteRequest {
+                time_ns: id as u64,
+                kind,
+                content: u64::from(id),
+                strength_bp: 5_000,
+                evidence_id: u64::from(id) + 100,
+                parent_event_id: id + 1,
+                relation_key: if kind == MemoryKind::Relational {
+                    77
+                } else {
+                    0
+                },
+            })
+            .unwrap();
     }
     for index in 0..256_usize {
         let kind = MemoryKind::try_from_code((index % 4) as u16).unwrap();

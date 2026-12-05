@@ -90,7 +90,9 @@ use crate::learning_store::{
     InMemoryLearningStore, LearningCompactionHealth, LearningDisposition,
     LearningDispositionReason, LearningDispositionStatus, LearningStorePort,
 };
-use crate::memory::{MemoryHistory, MemoryKind, MemoryRecord, MemoryWriteRequest};
+use crate::memory::{
+    MemoryHistory, MemoryKind, MemoryRecord, MemoryWriteError, MemoryWriteRequest,
+};
 use crate::motivation::{
     MotivationGoalRequest, MotivationGoalRevision, MotivationOutcomeRequest, MotivationPlanner,
     MotivationState, MotivationTrigger,
@@ -156,6 +158,9 @@ pub enum RuntimeMemoryPromotionError {
     MissingCounterEvidence,
     RollbackTargetMissing,
     RollbackMismatch,
+    /// 记忆写入侧判据拒绝（证据/父事件为零、关系键与类型不符或 ID 溢出）。
+    /// 上游守卫已覆盖当前生产路径，此处是防御性 fail-closed 出口。
+    MemoryWriteRejected(MemoryWriteError),
     Port(PortError),
 }
 
@@ -1656,7 +1661,10 @@ impl<
             parent_event_id: envelope.parent_event_id,
             relation_key,
         };
-        let record = self.memory.write(request);
+        let record = self
+            .memory
+            .write(request)
+            .map_err(RuntimeMemoryPromotionError::MemoryWriteRejected)?;
         let mut event = self.build_provenance_event(
             &envelope,
             kind,
@@ -4618,8 +4626,14 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
         self.audit.push(action);
     }
 
-    fn commit_memory_write(&mut self, request: MemoryWriteRequest) -> MemoryRecord {
-        let record = self.memory.write(request);
+    fn commit_memory_write(&mut self, request: MemoryWriteRequest) -> Option<MemoryRecord> {
+        let record = match self.memory.write(request) {
+            Ok(record) => record,
+            Err(error) => {
+                self.record_memory_write_rejection(error, request);
+                return None;
+            }
+        };
         self.stats.memory_writes += 1;
         let memory_event = self
             .clock
@@ -4639,7 +4653,26 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
         if let Err(error) = self.memory_store.write(record) {
             self.record_port_fault(error, memory_event.id, record);
         }
-        record
+        Some(record)
+    }
+
+    /// 记忆写入侧判据拒绝：计数并写因果审计故障，不写存储、不改热状态。
+    fn record_memory_write_rejection(
+        &mut self,
+        error: MemoryWriteError,
+        request: MemoryWriteRequest,
+    ) {
+        self.stats.memory_write_failures += 1;
+        let mut fault = self.clock.make_event(
+            MODULE_MEMORY,
+            MODULE_AUDIT,
+            KIND_AUDIT_FAULT,
+            Payload::new(0, error.code(), request.content, 0),
+        );
+        if request.parent_event_id != 0 {
+            fault = fault.with_parent(request.parent_event_id);
+        }
+        self.audit.push(fault);
     }
 
     fn handle_world_event(&mut self, event: Event) {
@@ -4726,9 +4759,9 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             parent_event_id: event.id,
             relation_key: 0,
         };
-        self.commit_memory_write(episodic_request);
+        let _ = self.commit_memory_write(episodic_request);
         if repeated_content {
-            self.commit_memory_write(MemoryWriteRequest {
+            let _ = self.commit_memory_write(MemoryWriteRequest {
                 kind: MemoryKind::Semantic,
                 evidence_id: u64::from(event.id),
                 ..episodic_request
@@ -4740,7 +4773,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
         {
             let relation_key = event.payload.word(2);
             if relation_key != 0 {
-                self.commit_memory_write(MemoryWriteRequest {
+                let _ = self.commit_memory_write(MemoryWriteRequest {
                     kind: MemoryKind::Relational,
                     evidence_id: u64::from(event.id),
                     relation_key,
@@ -5155,7 +5188,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
         }
 
         let procedural_record = if write_procedural {
-            Some(self.commit_memory_write(MemoryWriteRequest {
+            self.commit_memory_write(MemoryWriteRequest {
                 time_ns: now_ns,
                 kind: MemoryKind::Procedural,
                 content: u64::from(learning_key),
@@ -5163,7 +5196,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
                 evidence_id: u64::from(outcome.outcome_id),
                 parent_event_id,
                 relation_key: 0,
-            }))
+            })
         } else {
             None
         };

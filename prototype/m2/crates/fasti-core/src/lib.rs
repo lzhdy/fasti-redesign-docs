@@ -180,7 +180,10 @@ pub use learning_store::{
     LearningDispositionReason, LearningDispositionStatus, LearningJournalRow, LearningStorePort,
     COMPACT_JOURNAL_LINES, MAX_LEARNING_DISPOSITIONS, MAX_LEARNING_JOURNAL_LINES,
 };
-pub use memory::{MemoryHistory, MemoryKind, MemoryRecord, MemoryRestoreError, MemoryWriteRequest};
+pub use memory::{
+    MemoryHistory, MemoryKind, MemoryRecord, MemoryRestoreError, MemoryWriteError,
+    MemoryWriteRequest, MAX_STRENGTH_BP,
+};
 pub use motivation::{
     MotivationEvidenceSnapshot, MotivationGoalRequest, MotivationGoalRevision,
     MotivationOutcomeRequest, MotivationPlanner, MotivationProposal, MotivationState,

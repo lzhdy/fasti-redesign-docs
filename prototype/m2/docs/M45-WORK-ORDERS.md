@@ -180,3 +180,37 @@ M39 未成立事项的登记与口径（schema 版本号只检测不改格式、
 - 开工 HEAD `02bc939`，工作区干净；本轮零代码改动。
 - 本地门禁实跑：`cargo fmt --all -- --check`、`cargo check --workspace --all-targets`（0 warning）、`cargo test --workspace --no-fail-fast -- --test-threads=1`（742 passed / 0 failed / 0 ignored，52 个 `test result` 块，fasti-core lib 431）、`bash scripts/ci-smoke.sh`（`passed=true`、trace hash `10618009838705198424` 未漂移、`identity_scope_boundaries=143 / jumps=0 / reason_union=3`）、`git diff --check`。本机无 `cargo-clippy` 组件，不声明本地 clippy 通过。
 - 组件计数维持 3 ✅、6 🟡、0 ❌、1 🔌；门槛 7 仍为部分成立，门槛 8 仍无任何结论。
+
+## 10. 子工单拍板记录（随实现回写）
+
+### 10.1 M45.2 记忆写入/恢复判据统一（外部评审 A1）
+
+**影响面清单（改码前先做，已核实）**
+
+`MemoryHistory::write()` 的调用点全仓共 4 类、28 处：
+
+| 位置 | 数量 | 上游保证 |
+| --- | --- | --- |
+| `crates/fasti-core/src/runtime.rs:1666`（L6 提升路径） | 1 | `validate_memory_envelope`（`:1977`）校验 `parent_event_id != 0`（`:1987`）、关系键与类型一致（`:2015`）、`validate_evidence_refs`（`:2036`）拒空/拒超过 8 条/拒 0/拒重复；`evidence_id` 取 `evidence_refs[0]`，不可能为 0 |
+| `crates/fasti-core/src/runtime.rs:4629`（`commit_memory_write`） | 1（4 个调用点） | 事件驱动 Episodic/Semantic/Relational（`:4762`/`:4764`/`:4776`）用 `event.id`，`LogicalClock::next_id` 从 1 起；沙箱 Procedural（`:5191`）用 `outcome.outcome_id`（learning `next_outcome_id` 从 1 起）与 `parent_event_id = event.id`；Relational 分支已先判 `relation_key != 0` |
+| `crates/fasti-bench/src/main.rs:969` | 1 | bench 合成写入：证据 `id + 100`、父事件 `id + 1`、关系键与类型一致 |
+| `crates/fasti-core/src/memory.rs` 单元测试 | 25 | 全部非零证据与非零父事件 |
+
+耦合面：`MemoryRestoreError` 只在 `memory.rs` 内使用并在 `lib.rs:183` 再导出，无外部穷举匹配；`RuntimeMemoryPromotionError` 只被构造、无穷举 `match`，新增变体安全。
+
+**结论**：三条生产路径当前都不可达写入侧判据失败（已核实），因此本工单是防御性加固，不是抢修；与第五轮评审的可达性核验结论一致。
+
+**判据设计（拍板）**
+
+1. `write()` 改为 `Result<MemoryRecord, MemoryWriteError>`，**先校验后分配**：失败不消耗 ID、不改任何索引与 `next_id`（fail-closed、无部分写入）。
+2. ID 分配由 `wrapping_add` 改 `checked_add`：`next_id == u32::MAX` 时返回 `IdOverflow`——ID 为 `u32::MAX` 的记录永远无法被 `restore()` 接受（恢复侧同样要求 `checked_add`）。
+3. 写入侧与恢复侧共用关系键判据 `validate_relation()`；差异只有两处且都是有意为之：
+   - 写入侧**拒绝** legacy 零证据 Episodic 形状（手册口径「新生产记录必须带非零 `evidence_id` 与非零 `parent_event_id`」），legacy 兼容只保留在恢复侧用于读旧文件；
+   - 写入侧对 `strength_bp` **饱和**到 `MAX_STRENGTH_BP` 而不是拒绝（保留既有 `explicit_strength_is_bounded_and_saturated` 行为），饱和结果必然满足恢复侧判据。
+4. 不变式：**任何由 `write()` 产出的记录，`restore()` 一定接受**（测试 `every_written_record_is_accepted_by_restore`）。
+5. Runtime 侧处置：L6 路径返回新变体 `RuntimeMemoryPromotionError::MemoryWriteRejected(MemoryWriteError)`（envelope 保持 Pending，不新增封闭原因码、不改持久 schema）；`commit_memory_write()` 返回 `Option<MemoryRecord>`，拒绝时计 `memory_write_failures`（该计数已在 autonomy `passed` 判据内）并写 `KIND_AUDIT_FAULT`，故障码取 `MemoryWriteError::code()` 的 101–104，与 `PortError::code()` 的 1–8 不重叠。
+6. 新增测试 3 项：写入侧拒绝且不变异（5 个用例）、ID 溢出拒绝且不变异、写入即合法（四类型 + 越界强度饱和后 restore 接受）。
+
+**明确未做**：不改磁盘格式、不改 `.fasti` 行格式、不改恢复侧判据、不新增封闭原因码或审计 kind。`LogicalClock::make_event`（`clock.rs:31`）同样使用 `wrapping_add`，属同源问题类别，本工单不改——但写入侧严格化后，时钟回绕会显式变成写入拒绝，而不是静默写入一条不可恢复的记录。
+
+**M45.2 门禁证据**：`cargo fmt --all -- --check` exit 0；`cargo check --workspace --all-targets` exit 0、0 warning；`cargo test --workspace --no-fail-fast -- --test-threads=1` **745 passed / 0 failed / 0 ignored**（52 个 `test result` 块，新增 3 项）；`bash scripts/ci-smoke.sh` exit 0、`passed=true`、trace hash `10618009838705198424` 未漂移、`memory_write_failures=0`；`git diff --check` 通过。
