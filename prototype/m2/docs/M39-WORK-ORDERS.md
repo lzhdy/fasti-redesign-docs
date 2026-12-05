@@ -378,3 +378,62 @@ M39.3 先加失败计数、统计/审计透出与运维可见性；再设硬上�
    `fasti-soak-abbb5341483d7027f962ab03d3b5c9034bfd350a`（110 323 字节），manifest SHA-256
    `a7fdb535f48b4faca775173e45cc72a6ffcaa6d8dd91e299680b835b52e10d3a`；远端 realtime 与
    deterministic 的三个状态文件 SHA-256 一致，且与本地 Linux 运行逐字节相同。
+
+### 10.6 M39.7 文档矩阵与收口拍板（§5 M39.7、§6 验收要求）
+
+开工前核实（均读文件或源码，不是推测）：
+
+1. 总纲版本号 v0.50、§9 索引标题与 §10 变更记录最后一行均为 M43；M39.5 按 §10.4 第 6 条只加条款、
+   不动版本号与变更记录。
+2. `docs/component-registry.md` §3.8 末行仍写「下一里程碑：M39 持久化/崩溃/资源门槛加固」；
+   注册表已有 §3.10（M38 跨切面）与 §3.11–§3.15（跨切面契约段）可作同构参照。
+3. `prototype/m2/docs/MAINTENANCE-OPERATIONS.md` 有四处过期表述：§13.3「prepared/abort 记录留待后续
+   里程碑」、§13.4「压缩失败被吞掉且当前没有 compaction failure 计数……需由外部运维监控日志大小」、
+   §13.5「当前检查点头为 `FASTI-MEMORY-V3,<last_task_id>`」、§15.2 末句「压缩失败告警尚未接入 autonomy
+   报告」；§14.2 的报告字段与 `passed` 条件未含 M39.6 上界。
+4. 路线图 M39 段无收口状态、M38 标题未标「已完成」；顶部入库补注止于 M41（v0.46）；依赖树只标了 M43。
+5. `prototype/m2/README.md` 文件树未列 `cross_file.rs`，`learning_store.rs`、`fasti-autonomy/src/lib.rs`、
+   tests 与 docs 四行未含 M39。
+6. 写文档前逐条读源码：`ports.rs` 头部解析与写出均为
+   `FASTI-MEMORY-V4,{last_task_id},{schema_version},{next_provenance_seq}`（schema 必须等于
+   `STABLE_PROVENANCE_SCHEMA_VERSION`、next_seq 非 0，否则 `Corrupted`），正文按前缀分派
+   `P,`/`M,`/R/G/S/IV/IE/IC/IN/IT；`learning_store.rs` 常量 `COMPACT_JOURNAL_LINES = 1_024`、
+   `MAX_LEARNING_JOURNAL_LINES = 4 * COMPACT_JOURNAL_LINES`、`MAX_LEARNING_DISPOSITIONS = 64`，
+   `LearningCompactionHealth` 五字段，`C,` 行 16 字段（含前缀）；
+   `fasti-autonomy/src/lib.rs` 的 `MAX_RSS_KB = 64 * 1_024`、`MAX_STATE_BYTES = 4 * 1_024 * 1_024`、
+   9 个 `bound_*` 与 3 个采样字段。
+
+据此拍板：
+
+1. **总纲版本号 v0.50 → v0.51**：M39 在 M43 之后执行，版本号按执行顺序递增；§9 索引标题同步、§10
+   变更记录新增 v0.51 行、新增「M39 实现状态（v0.51，工程约束）」段、§7 门槛段补一句 M39 对门槛 6
+   可审计性的贡献与不推进门槛 8。利：版本号与执行顺序一致，避免「M39 却记在 v0.50」的错位。弊：版本号
+   不再与里程碑编号同序，读者需看变更记录。
+2. **注册表新增 §3.16「M39 持久化、崩溃恢复与资源边界加固（跨切面工程契约，不计入脑角色端口计数）」**，
+   并把 §3.8 的「下一里程碑」改为「M39 已完成（见 §3.16）；下一步 M44/M45」。利：与 §3.10、§3.11–§3.15
+   同构，跨切面能力不污染脑角色计数。弊：注册表段落继续变长。
+3. **运维手册按源码改正四处过期表述并新增 §16**：§13.3 候选处置已落地、§13.4 压缩健康与硬上界、
+   §13.5 Memory 当前 V4 头与行分派、§15.2 末句改为「已接入 autonomy 报告」；§14.2 增加 M39.6 字段与
+   `passed` 条件；新增 §16「M39.6 资源上界与压缩健康运维口径」。利：消除「M39.5/M39.6 之后文档仍写
+   旧事实」的漂移。弊：改动历史小节标题（§13.5），旧引用需按新标题定位——已 grep 核实本仓无其他文件
+   引用该标题。
+4. **路线图补 M39 收口状态并顺带标 M38 已完成**：M39 段补工单、收口状态、验收对照与后续边界并标
+   「已完成，2026-12-05」；顶部新增 v0.51 入库补注；依赖树 M39 标「已收口」；M38 标题补「已完成，
+   2026-12-04」（M38.1–M38.7 完成证据已在同文件与 v0.44 补注中）。利：路线图状态与实际一致。弊：M38
+   仍无独立 closure 文件，本轮不追溯补写（不伪造收口记录）。
+5. **README 新增 M39 冻结段并同步文件树**：三段式（【实读】/【工程约束】/【脑事实禁区】），文件树补
+   `cross_file.rs` 并更新 `learning_store.rs`、`fasti-autonomy/src/lib.rs`、tests、docs 四行。
+   利：README 与代码树一致。弊：README 继续增长（本轮 +25 行）。
+6. **零生产代码改动**：本轮只改 5 个文档文件并新增 1 个收口记录；测试数量、trace hash 与状态文件字节
+   均不变。
+7. **本轮明确未成立项（不得在后续文档中升格）**：跨文件检测只检测不修复；三个状态文件仍无 schema
+   版本号字段；压缩失败计数不跨重启且仍无外部告警通道；1800 秒 soak 未触发压缩路径；资源上界余量为
+   拍板值；M38 仍无 closure 文件；本机无 `cargo-clippy`，任何文档不得写「本地 clippy 通过」。
+8. **门禁数值（权威记录）**：workspace **705 passed / 0 failed / 0 ignored**（48 个 `test result: ok`
+   块，与 M39.6 一致）；fasti-core lib **407 passed**；`cargo fmt --all -- --check` clean；
+   `cargo check --workspace --all-targets` clean、0 warning；ci-smoke `passed=true`、trace hash
+   `10618009838705198424` 未漂移；`git diff --check` clean。
+9. **证据位置**：收口记录 `prototype/m2/docs/M39-CLOSURE-2026-12-05.md`（含 §6 九条验收逐条对照、
+   测试基线演进与测试资产分布）；M39.6 上界证据 `benchmarks/2026-12-05-m39.6-soak-bounds.md`；
+   远端 artifact manifest SHA-256 `a7fdb535f48b4faca775173e45cc72a6ffcaa6d8dd91e299680b835b52e10d3a`
+   （run `47473655974`）。
