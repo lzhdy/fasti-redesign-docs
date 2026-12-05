@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+# M44.5：新增 `relationship-contrast` bin 后，`cargo run -p fasti-bench` 必须仍解析到
+# 主基准二进制，否则 `scripts/ci-smoke.sh` 的既有命令会因二进制歧义失败。
+default-run = "fasti-bench"
 
 [dependencies]
 fasti-core.workspace = true
