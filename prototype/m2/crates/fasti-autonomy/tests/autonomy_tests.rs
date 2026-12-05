@@ -105,6 +105,27 @@ fn the_outbound_track_is_empty_and_reproducible_on_the_default_path() {
 }
 
 #[test]
+fn the_semantic_chain_is_reproducible_on_the_default_path() {
+    let first_dir = TempDir::new("semantic-a");
+    let second_dir = TempDir::new("semantic-b");
+    let first = run_ticks(&config(&first_dir), 120).expect("first run");
+    let second = run_ticks(&config(&second_dir), 120).expect("second run");
+
+    assert_eq!(first.trace_hash_semantic_version, 1);
+    assert_eq!(second.trace_hash_semantic_version, 1);
+    assert_ne!(first.trace_hash_semantic, 0);
+    assert_eq!(first.trace_hash_semantic, second.trace_hash_semantic);
+    // It is a different chain, not a copy of the causal ones.
+    assert_ne!(first.trace_hash_semantic, first.trace_hash);
+    assert_ne!(first.trace_hash_semantic, first.trace_hash_v2);
+    assert_ne!(first.trace_hash_semantic, first.trace_hash_outbound);
+
+    let json = first.to_json();
+    assert!(json.contains("\"trace_hash_semantic\":"));
+    assert!(json.contains("\"trace_hash_semantic_version\":1"));
+}
+
+#[test]
 fn liveness_report_tracks_progress_windows_and_model_fault_baseline() {
     let dir = TempDir::new("liveness");
     let report = run_ticks(&config(&dir), 300).expect("liveness report");
