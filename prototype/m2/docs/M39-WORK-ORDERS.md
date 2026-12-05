@@ -189,3 +189,36 @@ M39.3 先加失败计数、统计/审计透出与运维可见性；再设硬上�
 - 本地门禁：fmt clean、`cargo check --workspace --all-targets` clean、`git diff --check` clean
 - 工具链：Rust 1.100.1（`export PATH=/home/user/.cargo/bin:$PATH`）；本机无 `cargo-clippy`
 - 本工单为文档冻结，零生产代码改动，测试数量与 trace hash 不应变化
+
+## 10. 子工单拍板记录（随实现回写）
+
+### 10.1 M39.2 行格式拍板（§3.1 要求）
+
+开工前核实结论：`parse_file` 的 header 解析只做 `strip_prefix(LEARNING_HEADER)` + 4 字段快照形态校验，
+行前缀是独立 `match` 分发；未知前缀一律 `PortError::Corrupted`（`learning_store.rs` 的 `_ =>` 分支）。
+据此拍板：
+
+1. **新增行前缀 `C`，保持 `FASTI-LEARNING-V1` header 不变**。不升 header、不改 `LearningSnapshot` DTO
+   （§7「不改 Goal/Learning DTO 的既有语义」），不新增文件；原子替换 / 撕裂截断 / 损坏 fail-closed 全部复用。
+2. **兼容方向**：旧文件 → 新二进制行为完全不变（已测 `legacy_file_without_dispositions_loads_unchanged`）；
+   **新文件 → 旧二进制 fail-closed**（`unknown_prefix_still_fails_closed`），无向前兼容升级路径，与 M43.5 同向。
+3. **旧行语义不变**：`E` / `U` 行格式与重放语义零改动；`C` 行跨压缩保留，中止只追加不删原 `U` 行。
+
+### 10.2 M39.3 压缩可观测与硬上界拍板（§3.3、§4.2 要求）
+
+1. **可观测性只走只读透出，不新增行类型**。新增 `LearningCompactionHealth`（`journal_lines` /
+   `compaction_failures` / `consecutive_compaction_failures` / `last_failure_code` / `at_hard_bound`，
+   全纯数值）与 `LearningStorePort::learning_compaction_health`（带默认实现），Runtime 侧
+   `learning_compaction_health()` 只读透出。利：不改文件格式、不新增旧二进制不兼容面、正常路径零额外写入，
+   ci-smoke trace hash 保持 `10618009838705198424`。弊：失败计数是**本实例的**，不跨重启（重启后
+   `journal_lines` 按文件实际 `U` 行数重算，上界本身仍然生效）。
+2. **硬上界常量与理由**：`MAX_LEARNING_JOURNAL_LINES = 4 * COMPACT_JOURNAL_LINES = 4_096`。
+   正常稳态 journal 不超过阈值 1_024；4 倍为瞬时磁盘故障（只读挂载、空间不足、权限抖动）留出
+   3_072 次连续压缩重试机会，同时把 `learning.fasti` 的追加历史上界钉在约 4_096 行（数百 KB 量级）。
+   触发即**拒绝追加并记 fault**，不静默丢弃：学习账本是决策依据，静默丢弃会让「可重放」失真。
+3. **上界不是死锁**：达界时先给一次压缩恢复机会，仍达界才拒绝；磁盘恢复后下一次追加即可压缩成功并继续。
+   幂等回放（重复编号）不受上界影响——它不写任何行。
+4. **不改变「压缩失败不回滚本次追加」的既有语义**：失败只累加计数、保留高水位，下次追加再次尝试
+   （回滚会让重试重复写 `U` 行导致回放 `Corrupted`）。
+5. **上界按文件实际 `U` 行数判定**，重启不能绕过（`the_hard_bound_survives_a_reopen`）。
+6. **未纳入本轮**：压缩失败告警未接入 autonomy 报告（属 M39.6/M39.7 的运维可见性收口）。
