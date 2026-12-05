@@ -374,3 +374,7 @@ M39.3 先加失败计数、统计/审计透出与运维可见性；再设硬上�
    未成立项）、`benchmarks/2026-12-05-m39.6-soak-18000-ticks.json`（全量报告）、
    `benchmarks/2026-12-05-m39.6-short-soak-manifest.json`（120 秒 manifest，含
    `resource_bounds` / `compaction_health` / 逐文件 SHA-256）。
+   远端 Release Gate run `47473655974`（headSha `abbb534`）conclusion=success，artifact
+   `fasti-soak-abbb5341483d7027f962ab03d3b5c9034bfd350a`（110 323 字节），manifest SHA-256
+   `a7fdb535f48b4faca775173e45cc72a6ffcaa6d8dd91e299680b835b52e10d3a`；远端 realtime 与
+   deterministic 的三个状态文件 SHA-256 一致，且与本地 Linux 运行逐字节相同。
