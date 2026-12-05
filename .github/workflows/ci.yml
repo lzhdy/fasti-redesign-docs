@@ -53,3 +53,7 @@ jobs:
       - name: Run short sandbox and autonomy smoke
         working-directory: ${{ env.WORKDIR }}
         run: ./scripts/ci-smoke.sh
+
+      - name: Check traceability matrix is up to date
+        working-directory: ${{ env.WORKDIR }}
+        run: python3 scripts/traceability_matrix.py --check
