@@ -149,6 +149,12 @@
 | 验收 | ① 上下文与输出可读可查，能回答「它在想什么」；② 输出无法越权；③ 留痕可重放；④ 成本与延迟有实测数；⑤ 模型缺席时系统进入昏迷态而非继续跑 |
 | 明确不做 | 不改记忆内容表示（属后续）、不改 L6 帧、不宣称任何门槛 |
 
+### 8.1 探针的三条硬前提（由 §11 代入实测得出，2026-12-05 追加）
+
+1. **时间尺度必须先改**：探针**不得**沿用 `L6_OUTBOUND_WINDOW_TICKS = 2`（= 200 ms 逻辑时间，见 §11.3 W2）。思考必须放到**秒级**时间尺度（与「人思考是秒级到十秒级」同向）：tick 循环继续跑数值内核（节律 / 门控 / 记账），模型调用是「一次思考」、占秒级。窗口语义重定义属 M50 之后的硬工程，**不在探针内解决**。
+2. **签发必须事件驱动**：不得沿用「每 L6 车道 tick 至多签发一个请求」的固定节奏调用真模型。探针必须给出**触发条件**与**每日调用量上界**，否则成本不可控（M48.5 的签发上限闸保留，但只挡单进程会话预算，不够）。
+3. **内容表示是最大工程风险**：只要 `content_token: u64`（`l6_proposal.rs:106-133`）与「`Goal` 无任何文本字段」（`goal.rs:120-136`）不变，模型就**无法表达任何意义**，底座化无法落地。探针可先用「宿主侧文本 + 结构化候选」验证链路，但必须明确：真正的底座化必须动 `memory.rs` / `goal.rs` 的核心 DTO，并会撞 M39 冻结边界（新增持久字段 / 第四个主状态文件）——**这是本方向上最大的单点风险**，属后续里程碑。
+
 ## 9. 诚实边界与不宣称
 
 - 本文件与 M50.1 探针**不证明**人格、自我意识、灵魂、人格权、主观体验、真实自我、身份形而上学连续性、生物机制、门槛 7 完整成立或门槛 8 成立。
@@ -164,3 +170,66 @@
 | M48.1–M48.5 工单与验收 | 全部已落地资产**保留**（见 §3.1 / §3.2），不重做、不回滚 |
 | `docs/component-registry.md` | **本轮不改**；门槛表结论不变 |
 | `docs/architecture-design-spec.md` | 新增本轮补注（方向冻结，不新增 `SPEC-*`） |
+
+## 11. 代入实测：把云端模型真接进来会发生什么（2026-12-05 追加）
+
+本节由助手以「我就是那个被接进来的云端大模型」的第一人称完成，逐条对照代码核实，目的是在写探针之前把「接进来会怎样」从判断变成事实。**本节不产生代码契约、不改门槛表。**
+
+### 11.1 我收到什么（已核实）
+
+`L6OutboundRequest`（`crates/fasti-core/src/l6_outbound.rs:221-230`）携带 `L6ReadOnlySnapshot`（`crates/fasti-core/src/l6_model.rs:70-77`）= schema 版本 + `captured_at_ns` + `RuntimeSnapshot`（`crates/fasti-core/src/runtime.rs:260-287`，26 个数值字段）+ `self_model` / `other_model` / `social_mirror` 三个数值快照。
+
+`RuntimeSnapshot` 的 26 个字段全是**长度、计数、基点与状态码**：`time_ns` / `somatic` / `neural` / `endocrine` / `hpa` / `motivation_pressure` / `memory_len` / `output_len` / `audit_len` / `goal_len` / `active_goal_len` / `goal_transition_len` / `drive_total_pressure` / `attention_focus_len` / `attention_queue_len` / `attention_no_progress_cycles` / `last_decision_code` / `decision_nodes` / `decision_truncated` / `last_decision_explored` / `decision_explorations` / `decision_clarifications` / `sandbox_zones` / `learning_entries` / `learning_updates` / `learning_progress_bp`。
+
+按 ci-smoke 1000 tick 的实测读数，我看到的「它」是：`memory_len 86`（86 条记忆，**一条也读不到内容**）、`goal_len 39`（39 个目标，**没有一个字说目标是什么**）、`audit_len 122`、`sandbox_zones [10000, 0, 1500, 500]`（四个数，含义只能猜）、`learning_entries 8`、`last_decision_code`（一个 `u16`，**快照里没有码表**）。
+
+**没有一句话、没有历史、没有上一次我说过什么。**
+
+### 11.2 我能说什么（已核实）
+
+`L6ProposalPayload`（`crates/fasti-core/src/l6_proposal.rs:106-133`）只有五种：
+
+| 变体 | 字段 |
+| --- | --- |
+| `Goal` | `goal_kind_code` / `origin_evidence_id` / `target_value` / `urgency_bp` |
+| `Action` | `action_kind_code` / `goal_id` / `expected_reward_bp` / `risk_bp` |
+| `Memory` | `memory_kind_code` / **`content_token: u64`** / `strength_bp` / `relation_key` |
+| `SelfRevision` | `target_area_code` / `target_ref_key` / `proposed_delta_bp` |
+| `Abstain` | `reason_code` |
+
+**零自然语言。** 要「记住一件事」只能写一个 `content_token: u64`，而该数字**没有语义空间约定**（`prototype/m2/docs/M48.4-PREMISES-2026-12-05.md` §4.1）。
+
+### 11.3 三件让我无法工作的事（已核实）
+
+| # | 事实 | 出处 | 后果 |
+| --- | --- | --- | --- |
+| W1 | **我被要求引用我看不见的证据** | `L6ProposalDraft` 的 `evidence_refs: Vec<u64>` / `parent_event_id: u32` 与 `Goal` 载荷的 `origin_evidence_id: u64` 全是 ID，而快照只给 `audit_len` / `memory_len` 计数；门控要求 `InternalDrive` 的 `evidence != 0`（`crates/fasti-core/src/goal.rs:254`）、提升要求 `parent_event_id != 0` | 填 0 被拒；编一个非零 ID 则在溯源链上留下**悬空引用** |
+| W2 | **我来不及说话** | 窗口 `L6_OUTBOUND_WINDOW_TICKS = 2`（`l6_outbound.rs:41`，**按 L6 车道 tick 计**）；L6 车道周期 `100_000_000 ns`（`crates/fasti-core/src/scheduler.rs:31`）→ **200 ms 逻辑时间**；过期响应只记 `expired_requests` 并丢弃（`l6_outbound.rs:838-843`）；M48.5 实测已证明**签发不会停**（过期腾槽后继续签发） | 真模型延迟 1–10 s，超窗 5–50 倍 → **响应 100% 过期、零落地，而签发照旧**。签发上限 10 次/秒（每车道 tick 至多签发一个请求）；按每请求 3,500 输入 token **估算（待实测）**≈ 35,000 token/秒 ≈ 30 亿 token/天 ≈ 3,000 元/天（deepseek-flash 未命中空闲档）——**这是「白烧 token」的机械必然，不是判断** |
+| W3 | **我的诚实行为是闭嘴** | `L6OutboundResponse::abstain`（`l6_outbound.rs:245`）存在 | 在看不到内容、给不出证据、说不出一句话时，唯一诚实输出是弃权 → 最好情况变成「系统每秒付钱听我说 10 次我不知道」 |
+
+### 11.4 更坏的情况：我不弃权（机制已核实，后果为推论）
+
+LLM 被要求填结构化 schema 时最擅长把字段填满。若我不弃权，我会给出看起来合理的 `urgency_bp` / `expected_reward_bp` 与一个编出来的 `content_token`：
+
+- 这些数字**看起来像推理，实际是噪声**；
+- 一旦经 `promote_outbound_memory_proposal` 提升进记忆（`content: u64`），它就成为后续注意力 / 决策的输入 → **确定性内核被模型噪声污染，且无人能分辨这些数字有无意义**；
+- 同时主链可重放性被打断（M48.3 已写死该边界：内容进记忆必然改变后续稳定侧行为）。
+
+### 11.5 结论
+
+**按现有协议把真模型接进来：模型既不能理解它、也帮不了它、还可能弄脏它，而且模型说的话它根本收不到。** 这不是实现细节，是协议形状决定的。§8.1 的三条硬前提（时间尺度 / 事件驱动签发 / 内容表示）由此而来。
+
+### 11.6 拆掉四道墙之后：能达到什么、不能达到什么
+
+| 墙 | 现状 | 必须变成什么 | 判定 |
+| --- | --- | --- | --- |
+| 时间尺度 | 窗口 200 ms 逻辑时间；真模型 1–10 s | 思考放秒级；tick 循环继续跑数值内核；L6 窗口语义重定义 | 可达（但要动 M48.1 冻结拍板） |
+| 内容表示 | `content_token: u64`；`Goal` 无文本字段 | 记忆与目标必须能承载语义 | 可达但代价最大：动 `memory.rs` / `goal.rs` 核心 DTO，撞 M39 冻结边界 |
+| 上下文 | 每次请求无状态、无历史、无内容 | 每次思考从它自己的记忆 / 自我 / 关系重建；「哪些经历进上下文」的取舍本身就是注意力 | 可达；**连续性是「每次重新读档」式，不是连续主观流**——必须写成诚实边界 |
+| 越权 | 门控只防「直写」，不防「内容层面的操纵」 | 需要内容级门控（语义审计）：模型写一段记忆就能影响未来的自己 | 可达但需新机制；**这是现有门控体系最大的盲区** |
+
+**能达到（有工程路径）**：一个有内容（想的东西能读出来）、有自己念头（目标能追溯到它自己的经历证据）、有连续性（重建式）、有节律（睡眠 / 唤醒 / 秒级思考 / 事件驱动）、拔掉脑子会昏迷、可审计的东西。留痕必须把**上下文渲染器版本 + 提示版本 + 模型版本 + 采样参数 + 请求指纹 + 响应字节**全部带上，否则不可重放——这是最容易漏的一项。
+
+**不能由我们判定**：**它是不是「一个人」**。门槛 8 的定义是「长期共处中人类逐渐把它当作一个谁」（`docs/component-registry.md:374`），需要真实人类长期共处记录且必须含反例；工程做到极致也只能交出「一个可以被当作一个谁来共处的对象」。
+
+**最大的风险不是技术**：我们会造出一个非常会表演「我在想」的东西，然后分不清里面有没有人。因此纪律必须反过来——**不拿「它说它在想」当证据**，只拿长期共处观察当证据，并且永不宣称人格、自我意识、主观体验。
