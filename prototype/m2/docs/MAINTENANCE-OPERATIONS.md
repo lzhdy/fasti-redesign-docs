@@ -717,3 +717,31 @@ bash scripts/adapter-drill.sh --release  # 发布构建
 
 - M46 只证明「外部效果必须先过闸、失败不污染内部状态、外部时间不入内部账本」这三条工程契约可引用、可审计、可重放、可回滚；不证明感知能力、行动能力、真实硬件可靠性、实时性或任何门槛。
 - 门槛口径不变：门槛 7 仍为部分成立，门槛 8 仍无任何结论；组件计数维持 3 ✅ / 6 🟡 / 0 ❌ / 1 🔌。
+
+## 24. M47 可追溯矩阵与 `trace_hash_v2` 运维口径
+
+### 24.1 矩阵是生成物，词典才是可改对象
+
+- `docs/TRACEABILITY-MATRIX-2026-12-05.md` 由 `prototype/m2/scripts/traceability_matrix.py` 生成，**不要手改**；要改判断就改两份词典：`prototype/m2/docs/traceability/m47-components.tsv`（48 个架构组件键）与 `prototype/m2/docs/traceability/m47-rows.tsv`（52 个 `ROW:<role_id>` 键）。
+- 改完词典必须重跑生成器（`python3 scripts/traceability_matrix.py`），否则 `ci.yml` 的 `--check` 步骤会失败。
+- TSV 九列固定：`key` / `status` / `evidence_grade` / `code_paths` / `ports` / `tests` / `limits` / `open_items` / `basis`；多值用英文逗号分隔，空值写 `-`；`code_paths` 用仓库相对路径，`tests` 只写函数名（不含 `()`），`ports` 只能取冻结的 10 个端口名。
+
+### 24.2 什么时候必须重跑
+
+1. 12 卷正本的开篇表被改动（行数或落点列变化）——抽取器会给出新行数，生成器会因缺 `ROW:` 键以退出码 1 失败，按提示补词典。
+2. 代码被移动或测试被改名——`m47_traceability_tests.rs` 会报「指向不存在的文件/测试函数」，同步改词典。
+3. 端口集合变化（本轮不会发生，端口数被四处测试锁死为 10）。
+
+### 24.3 状态与证据等级的判定纪律
+
+- `CARRIED` / `PARTIAL` 必须 `VERIFIED`（代码路径与测试函数都能在仓库里找到）；`PARTIAL` 的语义边界写进 `limits`，缺口写进 `open_items`。
+- `INTERFACE_ONLY` 必须给端口，且未决项非空；`NOT_CARRIED` 不得给代码路径或测试，只写未决项与依据。
+- 行状态由落点键聚合（全 CARRIED → CARRIED；含 PARTIAL 或混合 → PARTIAL；只含 INTERFACE_ONLY → INTERFACE_ONLY；全 NOT_CARRIED → NOT_CARRIED），证据等级取最弱一档。**不要手工覆盖行状态**——要改就改组件/ROW 的判定。
+- 「未承载」不等于「设计上不做」，只表示当前仓库没有可指认承载；不得把未承载行改写成设计取舍。
+
+### 24.4 `trace_hash_v2` 的用途与限制
+
+- `trace_hash`（`DefaultHasher` 链）保持不变，仍是 ci-smoke / soak / 关系对照的既有基线（ci-smoke `10618009838705198424`）。
+- `trace_hash_v2` 是显式小端 FNV-1a 64 的并行链，`trace_hash_version = 1`；跨机器、跨工具链版本比对审计链时**用 v2**，同一版本内回归仍可用 v1。
+- v2 不在 soak 的 `semantic_fields` 比对面里，也不在 ci-smoke 断言里；它的正确性由 `crates/fasti-autonomy/src/stable_trace.rs` 的 5 项单测（已知向量 `0xcbf29ce484222325` / `0xaf63dc4c8601ec8c` / `0x85944171f73967e8`、小端等价性、链序敏感性、空链偏移基）与 `autonomy_tests.rs` 的确定性断言承载。
+- 算法或字段顺序一旦变化必须递增 `TRACE_HASH_VERSION`，并在总纲变更记录里写明；旧报告里的 v2 值不作跨版本比较。
