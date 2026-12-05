@@ -84,10 +84,11 @@ prototype/m2/
 │   │   │   ├── decision.rs    八账本决策、受限短程规划、仲裁与种子探索
 │   │   │   ├── sandbox.rs      确定性四区沙箱、有界动作效果与证据令牌
 │   │   │   ├── learning.rs     情境分桶期望奖励/快慢误差 EMA 账本与有界淘汰
-│   │   │   ├── learning_store.rs  学习存储端口、内存/文件假实现与有界压缩
+│   │   │   ├── learning_store.rs  学习存储端口、内存/文件假实现、有界压缩、M39.2 候选处置行与 M39.3 压缩健康/硬上界
+│   │   │   ├── cross_file.rs   M39.4 跨文件水位只读检测（纯函数，不写状态、不发事件）
 │   │   │   ├── audit.rs       有界只读审计环
 │   │   │   └── runtime.rs     最小闭环组合根（记忆/目标/学习三存储泛型、成长注册表启动重建与权威持久窄门、身份账本七个 crate 私有窄门与只读决策提示，L6 ModelPort 泛型默认 Placeholder）
-│   │   └── tests/             跨模块契约测试（含 M40 双 Runtime 重放、M41 语言控制八问、M42a 持久 provenance、M42b 成长矫正边界、M42c R/G/S 持久重放/故障回滚、M43 身份持久/决策投影/静态边界、过载/断连/有界输出/真实进程崩溃）
+│   │   └── tests/             跨模块契约测试（含 M40 双 Runtime 重放、M41 语言控制八问、M42a 持久 provenance、M42b 成长矫正边界、M42c R/G/S 持久重放/故障回滚、M43 身份持久/决策投影/静态边界、M39 候选处置/压缩健康/崩溃 drill/静态边界、过载/断连/有界输出/真实进程崩溃）
 │   └── fasti-bench/
 │       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal/maintenance-journal-compact/goals/attention/decision/sandbox 十七种基准模式
 │   └── fasti-maintenance/
@@ -101,12 +102,12 @@ prototype/m2/
 │       └── src/bin/fasti-maintenancectl.rs
 │                                  start/stop/status 运维入口
 │   └── fasti-autonomy/
-│       ├── src/lib.rs              M25 自主闭环驱动、M38 活性/模型 fault 报告、重启恢复、trace hash 与 L2/L3 基准
+│       ├── src/lib.rs              M25 自主闭环驱动、M38 活性/模型 fault 报告、重启恢复、trace hash、L2/L3 基准与 M39.6 资源上界自描述/压缩健康
 │       ├── src/main.rs             soak/bench CLI
 │       └── tests/autonomy_tests.rs 确定性重放、恢复、故障注入、学习有效性与预算测试
 ├── benchmarks/                实机基准报告与原始输出
 ├── deploy/systemd/            内置监督器与 systemd 外部监督部署样例
-├── docs/                      运维手册、M26 起路线图、M26–M43 工单与阶段收口记录
+├── docs/                      运维手册、M26 起路线图、M26–M43（含 M39）工单与阶段收口记录
 └── scripts/                   Linux 分层门禁/soak、Windows 验证、Python IPC、维护进程基准与 M19 故障演练脚本
 ```
 
@@ -743,6 +744,22 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【工程约束】身份写入只经 crate 内窄门、只追加同一 `memory.fasti`、零自然语言原文；冲突不删除不平均，`SafetyHold` 保留异议标记与反方证据；退出、回滚和版本修订都是追加事件。Goal/Learning 保持 V1，Growth `IdentitySlot` 保持关闭，端口总数仍为 10，fasti-core 仍无第三方依赖。身份提示不得创建目标或动作、不得降低 Safety/Maintenance、不得绕过 ActionGate/WorldBoundary/沙箱二次门。
 
 【脑事实禁区】身份状态码、事件链、冲突/异议标记、叙事版本号、迁移审阅状态和决策提示 bp 只证明工程数据对象、协议、日志、回滚点和重放路径可治理；不证明人格、人格权、灵魂、主观体验、自由意志、真实自我、真实文化理解、身份形而上学连续性、身份核心、生物身份机制或门槛 8。十二问全过也只证明个体化可治理。动态长期目标权重未完整成立（提示不进 Goal 账本、不影响 `AdvanceGoal`），身份写入不进入数值审计，决策 scope 只覆盖 `SandboxDomain`/`SocialContext` 且生产默认 Placeholder 模型版本为 0 时提示休眠，`identity_ownership.rs` 2690 行与 `identity_narrative.rs` 2245 行未拆分，M43.5 写出的文件对 M42c 二进制仍 fail-closed。
+
+## M39 持久化、崩溃恢复与资源边界加固冻结（2026-12-05）
+
+【实读】M39 工单见 [`docs/M39-WORK-ORDERS.md`](docs/M39-WORK-ORDERS.md)，收口记录见 [`docs/M39-CLOSURE-2026-12-05.md`](docs/M39-CLOSURE-2026-12-05.md)。本里程碑不新增状态文件、端口或脑角色，只把「崩溃会不会双学或双完成、阻塞候选能不能处置、日志会不会无界涨、长跑会不会把内存和状态文件撑爆」四件事变成可判定、可归档、可回滚的工程契约。M39 在 M43 收口之后执行（编号顺序与执行顺序不同），总纲版本号因此由 v0.50 升为 v0.51。
+
+【实读】M39.2 在 `learning_store.rs` 增加 `C,` 候选处置行（`Prepared`/`Aborted`/`Committed`/`ManualRequired` 四类状态加纯数值原因 code，header 仍 `FASTI-LEARNING-V1`），候选 N 阻塞可显式处置，中止只追加不删原 `U` 行；旧文件对新二进制行为不变，新文件对旧二进制 fail-closed。M39.3 增加只读健康度 `LearningCompactionHealth` 与硬上界 `MAX_LEARNING_JOURNAL_LINES = 4_096`（= 4 × `COMPACT_JOURNAL_LINES = 1_024`），达界先给一次压缩恢复机会，仍达界则拒绝追加并记 fault。
+
+【实读】M39.4 用真实子进程加 SIGKILL 覆盖「学习追加后、目标提交前」与「目标提交后」两类崩溃窗口（`tests/m39_crash_drill_tests.rs` 6 项），并新增 `src/cross_file.rs` 纯函数 `evaluate_cross_file_watermarks`：按 `(time_ns, action_kind.code(), Progressed|Completed)` 三元组只读检测「学习侧已应用、目标侧无对应迁移」，只检测不修复、不写状态、不发审计事件。M39.5 冻结单写者持久化边界与沙箱/躯体不持久化口径（总纲 §5.13、`SPEC-PERSIST-01`/`SPEC-PERSIST-02`、注册表 §3.2/§3.8、运维手册 §15），并用 `tests/m39_boundary_tests.rs` 8 项静态测试锁定状态文件命名只在组合根、具体 `.fasti` 文件名恰为冻结集合、存储端口实现只在三个模块、leaf/adapter 无写句柄、Runtime 不直写。
+
+【实读】M39.6 让 `AutonomyReport` 自描述 9 个 `bound_*` 上界（`MAX_RSS_KB = 64 MiB`、`MAX_STATE_BYTES = 4 MiB`、学习 journal 上界 1 024 等）并新增 3 个压缩健康采样字段，上界与压缩健康一并进入 `passed`；`scripts/soak.sh` 增加 9 组 `max_* <= bound_*` 显式断言、压缩健康断言与 manifest 的 `resource_bounds`/`compaction_health` 两段。1800 秒口径实测 RSS 4 820 KiB（远端 7 004 KiB）/ 65 536 KiB、三状态文件 250 460 B / 4 194 304 B、journal 866 / 1 024、压缩失败 0、未达硬上界。
+
+【实读】M39.6 后 workspace 共 705 项测试通过、0 失败、0 忽略；ci-smoke `passed=true`、trace hash 保持 `10618009838705198424`；1800 秒口径 trace hash 保持 `2679075127728463834`。代码提交 `abbb534`，文档提交 `e996b45` 与 `34a86db`，远端 CI run `47473525302`、`47473804145`、`47477920985` 全部 success；Release Gate run `47473655974` success，artifact `fasti-soak-abbb5341483d7027f962ab03d3b5c9034bfd350a`（110 323 字节），manifest SHA-256 `a7fdb535f48b4faca775173e45cc72a6ffcaa6d8dd91e299680b835b52e10d3a`，远端 realtime 与 deterministic 的三个状态文件 SHA-256 一致且与本地逐字节相同。本机缺少 `cargo-clippy` 组件，不声明本地 clippy 通过。
+
+【工程约束】三状态文件仍由 Runtime 组合根单写者持有，只经三个存储端口写；不新增第四个主状态文件、端口、网络、异步、线程、SDK 或第三方依赖；端口总数仍为 10，Event Payload 仍为 `[u64;4]`，`fasti-core` 依赖仍为空，Goal/Learning 保持 V1。跨文件不一致只读检测加显式处置，不自动修复、不静默丢弃；压缩达硬上界即拒绝追加并记 fault；沙箱与躯体热状态不持久化，重启固定重建。
+
+【脑事实禁区】持久化边界、崩溃 drill、水位检测、压缩健康与资源上界只证明工程状态可引用、可审计、可重放、可回滚；不证明记忆可靠性、断电级持久化、真实记忆、人格、自我意识、灵魂、人格权、主观体验、真实自我、身份形而上学连续性、生物机制或门槛 8。跨文件检测只检测不修复；三个状态文件仍无 schema 版本号字段；压缩失败计数不跨重启且仍无外部告警通道；1800 秒 soak 未触发压缩路径（journal 峰值 866 < 1 024）；资源上界余量是拍板值不是推导值。
 
 ## Rust 工具链策略（2026-12-03）
 

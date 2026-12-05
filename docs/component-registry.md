@@ -176,7 +176,7 @@ M43 身份与价值所有权收口：脑角色主计数仍为 3 ✅、6 🟡、0
 - 未实现边界：文件端口不是生产级持久化；当前单写者，不提供多写者锁、fencing、网络服务、认证、加密、多租户隔离或断电级持久化承诺。
 - 持久化口径（M39.5 冻结，对应正本 `SPEC-PERSIST-02`）：`memory.fasti`、`goals.fasti`、`learning.fasti` 由 Runtime 组合根单写者持有，状态文件名只在组合根出现，文件内容只经 `FileMemoryStore`、`FileGoalStore`、`FileLearningStore` 三个存储端口实现写入；Runtime 自身不直写文件，L6、语言解释器、外部 adapter、leaf module、测试脚本与基准夹具不得直写，也不得新增第四个主状态文件。三文件之间没有跨文件事务、WAL 或两阶段提交；跨文件不一致只做只读检测（`Runtime::cross_file_watermark_report`）与显式处置（重写快照或人工），不自动修复、不静默丢弃，孤儿行在显式处置前永久可见。三个文件都没有 schema 版本号字段（版本即 header 字符串），该缺口未补齐。静态边界证据：`prototype/m2/crates/fasti-core/tests/m39_boundary_tests.rs`（8 项）锁定状态文件命名只在组合根、具体 `.fasti` 文件名恰为冻结集合、存储端口实现只在三个模块、leaf/adapter 模块无写句柄、沙箱与躯体不落盘、Runtime 不直写。
 - 测试口径：重复/更小任务 ID 不重复增强；崩溃后 pending 可续跑；监督器异常可恢复；维护队列不能被普通业务消息跳过。
-- 下一里程碑：M39 持久化/崩溃/资源门槛加固。
+- 下一里程碑：M39 持久化/崩溃/资源门槛加固已完成（落点见 §3.16）；下一步是 M44 长期关系 soak 与 M45 运维部署加固，M39 遗留的 schema 版本号字段与压缩失败外部告警通道需另立工单。
 
 ### 3.9 AuditObserver｜✅ 实物
 
@@ -247,6 +247,16 @@ M43 身份与价值所有权收口：脑角色主计数仍为 3 ✅、6 🟡、0
 - 测试口径：`src/identity_acceptance_tests.rs` 15 项 in-crate 验收测试（12 问 + 迁移提示交互 + 双 Runtime 重放 + 重启续写）经真实权威窄门跑完整条隔离脚本；`tests/m43_identity_acceptance_tests.rs` 6 项静态边界测试锁定纯领域无 IO/文本/依赖、七个写门 crate 私有且不外泄、端口 10、Payload 四槽、Growth `IdentitySlot` 拒绝、Goal/Learning V1 和十二问具名测试存在性；`tests/m43_identity_decision_tests.rs` 10 项、`tests/m43_identity_persistence_tests.rs` 8 项锁定决策投影与持久重放。M43.7 后 fasti-core lib 381 项、workspace 共 653 项测试通过，trace hash `10618009838705198424` 保持；M43.1–M43.7 七次远端 CI run 全部 success。
 - 未实现边界：动态长期目标权重未完整成立（提示不进 Goal 账本、不影响 `AdvanceGoal`）；身份写入不进入数值审计（无 audit 计数、无 stats 计数）；`identity_decision_scope()` 只派生 `SandboxDomain`/`SocialContext`，生产默认 `PlaceholderL6ModelPort` 版本为 0 时提示休眠；`identity_ownership.rs` 2690 行与 `identity_narrative.rs` 2245 行未拆分；M43.5 写出的文件对 M42c 二进制仍 fail-closed；不接真实 LLM、向量库、embedding、真实文化数据库、真实社交反馈或外部长期观察平台。
 - 脑事实禁区：身份状态码、事件链、冲突/异议标记、叙事版本号、迁移审阅状态和决策提示 bp 只证明工程数据对象、协议、日志、回滚点和重放路径可治理；不构成人格、人格权、灵魂、主观体验、自由意志、真实自我、真实文化理解、身份形而上学连续性、身份核心、生物身份机制或门槛 8 证据。十二问全过也只证明个体化可治理，不证明系统拥有灵魂、人格权或主观体验。
+
+### 3.16 M39 持久化、崩溃恢复与资源边界加固（跨切面工程契约，不计入脑角色端口计数）
+
+- 正本契约：总纲 `SPEC-PERSIST-01`、`SPEC-PERSIST-02`、`SPEC-SINGLE-WRITER-01`、`SPEC-DETERMINISM-01`；工单 `prototype/m2/docs/M39-WORK-ORDERS.md`，收口记录 `prototype/m2/docs/M39-CLOSURE-2026-12-05.md`。
+- 当前承载：M39.2 候选处置行 `C,`（`Prepared`/`Aborted`/`Committed`/`ManualRequired` 四类状态加纯数值原因 code，header 仍 `FASTI-LEARNING-V1`）；M39.3 只读健康度 `LearningCompactionHealth` 与硬上界 `MAX_LEARNING_JOURNAL_LINES = 4_096`；M39.4 真实子进程 SIGKILL drill 与 `cross_file.rs` 跨文件水位只读检测；M39.5 单写者与沙箱不持久化口径加 8 项静态边界测试；M39.6 autonomy 报告自描述资源上界（`bound_*`）与压缩健康进入 `passed`，`scripts/soak.sh` 显式断言。
+- 代码/测试锚点：`prototype/m2/crates/fasti-core/src/learning_store.rs`（`COMPACT_JOURNAL_LINES = 1_024`、`MAX_LEARNING_JOURNAL_LINES`、`MAX_LEARNING_DISPOSITIONS = 64`、`LearningCompactionHealth`、`LearningJournalRow`）、`src/cross_file.rs`（`CrossFileWatermarkReport`、`evaluate_cross_file_watermarks`）、`src/runtime.rs`（`learning_compaction_health()`、`cross_file_watermark_report()`）、`crates/fasti-autonomy/src/lib.rs`（`MAX_RSS_KB`、`MAX_STATE_BYTES`、`bound_*` 字段）、`tests/m39_candidate_tests.rs`、`tests/m39_compaction_tests.rs`（4 项）、`tests/m39_crash_drill_tests.rs`（6 项）、`tests/m39_boundary_tests.rs`（8 项）。
+- 权威边界：只读检测与只读健康度不写状态、不发审计事件、不改统计；压缩达硬上界即拒绝追加并记 fault，不静默丢弃；候选处置只追加 `C,` 行，不删除原 `U` 行；不新增第四个主状态文件、端口、网络、异步、线程、SDK 或第三方依赖。
+- 测试口径：M39.6 后 workspace 共 705 项测试通过、0 失败、0 忽略；ci-smoke `passed=true`、trace hash `10618009838705198424` 未漂移；1800 秒口径 trace hash `2679075127728463834` 未漂移；远端 Release Gate run `47473655974` success，artifact manifest SHA-256 `a7fdb535f48b4faca775173e45cc72a6ffcaa6d8dd91e299680b835b52e10d3a`，远端 realtime 与 deterministic 的三个状态文件 SHA-256 一致且与本地逐字节相同。
+- 未实现边界：跨文件检测只检测不修复；三个状态文件仍无 schema 版本号字段；压缩失败计数不跨重启；压缩失败仍无外部告警通道；1800 秒 soak 未触发压缩路径（journal 峰值 866 < 1 024），压缩成功/失败/硬上界仍只由 M39.3 单测覆盖；资源上界余量是拍板值不是推导值；无跨文件事务、WAL 或两阶段提交。
+- 脑事实禁区：持久化边界、崩溃 drill、水位检测、压缩健康与资源上界只证明工程状态可引用、可审计、可重放、可回滚；不证明记忆可靠性、断电级持久化、真实记忆、人格、自我意识、灵魂、人格权、主观体验、身份形而上学连续性、生物机制或门槛 8。
 
 ## 4. 第一版“最小个体”门槛状态
 

@@ -222,17 +222,17 @@ M23 将世界事件路径从固定 observe 改为决策引擎选行动。建议�
 
 ### 13.3 提交与故障语义
 
-行动提交顺序为：学习预览 → 追加幂等候选更新 → 驱动与目标进度/完成在副本账本内批量落盘 → 学习账本 apply → 回写真实沙箱。学习追加或目标提交失败时不回写真实沙箱与热目标账本，热学习编号不推进；学习账本 apply 位于目标提交之后，若 apply 失败则目标可能已提交（preview 已校验，正常路径不应触发），真实沙箱仍不回写。学习存储可能已保留候选 N（热账本仍为 N−1），重试时按编号逐项校验、幂等吸收，同反馈可安全重试，不会触发 `DuplicateAction`。若在学习追加后、目标提交前崩溃，重启会恢复学习 N，但目标进度可能丢失且不会自动重放，这是避免重复计奖的 at-most-once 选择。候选 N 写入后若目标被 abandon/切换或原动作已不可重试，可能持续阻塞后续不同动作；此时必须显式恢复或人工处置，prepared/abort 记录留待后续里程碑。运维排查时应先看 `learning_store_failures` 与 `KIND_AUDIT_FAULT`，再核对沙箱 `last_action_id` 是否仍为初始值；不要在失败后手动补发同一行动，重试由存储编号幂等吸收重复候选。
+行动提交顺序为：学习预览 → 追加幂等候选更新 → 驱动与目标进度/完成在副本账本内批量落盘 → 学习账本 apply → 回写真实沙箱。学习追加或目标提交失败时不回写真实沙箱与热目标账本，热学习编号不推进；学习账本 apply 位于目标提交之后，若 apply 失败则目标可能已提交（preview 已校验，正常路径不应触发），真实沙箱仍不回写。学习存储可能已保留候选 N（热账本仍为 N−1），重试时按编号逐项校验、幂等吸收，同反馈可安全重试，不会触发 `DuplicateAction`。若在学习追加后、目标提交前崩溃，重启会恢复学习 N，但目标进度可能丢失且不会自动重放，这是避免重复计奖的 at-most-once 选择。候选 N 写入后若目标被 abandon/切换或原动作已不可重试，可能持续阻塞后续不同动作；此时必须显式恢复或人工处置。M39.2 已落地显式处置：追加 `C,` 候选处置行（`Prepared`/`Aborted`/`Committed`/`ManualRequired` 四类状态加纯数值原因 code），中止只追加不删原 `U` 行，处置记录上限 `MAX_LEARNING_DISPOSITIONS = 64`（终态优先淘汰，活跃 `Prepared` 必须保留）；候选已压缩进条目镜像时只能记 `ManualRequired`，需显式重写快照。运维排查时应先看 `learning_store_failures` 与 `KIND_AUDIT_FAULT`，再核对沙箱 `last_action_id` 是否仍为初始值；不要在失败后手动补发同一行动，重试由存储编号幂等吸收重复候选。
 
 ### 13.4 文件学习存储
 
-`FileLearningStore` 文件头为 `FASTI-LEARNING-V1`，条目镜像 `E,` 行、追加更新 `U,` 行；追加按行同步，快照替换走临时文件 + `sync_all` + 原子 rename；追加日志达到 1,024 行后 best-effort 压缩为条目镜像，压缩失败保留高水位计数，下次追加再试。条目与近期更新窗口有界，但压缩失败被吞掉且当前没有 compaction failure 计数，持续失败时 `U` 行可能无界增长，需由外部运维监控日志大小。跨会话启动时调用 `Runtime::restore_learning()` 恢复学习水位与条目；沙箱本身不持久化，本地编号重启后从 1 开始。M33 后，长时间运行的默认 soak 由 Sleep 控制窗口在进程内有界恢复 Sandbox Resource 和躯体能量，不再依赖定时外部燃料兜底；外部 `inject_sandbox_event(Resource, ...)` 与 `Runtime::restore_energy(...)` 仍保留给真实环境适配器或运维慢路径。Sleep 恢复不创建沙箱 outcome、不推进 action id、不写学习样本。
+`FileLearningStore` 文件头为 `FASTI-LEARNING-V1`，条目镜像 `E,` 行、追加更新 `U,` 行、M39.2 候选处置 `C,` 行；追加按行同步，快照替换走临时文件 + `sync_all` + 原子 rename；追加日志达到 `COMPACT_JOURNAL_LINES = 1_024` 行后 best-effort 压缩为条目镜像，压缩失败保留高水位并在下次追加再试。M39.3 起压缩失败不再被吞掉：只读健康度 `Runtime::learning_compaction_health()` 透出 `journal_lines`、`compaction_failures`、`consecutive_compaction_failures`、`last_failure_code` 与 `at_hard_bound`；未压缩 `U` 行数达硬上界 `MAX_LEARNING_JOURNAL_LINES = 4_096` 时先给一次压缩恢复机会，仍达界则拒绝新追加并记 fault（fail-closed，不静默丢弃）；失败计数是本实例的、不跨重启，`journal_lines` 重启后按文件实际 `U` 行数重算，上界本身仍然生效。M39.6 起该健康度已接入 autonomy 报告（`max_learning_journal_lines` 跨重启取最大、`max_compaction_failures` 各会话最大值、`learning_at_hard_bound` 任一会话达界）并进入 `passed`，`scripts/soak.sh` 另有显式断言；仍无外部监控/告警通道。跨会话启动时调用 `Runtime::restore_learning()` 恢复学习水位与条目；沙箱本身不持久化，本地编号重启后从 1 开始。M33 后，长时间运行的默认 soak 由 Sleep 控制窗口在进程内有界恢复 Sandbox Resource 和躯体能量，不再依赖定时外部燃料兜底；外部 `inject_sandbox_event(Resource, ...)` 与 `Runtime::restore_energy(...)` 仍保留给真实环境适配器或运维慢路径。Sleep 恢复不创建沙箱 outcome、不推进 action id、不写学习样本。
 
 【工程约束】学习文件仍属于 L5/独立维护进程持久化边界，不进入 L0/L1；同一学习文件必须维持单写者。沙箱是纯内存确定性假实现，不接大模型、自然语言、网络、真实机器人、多智能体或多写者；不宣称父目录 fsync、机器断电或文件系统掉数据后的持久性。
 
-### 13.5 M34 分层记忆与 V3 文件端口
+### 13.5 M34 分层记忆与 Memory 文件端口（当前 V4）
 
-`FileMemoryStore` 当前检查点头为 `FASTI-MEMORY-V3,<last_task_id>`。V3 行固定八字段：`id,time_ns,kind,content,strength_bp,evidence_id,parent_event_id,relation_key`。类型编码为 Episodic=0、Semantic=1、Procedural=2、Relational=3；重启后按 `(time_ns, id)` 恢复顺序，并重建 kind/time、content、evidence、parent、relation 索引。旧 V2/V1 五字段行允许以零证据 legacy Episodic 迁移；新生产记录必须带非零 evidence_id 和非零 parent_event_id，Relational 必须带非零 relation_key，其他类型 relation_key 必须为零。非法证据、父事件或关系键按 `PortError::Corrupted` 处理。
+`FileMemoryStore` 当前检查点头为 `FASTI-MEMORY-V4,{last_task_id},{schema_version},{next_provenance_seq}`（`schema_version` 必须等于 `STABLE_PROVENANCE_SCHEMA_VERSION`、`next_provenance_seq` 必须非 0，否则 `PortError::Corrupted`）。正文按前缀分派：`P,` provenance journal 行、`M,` 记忆行（带 provenance seq 引用，重复 `id` 即 `Corrupted`）、M42c 的 `R,`/`G,`/`S,` 成长行与 M43 的 `IV,`/`IE,`/`IC,`/`IN,`/`IT,` 身份行；未知前缀、字段数不符、未知 code、重复或断序 seq 一律 fail-closed。V1（无头 legacy 行）、V2、V3 旧文件仍可读：首次 consolidation 时保留 legacy source，写临时文件 + sync + 原子 rename，并生成与原文字节一致的 `.v4-migration-backup`，迁移失败不覆盖原文件。类型编码仍为 Episodic=0、Semantic=1、Procedural=2、Relational=3；重启后按 `(time_ns, id)` 恢复顺序，并重建 kind/time、content、evidence、parent、relation 索引。V3 八字段（`id,time_ns,kind,content,strength_bp,evidence_id,parent_event_id,relation_key`）是 legacy 兼容面：旧 V2/V1 五字段行允许以零证据 legacy Episodic 迁移；新生产记录必须带非零 evidence_id 和非零 parent_event_id，Relational 必须带非零 relation_key，其他类型 relation_key 必须为零。非法证据、父事件或关系键按 `PortError::Corrupted` 处理。
 
 运维查询可走 Runtime 只读记忆组合方法：按类型和时间召回、按 evidence_id 召回、按 relation_key 召回；新增审计事件 `KIND_MEMORY_EVIDENCE_RECALLED=40`、`KIND_MEMORY_RELATION_RECALLED=41`。Runtime 是唯一记忆写入口，目标/决策/注意/行动叶子模块不得直写文件或内存记忆存储实现；记忆存储失败沿用 fault 隔离，只记录统计和审计故障，不阻断闭环。
 
@@ -303,9 +303,10 @@ stdout 输出一行 JSON，stderr 按 `--progress-sec` 输出进度。重点字�
 - M35–M37 模型 fault：`self_model_faults`、`other_model_faults`、`social_mirror_faults`；
 - 其他故障：`audit_faults`、`sandbox_action_failures`、`goal_store_failures`、`learning_store_failures`、`memory_write_failures`、`decision_safety_denied`；
 - 容量与资源：`max_queue_len`、`max_output_len`、`max_audit_len`、`max_goal_len`、`max_memory_len`、`max_learning_entries`、`max_rss_kb`、`max_state_bytes`；
+- M39.6 压缩健康与自描述上界：`max_learning_journal_lines`、`max_compaction_failures`、`learning_at_hard_bound`；上界 `bound_queue_len`、`bound_output_len`、`bound_audit_len`、`bound_goal_len`、`bound_memory_len`、`bound_learning_entries`、`bound_rss_kb`（`MAX_RSS_KB = 64 MiB`）、`bound_state_bytes`（`MAX_STATE_BYTES = 4 MiB`）、`bound_learning_journal_lines`（`COMPACT_JOURNAL_LINES = 1_024`）；
 - 重放与裁决：`trace_hash`、`final_zones`、`passed`。
 
-正常 soak 的 `passed=true` 要求：至少完成 1 个目标、0 丢失、0 重复完成、行动与学习非零、各容器不超过容量、0 审计/存储/沙箱行动故障、三类模型 fault 为 0，且 `max_progress_gap_ticks <= max_allowed_progress_gap_ticks`。故障注入测试单独验证 `passed=false` 的故障场景不会崩溃，并检查 `KIND_AUDIT_FAULT`。
+正常 soak 的 `passed=true` 要求：至少完成 1 个目标、0 丢失、0 重复完成、行动与学习非零、各容器不超过容量、0 审计/存储/沙箱行动故障、三类模型 fault 为 0，且 `max_progress_gap_ticks <= max_allowed_progress_gap_ticks`；M39.6 起还要求 `max_rss_kb <= bound_rss_kb`、`max_state_bytes <= bound_state_bytes`、`max_learning_journal_lines <= bound_learning_journal_lines`、`max_compaction_failures == 0` 且 `learning_at_hard_bound == false`。故障注入测试单独验证 `passed=false` 的故障场景不会崩溃，并检查 `KIND_AUDIT_FAULT`。
 
 【工程约束】`stalled_windows` 是观测值，不是“必须为 0”的硬门槛；硬门槛看最大无进展间隔。M38.6 默认 18,000 tick soak 的 `stalled_windows=54`，但 `max_progress_gap_ticks=69`，小于阈值 500。`tick_overruns` 表示某个墙钟 tick 的实际耗时超过配置间隔，是宿主调度/文件 I/O 尾延迟证据，不进入语义状态；不得通过删除 sleep、跳过审计或降低门控来清零。`trace_hash` 只证明相同逻辑脚本可重放，不证明主观体验、人格或自我意识。
 
@@ -360,7 +361,7 @@ GitHub Release Gate 使用 `actions/upload-artifact@v7.0.2` 上传证据，`if-n
 - 跨文件不一致只做**只读检测**：`Runtime::cross_file_watermark_report()` 返回 `Result<CrossFileWatermarkReport, PortError>`，只读缓存快照、journal 行、处置记录与目标快照，**不写状态、不发审计事件、不改统计**。关键字段：`checked_rows`（纳入校验的学习更新行数）、`unverifiable_rows`（目标迁移历史窗口未覆盖、无法判定的行数）、`aborted_rows`（已有 `Aborted` 处置记录而排除的行数）、`learning_ahead_of_goals`（是否检出「学习侧已应用、目标侧无对应迁移」）、`orphaned_outcome_id`（首个孤儿更新编号，0 表示无）。
 - **只检测不修复**：本系统不自动回滚、不自动补写、不静默丢弃。`learning_ahead_of_goals=true` 或 `orphaned_outcome_id != 0` 时，处置方式是显式重写快照或人工处置；在此之前孤儿行永久可见。
 - 判定范围有限：只校验「成功且必然产生进度迁移」的组合（`expects_goal_transition`）；`Observe` 作用于非 Exploration 目标等合法零进度组合不校验，宁可少查几行也不误报。journal 压缩后 `U` 行消失 → `checked_rows` 减少；目标迁移历史截断窗口外的行计入 `unverifiable_rows`。
-- 学习侧另有只读健康度 `Runtime::learning_compaction_health()`（`journal_lines`、`compaction_failures`、`consecutive_compaction_failures`、`last_failure_code`、`at_hard_bound`）；硬上界 `MAX_LEARNING_JOURNAL_LINES = 4_096` 触发即拒绝追加并记 fault，不静默丢弃。压缩失败告警尚未接入 autonomy 报告。
+- 学习侧另有只读健康度 `Runtime::learning_compaction_health()`（`journal_lines`、`compaction_failures`、`consecutive_compaction_failures`、`last_failure_code`、`at_hard_bound`）；硬上界 `MAX_LEARNING_JOURNAL_LINES = 4_096` 触发即拒绝追加并记 fault，不静默丢弃。M39.6 起压缩健康已接入 autonomy 报告并进入 `passed`（`max_learning_journal_lines`、`max_compaction_failures`、`learning_at_hard_bound`），`scripts/soak.sh` 另有显式断言；仍无外部监控/告警通道。
 
 ### 15.3 沙箱与躯体不持久化
 
@@ -375,3 +376,36 @@ GitHub Release Gate 使用 `actions/upload-artifact@v7.0.2` 上传证据，`if-n
 - 无跨文件事务；跨文件检测只检测不修复；内存端口不保留 journal 明细。
 - M39.4 的撕裂尾行由子进程写半行后 SIGKILL 构造，磁盘状态与真实撕裂一致，但不是中断真实 write 系统调用所得；`goals.fasti` 生产写入走原子替换，撕裂尾行只可能来自外部损坏。
 - 本节只证明工程上可引用、可审计、可重放、可回滚；不证明记忆可靠性、断电级持久化、人格、自我意识、灵魂、人格权、主观体验、真实自我、身份形而上学连续性、生物机制或门槛 8。
+
+## 16. M39.6 资源上界与压缩健康运维口径
+
+本节是 M39.6 冻结的运维口径，与 `prototype/m2/benchmarks/2026-12-05-m39.6-soak-bounds.md` 和工单 `M39-WORK-ORDERS.md` §10.5 一致。
+
+### 16.1 上界由报告自描述
+
+- `AutonomyReport` 自带 9 个 `bound_*` 字段（队列、输出、审计环、目标、记忆、学习条目、RSS、状态字节、学习 journal 行）与 3 个采样字段（`max_learning_journal_lines`、`max_compaction_failures`、`learning_at_hard_bound`）。运维与脚本一律读报告里的上界，不要在 shell 或文档里另抄一份数，避免双份漂移。
+- 上界常量：`MAX_RSS_KB = 64 * 1024`（64 MiB）、`MAX_STATE_BYTES = 4 * 1024 * 1024`（4 MiB）、`bound_learning_journal_lines = COMPACT_JOURNAL_LINES = 1_024`（不取硬上界 4 096：采样水位超过 1 024 就等于压缩失败，必须红）。
+- 上界与压缩健康已进入 `passed`，因此 ci-smoke、短 soak 与全部 autonomy 测试都受同一组约束，不只长 soak 才检查。
+
+### 16.2 soak 脚本断言与 manifest
+
+- `scripts/soak.sh` 的 python 段新增 9 组 `max_* <= bound_*` 显式断言与压缩健康断言（journal ≤ 上界、压缩失败 == 0、未达硬上界），语义一致性字段同步增加 12 个；manifest 新增 `resource_bounds`（measured vs bound）与 `compaction_health` 两段，`files` 仍逐文件字节数加 SHA-256。
+- `SOAK VERIFY` 打印行增加 rss、state_bytes、journal_lines 与 compaction_failures，便于人工一眼核对。
+
+### 16.3 实测与余量
+
+- 1800 秒口径（18 000 tick）本地实测：RSS 4 820 KiB / 65 536 KiB、三状态文件 250 460 B / 4 194 304 B、journal 866 / 1 024、压缩失败 0、未达硬上界；远端 Release Gate run `47473655974` 实测 RSS 7 004 KiB，其余一致。
+- 状态文件分解：`goals.fasti` 14 050 B + `learning.fasti` 60 751 B + `memory.fasti` 175 659 B = 250 460 B。
+- 余量是拍板值不是推导值：容量配置（目标上限、记忆上限、学习条目上限、审计环容量、tick 频率）调整后必须重新复核上界。
+
+### 16.4 排查顺序
+
+- `passed=false` 且 `max_rss_kb` 或 `max_state_bytes` 超界：先确认同机没有并发 soak、状态目录没有被两个写者共享，再看容量配置是否被调大。
+- `max_learning_journal_lines > bound_learning_journal_lines` 或 `max_compaction_failures > 0`：按 `last_failure_code` 查磁盘只读挂载、空间不足或权限抖动；不要手工删 `U` 行或改写 `learning.fasti`。
+- `learning_at_hard_bound=true`：闭环会按设计拒绝追加并记 fault；磁盘恢复后下一次追加即可压缩成功并继续，不要用外部脚本强行清日志。
+
+### 16.5 未成立项（不得在后续文档中升格）
+
+- 1800 秒口径 soak 未触发压缩路径（journal 峰值 866 < 1 024），压缩成功/失败/硬上界路径仍只由 M39.3 单测与 `crates/fasti-core/tests/m39_compaction_tests.rs` 覆盖。
+- `max_compaction_failures` 不跨重启；1800 秒是单次采样不是长稳结论；wall-clock 量（`tick_overruns`、`max_tick_us`、`wall_duration_ms`）不进语义一致性比对。
+- 压缩失败仍无外部监控/告警通道；本节只证明工程上可引用、可审计、可重放、可回滚。
