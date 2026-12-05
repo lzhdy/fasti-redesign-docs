@@ -9,8 +9,9 @@ use crate::l6_model::{
     L6ReadOnlySnapshot, L6_PROTOCOL_VERSION,
 };
 use crate::l6_outbound::{
-    L6OutboundDisposition, L6OutboundLedger, L6OutboundRequest, L6OutboundResponse,
-    L6OutboundResponseReport, L6OutboundStats,
+    L6OutboundDisposition, L6OutboundHostHealth, L6OutboundLedger, L6OutboundRequest,
+    L6OutboundResponse, L6OutboundResponseReport, L6OutboundSessionOutcome, L6OutboundStats,
+    L6OutboundTerminalRecord, L6_MAX_ENVELOPE_LINKS,
 };
 use crate::l6_proposal::{
     BoundedL6ProposalQueue, L6ExpiryReport, L6ProposalDraft, L6ProposalError,
@@ -174,6 +175,9 @@ pub struct L6RuntimeCoordinator {
     /// M48.1 deferred out-of-process correlation ledger. Volatile, bounded and
     /// never a writer: it only decides whether a response may be applied.
     outbound: L6OutboundLedger,
+    /// M48.2 envelope-id to request-id links for admitted out-of-process
+    /// candidates. Volatile, bounded, and never a writer.
+    outbound_links: Vec<(u64, u64)>,
 }
 
 impl Default for L6RuntimeCoordinator {
@@ -189,6 +193,7 @@ impl L6RuntimeCoordinator {
             circuit: L6CircuitBreaker::default(),
             stats: L6RuntimeStats::default(),
             outbound: L6OutboundLedger::new(),
+            outbound_links: Vec::new(),
         }
     }
 
@@ -206,6 +211,50 @@ impl L6RuntimeCoordinator {
 
     pub(crate) fn outbound_ledger_mut(&mut self) -> &mut L6OutboundLedger {
         &mut self.outbound
+    }
+
+    /// M48.2 request id that produced one admitted out-of-process envelope.
+    pub(crate) fn outbound_request_of_envelope(&self, envelope_id: u64) -> Option<u64> {
+        self.outbound_links
+            .iter()
+            .find(|(envelope, _)| *envelope == envelope_id)
+            .map(|(_, request_id)| *request_id)
+    }
+
+    /// M48.2 settled record of one request id, if the ledger still has it.
+    pub(crate) fn outbound_terminal_record(
+        &self,
+        request_id: u64,
+    ) -> Option<L6OutboundTerminalRecord> {
+        self.outbound.terminal_record_of(request_id)
+    }
+
+    /// M48.2 session handshake. Only an accepted handshake binds anything.
+    pub(crate) fn outbound_begin_session(
+        &mut self,
+        protocol_version: u16,
+        model_version: u64,
+        session_nonce: u64,
+    ) -> L6OutboundSessionOutcome {
+        self.outbound
+            .begin_session(protocol_version, model_version, session_nonce)
+    }
+
+    /// M48.2 expected model version bound by the last accepted handshake.
+    pub(crate) fn outbound_session_model_version(&self) -> u64 {
+        self.outbound.session_model_version()
+    }
+
+    /// M48.2 read-only host health. It changes nothing.
+    pub(crate) fn outbound_host_health(&self) -> L6OutboundHostHealth {
+        self.outbound.host_health()
+    }
+
+    fn link_outbound_envelope(&mut self, envelope_id: u64, request_id: u64) {
+        if self.outbound_links.len() >= L6_MAX_ENVELOPE_LINKS {
+            self.outbound_links.remove(0);
+        }
+        self.outbound_links.push((envelope_id, request_id));
     }
 
     pub(crate) fn outbound_begin_lane(&mut self) -> u64 {
@@ -313,6 +362,7 @@ impl L6RuntimeCoordinator {
             );
             match self.queue.submit(now_ns, draft) {
                 Ok(envelope_id) => {
+                    self.link_outbound_envelope(envelope_id, admission.request_id);
                     submitted_envelope_ids.push(envelope_id);
                     self.stats.proposals_submitted =
                         self.stats.proposals_submitted.saturating_add(1);

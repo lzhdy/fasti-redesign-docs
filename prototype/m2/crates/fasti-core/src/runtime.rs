@@ -45,7 +45,10 @@ use crate::event::{
     MODULE_MEMORY, MODULE_MOTIVATION, MODULE_NEURAL, MODULE_OTHER, MODULE_SANDBOX, MODULE_SELF,
     MODULE_SOMATIC, MODULE_WORLD,
 };
-use crate::event::{KIND_ADAPTER_ACTION, KIND_ADAPTER_FAULT, KIND_ADAPTER_PERCEPT};
+use crate::event::{
+    KIND_ADAPTER_ACTION, KIND_ADAPTER_FAULT, KIND_ADAPTER_PERCEPT,
+    KIND_OUTBOUND_PROMOTION_DUAL_FINGERPRINT,
+};
 use crate::goal::{
     Goal, GoalDraft, GoalError, GoalKind, GoalLedger, GoalLedgerSnapshot, GoalStatus,
     GoalTransition, GoalTransitionKind,
@@ -77,7 +80,8 @@ use crate::l6_model::{
     PlaceholderL6ModelPort, L6_PROTOCOL_VERSION,
 };
 use crate::l6_outbound::{
-    L6OutboundDisposition, L6OutboundLaneReport, L6OutboundModelPort, L6OutboundStats,
+    L6OutboundDisposition, L6OutboundHostHealth, L6OutboundLaneReport, L6OutboundModelPort,
+    L6OutboundSessionOutcome, L6OutboundStats, L6_OUTBOUND_PROTOCOL_VERSION,
 };
 use crate::l6_proposal::{
     L6ProposalDisposition, L6ProposalEnvelope, L6ProposalError, L6ProposalKind, L6ProposalPayload,
@@ -171,6 +175,16 @@ pub enum RuntimeMemoryPromotionError {
     /// 记忆写入侧判据拒绝（证据/父事件为零、关系键与类型不符或 ID 溢出）。
     /// 上游守卫已覆盖当前生产路径，此处是防御性 fail-closed 出口。
     MemoryWriteRejected(MemoryWriteError),
+    /// M48.2：该信封不是进程外适配器来源，不能走进程外提升入口。
+    NotOutboundEnvelope,
+    /// M48.2：协调器侧表里没有该信封的请求链接（易失，或从未由进程外响应产生）。
+    OutboundLinkMissing,
+    /// M48.2：账本终态环里已经没有该请求的记录（被挤出或从未结算）。
+    OutboundRecordUnavailable,
+    /// M48.2：账本记得该请求，但结算处置不是 `Admitted`。
+    OutboundRecordNotAdmitted,
+    /// M48.2：账本记录的签发指纹与信封指纹不一致。
+    OutboundFingerprintMismatch,
     Port(PortError),
 }
 
@@ -181,6 +195,19 @@ pub struct MemoryPromotionReceipt {
     pub memory_id: u32,
     pub provenance_seq: u64,
     pub disposition: L6ProposalDisposition,
+}
+
+/// M48.2 origin of one memory promotion attempt. It selects which freshness
+/// rule applies and whether dual-fingerprint evidence is recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MemoryPromotionOrigin {
+    /// Produced inside the tick by the synchronous lane.
+    InProcess,
+    /// Produced by an admitted out-of-process response for `request_id`.
+    OutOfProcess {
+        request_id: u64,
+        issued_fingerprint: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1417,10 +1444,40 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
 
     /// M48.1 session handshake: the host process declares the nonce that
     /// scopes its request ids. Ids already issued keep their original value.
+    ///
+    /// M48.2 keeps this low-level setter for tests and low-level hosts. A real
+    /// host must go through [`Runtime::begin_l6_outbound_session`], which also
+    /// checks the protocol version, the model version and outstanding requests.
     pub fn set_l6_outbound_session_nonce(&mut self, session_nonce: u64) {
         self.l6
             .outbound_ledger_mut()
             .set_session_nonce(session_nonce);
+    }
+
+    /// M48.2 audited session handshake. Fixed order: protocol version, nonce,
+    /// model version, outstanding requests. Only `Accepted` binds the nonce
+    /// and the expected model version; every refusal is an observation and
+    /// leaves the ledger untouched apart from its rejection counter.
+    pub fn begin_l6_outbound_session(
+        &mut self,
+        protocol_version: u16,
+        model_version: u64,
+        session_nonce: u64,
+    ) -> L6OutboundSessionOutcome {
+        self.l6
+            .outbound_begin_session(protocol_version, model_version, session_nonce)
+    }
+
+    /// M48.2 expected model version bound by the last accepted handshake.
+    /// `0` means unbound, and issuance falls back to the port's own version.
+    pub fn l6_outbound_session_model_version(&self) -> u64 {
+        self.l6.outbound_session_model_version()
+    }
+
+    /// M48.2 read-only host health derived from the ledger counters. Calling
+    /// it changes nothing and drives no circuit.
+    pub fn l6_outbound_host_health(&self) -> L6OutboundHostHealth {
+        self.l6.outbound_host_health()
     }
 
     pub fn l6_stats(&self) -> L6RuntimeStats {
@@ -1810,6 +1867,61 @@ impl<
         envelope_id: u64,
         now_ns: u64,
     ) -> Result<MemoryPromotionReceipt, RuntimeMemoryPromotionError> {
+        self.promote_memory_envelope(envelope_id, now_ns, MemoryPromotionOrigin::InProcess)
+    }
+
+    /// M48.2 promotion entry for a candidate produced by an admitted
+    /// out-of-process response.
+    ///
+    /// Every gate of the synchronous path still applies, in the same order,
+    /// except one: the candidate no longer has to match the *current* state.
+    /// In its place the issued fingerprint must still be verifiable in the
+    /// bounded ledger, and the promotion records both fingerprints as audit
+    /// evidence. Nothing else is relaxed.
+    pub fn promote_outbound_memory_proposal(
+        &mut self,
+        envelope_id: u64,
+        now_ns: u64,
+    ) -> Result<MemoryPromotionReceipt, RuntimeMemoryPromotionError> {
+        let envelope = self
+            .l6
+            .queue()
+            .get(envelope_id)
+            .cloned()
+            .ok_or(RuntimeMemoryPromotionError::UnknownEnvelope)?;
+        if envelope.source != L6ProposalSourceCategory::OutOfProcessAdapter {
+            return Err(RuntimeMemoryPromotionError::NotOutboundEnvelope);
+        }
+        let request_id = self
+            .l6
+            .outbound_request_of_envelope(envelope_id)
+            .ok_or(RuntimeMemoryPromotionError::OutboundLinkMissing)?;
+        let record = self
+            .l6
+            .outbound_terminal_record(request_id)
+            .ok_or(RuntimeMemoryPromotionError::OutboundRecordUnavailable)?;
+        if record.disposition != L6OutboundDisposition::Admitted {
+            return Err(RuntimeMemoryPromotionError::OutboundRecordNotAdmitted);
+        }
+        if record.snapshot_fingerprint != envelope.input_snapshot_fingerprint {
+            return Err(RuntimeMemoryPromotionError::OutboundFingerprintMismatch);
+        }
+        self.promote_memory_envelope(
+            envelope_id,
+            now_ns,
+            MemoryPromotionOrigin::OutOfProcess {
+                request_id,
+                issued_fingerprint: record.snapshot_fingerprint,
+            },
+        )
+    }
+
+    fn promote_memory_envelope(
+        &mut self,
+        envelope_id: u64,
+        now_ns: u64,
+        origin: MemoryPromotionOrigin,
+    ) -> Result<MemoryPromotionReceipt, RuntimeMemoryPromotionError> {
         let envelope = self
             .l6
             .queue()
@@ -1817,7 +1929,26 @@ impl<
             .cloned()
             .ok_or(RuntimeMemoryPromotionError::UnknownEnvelope)?;
         let (kind, content_token, strength_bp, relation_key) = Self::memory_payload(&envelope)?;
-        self.validate_memory_envelope(&envelope, now_ns)?;
+        match origin {
+            MemoryPromotionOrigin::InProcess => self.validate_memory_envelope(&envelope, now_ns)?,
+            MemoryPromotionOrigin::OutOfProcess { .. } => {
+                self.validate_memory_envelope_with_freshness(&envelope, now_ns, false)?
+            }
+        }
+        // M48.2 evidence is captured before anything is written, so it is the
+        // state at the moment the promotion was decided and can be recomputed
+        // independently by an auditor.
+        let outbound_evidence = match origin {
+            MemoryPromotionOrigin::InProcess => None,
+            MemoryPromotionOrigin::OutOfProcess {
+                request_id,
+                issued_fingerprint,
+            } => Some((
+                request_id,
+                issued_fingerprint,
+                self.current_l6_snapshot_fingerprint(now_ns),
+            )),
+        };
         if envelope.disposition != L6ProposalDisposition::Pending {
             return Err(RuntimeMemoryPromotionError::AlreadyTerminal);
         }
@@ -1889,6 +2020,14 @@ impl<
             stored.reason_code,
             stored.target_id,
         );
+        if let Some((request_id, issued_fingerprint, promotion_fingerprint)) = outbound_evidence {
+            self.record_outbound_promotion_audit(
+                envelope_id,
+                request_id,
+                issued_fingerprint,
+                promotion_fingerprint,
+            );
+        }
         self.rebuild_self_model();
         self.rebuild_other_model();
         self.rebuild_social_mirror();
@@ -2171,6 +2310,20 @@ impl<
         envelope: &L6ProposalEnvelope,
         now_ns: u64,
     ) -> Result<(), RuntimeMemoryPromotionError> {
+        self.validate_memory_envelope_with_freshness(envelope, now_ns, true)
+    }
+
+    /// M48.2: the same gate with the state-equality requirement optional.
+    ///
+    /// Order and every other check are identical to the synchronous path; only
+    /// the "current state must still equal the issued snapshot" comparison is
+    /// skipped for candidates that came back from an out-of-process host.
+    fn validate_memory_envelope_with_freshness(
+        &self,
+        envelope: &L6ProposalEnvelope,
+        now_ns: u64,
+        require_current_state: bool,
+    ) -> Result<(), RuntimeMemoryPromotionError> {
         if envelope.kind() != L6ProposalKind::Memory {
             return Err(RuntimeMemoryPromotionError::KindNotEnabled);
         }
@@ -2182,15 +2335,17 @@ impl<
         if envelope.expires_at_ns <= now_ns {
             return Err(RuntimeMemoryPromotionError::TtlExpired);
         }
-        let snapshot = L6ReadOnlySnapshot::new(
-            envelope.created_at_ns,
-            self.snapshot(),
-            self.self_model_snapshot(),
-            self.other_model_snapshot(),
-            self.social_mirror_snapshot(),
-        );
-        if envelope.input_snapshot_fingerprint != snapshot.fingerprint() {
-            return Err(RuntimeMemoryPromotionError::SnapshotExpired);
+        if require_current_state {
+            let snapshot = L6ReadOnlySnapshot::new(
+                envelope.created_at_ns,
+                self.snapshot(),
+                self.self_model_snapshot(),
+                self.other_model_snapshot(),
+                self.social_mirror_snapshot(),
+            );
+            if envelope.input_snapshot_fingerprint != snapshot.fingerprint() {
+                return Err(RuntimeMemoryPromotionError::SnapshotExpired);
+            }
         }
         let (kind, _, _, relation_key) = Self::memory_payload(envelope)?;
         let relation_valid = matches!(
@@ -2252,7 +2407,11 @@ impl<
             envelope_id: envelope.envelope_id,
             rollback_id: envelope.rollback_id,
             source: Self::map_source(envelope.source),
-            protocol_version: L6_PROTOCOL_VERSION,
+            protocol_version: if envelope.source == L6ProposalSourceCategory::OutOfProcessAdapter {
+                L6_OUTBOUND_PROTOCOL_VERSION
+            } else {
+                L6_PROTOCOL_VERSION
+            },
             schema_version: STABLE_PROVENANCE_SCHEMA_VERSION,
             prompt_version: L6_PROMPT_VERSION,
             model_version: envelope.model_version,
@@ -2382,6 +2541,43 @@ impl<
                 u64::from(disposition.code()),
                 u64::from(reason.code()),
                 target_id,
+            ),
+        );
+        self.audit.push(event);
+    }
+
+    /// M48.2 fingerprint of the state as it is at promotion time. It is
+    /// evidence only: it is never compared against anything.
+    fn current_l6_snapshot_fingerprint(&self, now_ns: u64) -> u64 {
+        L6ReadOnlySnapshot::new(
+            now_ns,
+            self.snapshot(),
+            self.self_model_snapshot(),
+            self.other_model_snapshot(),
+            self.social_mirror_snapshot(),
+        )
+        .fingerprint()
+    }
+
+    /// M48.2 dual-fingerprint evidence for one out-of-process promotion.
+    /// Payload order is fixed: envelope id, request id, issued fingerprint,
+    /// promotion-time fingerprint.
+    fn record_outbound_promotion_audit(
+        &mut self,
+        envelope_id: u64,
+        request_id: u64,
+        issued_fingerprint: u64,
+        promotion_fingerprint: u64,
+    ) {
+        let event = self.clock.make_event(
+            MODULE_MEMORY,
+            MODULE_AUDIT,
+            KIND_OUTBOUND_PROMOTION_DUAL_FINGERPRINT,
+            Payload::new(
+                envelope_id,
+                request_id,
+                issued_fingerprint,
+                promotion_fingerprint,
             ),
         );
         self.audit.push(event);
@@ -3612,7 +3808,12 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
                 self.other_model_snapshot(),
                 self.social_mirror_snapshot(),
             );
-            let expected_model_version = port.model_version();
+            let bound_model_version = self.l6.outbound_session_model_version();
+            let expected_model_version = if bound_model_version != 0 {
+                bound_model_version
+            } else {
+                port.model_version()
+            };
             match self
                 .l6
                 .outbound_prepare_request(lane_tick, snapshot, expected_model_version)

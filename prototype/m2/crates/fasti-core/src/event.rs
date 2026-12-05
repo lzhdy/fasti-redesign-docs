@@ -74,6 +74,9 @@ pub const KIND_ADAPTER_PERCEPT: u16 = 51;
 pub const KIND_ADAPTER_FAULT: u16 = 52;
 /// M46 外部动作通过三闸并转发给适配器。
 pub const KIND_ADAPTER_ACTION: u16 = 53;
+/// M48.2 进程外候选被提升时的双指纹证据（envelope_id / request_id /
+/// 签发快照指纹 / 提升时刻状态指纹）。只在进程外路径产生。
+pub const KIND_OUTBOUND_PROMOTION_DUAL_FINGERPRINT: u16 = 54;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Payload(pub [u64; 4]);
 

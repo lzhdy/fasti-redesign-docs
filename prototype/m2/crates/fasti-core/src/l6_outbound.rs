@@ -40,6 +40,10 @@ pub const L6_MAX_TERMINAL_RECORDS: usize = 16;
 /// on lane tick `T` may be answered up to and including tick `T + 2`.
 pub const L6_OUTBOUND_WINDOW_TICKS: u64 = 2;
 
+/// M48.2 upper bound of the coordinator-side envelope-to-request link table.
+/// It mirrors the proposal queue capacity and is volatile like the ledger.
+pub const L6_MAX_ENVELOPE_LINKS: usize = 32;
+
 /// Default session nonce. A host process must supply its own value so that
 /// request ids from two processes cannot collide.
 pub const L6_OUTBOUND_DEFAULT_SESSION_NONCE: u64 = 0;
@@ -97,6 +101,61 @@ pub struct L6OutboundStats {
     pub capacity_rejections: u64,
     pub submit_faults: u64,
     pub content_faults: u64,
+    /// M48.2 handshakes that bound a nonce and an expected model version.
+    pub session_accepts: u64,
+    /// M48.2 handshakes refused. Observation only: nothing was bound.
+    pub session_rejections: u64,
+}
+
+/// M48.2 outcome of one session handshake. Only `Accepted` binds anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum L6OutboundSessionOutcome {
+    /// Bound the nonce and the expected model version.
+    Accepted = 0,
+    /// The host declared an unsupported protocol version.
+    ProtocolUnsupported = 1,
+    /// The host offered nonce `0`, which cannot scope request ids.
+    NonceRejected = 2,
+    /// The host offered model version `0`, which cannot be verified.
+    ModelVersionRejected = 3,
+    /// Requests are still outstanding, so the session cannot be replaced.
+    SessionBusy = 4,
+}
+
+impl L6OutboundSessionOutcome {
+    pub const fn code(self) -> u16 {
+        self as u16
+    }
+
+    pub const fn may_bind(self) -> bool {
+        matches!(self, Self::Accepted)
+    }
+}
+
+/// M48.2 read-only view of the out-of-process host, derived from counters.
+///
+/// It never drives the circuit, never changes a decision and never changes
+/// what is issued. Precedence is fixed and documented in the work order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum L6OutboundHostHealth {
+    /// Nothing was ever issued and no submission was ever attempted.
+    NeverIssued = 0,
+    /// The host refused submissions and never admitted a response.
+    Refusing = 1,
+    /// Requests expired without a single admitted response.
+    Unresponsive = 2,
+    /// Something is outstanding and no response was admitted yet.
+    Awaiting = 3,
+    /// Something worked and something failed.
+    Degraded = 4,
+    /// Admitted responses, no faults, no expirations.
+    Healthy = 5,
+}
+
+impl L6OutboundHostHealth {
+    pub const fn code(self) -> u16 {
+        self as u16
+    }
 }
 
 /// One prepared request handed to the out-of-process side.
@@ -359,10 +418,14 @@ struct PendingRequest {
     expected_model_version: u64,
 }
 
+/// M48.2: one settled request as the ledger still remembers it. The issued
+/// fingerprint is what makes an out-of-process candidate verifiable later.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct TerminalRecord {
-    request_id: u64,
-    disposition: L6OutboundDisposition,
+pub struct L6OutboundTerminalRecord {
+    pub request_id: u64,
+    pub disposition: L6OutboundDisposition,
+    pub snapshot_fingerprint: u64,
+    pub expected_model_version: u64,
 }
 
 /// Bounded, volatile correlation ledger.
@@ -372,10 +435,12 @@ struct TerminalRecord {
 #[derive(Clone, Debug)]
 pub struct L6OutboundLedger {
     session_nonce: u64,
+    /// M48.2 expected model version bound by a handshake; `0` means unbound.
+    session_model_version: u64,
     next_sequence: u64,
     lane_tick: u64,
     pending: Vec<PendingRequest>,
-    terminal: VecDeque<TerminalRecord>,
+    terminal: VecDeque<L6OutboundTerminalRecord>,
     stats: L6OutboundStats,
 }
 
@@ -393,6 +458,7 @@ impl L6OutboundLedger {
     pub fn with_session_nonce(session_nonce: u64) -> Self {
         Self {
             session_nonce,
+            session_model_version: 0,
             next_sequence: 0,
             lane_tick: 0,
             pending: Vec::new(),
@@ -405,8 +471,69 @@ impl L6OutboundLedger {
         self.session_nonce
     }
 
+    /// M48.2 expected model version bound by the last accepted handshake.
+    /// `0` means "not bound": issuance then falls back to the port's own
+    /// declared version, which is the M48.1 behaviour.
+    pub fn session_model_version(&self) -> u64 {
+        self.session_model_version
+    }
+
     pub fn set_session_nonce(&mut self, session_nonce: u64) {
         self.session_nonce = session_nonce;
+    }
+
+    /// M48.2 handshake. Fixed order: protocol version, nonce, model version,
+    /// outstanding requests. Only `Accepted` binds anything; every refusal is
+    /// an observation and leaves nonce, sequence, pending and terminal
+    /// records untouched. The sequence is never reset.
+    pub fn begin_session(
+        &mut self,
+        protocol_version: u16,
+        model_version: u64,
+        session_nonce: u64,
+    ) -> L6OutboundSessionOutcome {
+        let outcome = if protocol_version != L6_OUTBOUND_PROTOCOL_VERSION {
+            L6OutboundSessionOutcome::ProtocolUnsupported
+        } else if session_nonce == 0 {
+            L6OutboundSessionOutcome::NonceRejected
+        } else if model_version == 0 {
+            L6OutboundSessionOutcome::ModelVersionRejected
+        } else if !self.pending.is_empty() {
+            L6OutboundSessionOutcome::SessionBusy
+        } else {
+            L6OutboundSessionOutcome::Accepted
+        };
+        if outcome.may_bind() {
+            self.session_nonce = session_nonce;
+            self.session_model_version = model_version;
+            self.stats.session_accepts = self.stats.session_accepts.saturating_add(1);
+        } else {
+            self.stats.session_rejections = self.stats.session_rejections.saturating_add(1);
+        }
+        outcome
+    }
+
+    /// M48.2 read-only host health, derived from counters and the outstanding
+    /// set. Calling it changes nothing.
+    pub fn host_health(&self) -> L6OutboundHostHealth {
+        let stats = self.stats;
+        // M48.2 §9.1: a host that refuses every submission never reaches
+        // `issued_requests`, so "nothing was ever issued" alone would hide it.
+        // NeverIssued therefore also requires that no submission was attempted.
+        if stats.issued_requests == 0 && stats.submit_faults == 0 {
+            L6OutboundHostHealth::NeverIssued
+        } else if stats.submit_faults > 0 && stats.admitted_responses == 0 {
+            L6OutboundHostHealth::Refusing
+        } else if stats.expired_requests > 0 && stats.admitted_responses == 0 {
+            L6OutboundHostHealth::Unresponsive
+        } else if !self.pending.is_empty() && stats.admitted_responses == 0 {
+            L6OutboundHostHealth::Awaiting
+        } else if stats.content_faults > 0 || stats.expired_requests > 0 || stats.submit_faults > 0
+        {
+            L6OutboundHostHealth::Degraded
+        } else {
+            L6OutboundHostHealth::Healthy
+        }
     }
 
     pub fn stats(&self) -> L6OutboundStats {
@@ -433,6 +560,15 @@ impl L6OutboundLedger {
             .map(|record| record.disposition)
     }
 
+    /// M48.2 full settled record of a request id, if it is still remembered.
+    /// A `None` result means "already forgotten", not "never issued".
+    pub fn terminal_record_of(&self, request_id: u64) -> Option<L6OutboundTerminalRecord> {
+        self.terminal
+            .iter()
+            .find(|record| record.request_id == request_id)
+            .copied()
+    }
+
     /// Start one deferred-lane invocation and return its logical tick.
     pub fn begin_lane(&mut self) -> u64 {
         self.lane_tick = self.lane_tick.saturating_add(1);
@@ -448,15 +584,15 @@ impl L6OutboundLedger {
         let mut settled = Vec::new();
         for entry in std::mem::take(&mut self.pending) {
             if now_tick > entry.deadline_tick {
-                settled.push(entry.request_id);
+                settled.push(entry);
                 expired += 1;
             } else {
                 retained.push(entry);
             }
         }
         self.pending = retained;
-        for request_id in settled {
-            self.remember(request_id, L6OutboundDisposition::Expired);
+        for entry in settled {
+            self.remember(entry, L6OutboundDisposition::Expired);
             self.stats.expired_requests = self.stats.expired_requests.saturating_add(1);
         }
         expired
@@ -555,7 +691,7 @@ impl L6OutboundLedger {
         let entry = self.pending[index];
         if now_tick > entry.deadline_tick {
             self.pending.remove(index);
-            self.remember(entry.request_id, L6OutboundDisposition::Expired);
+            self.remember(entry, L6OutboundDisposition::Expired);
             self.stats.expired_requests = self.stats.expired_requests.saturating_add(1);
             return observation(L6OutboundDisposition::Expired, response.request_id);
         }
@@ -580,7 +716,7 @@ impl L6OutboundLedger {
         }
 
         self.pending.remove(index);
-        self.remember(entry.request_id, L6OutboundDisposition::Admitted);
+        self.remember(entry, L6OutboundDisposition::Admitted);
         self.stats.admitted_responses = self.stats.admitted_responses.saturating_add(1);
         L6OutboundAdmission {
             disposition: L6OutboundDisposition::Admitted,
@@ -590,13 +726,15 @@ impl L6OutboundLedger {
         }
     }
 
-    fn remember(&mut self, request_id: u64, disposition: L6OutboundDisposition) {
+    fn remember(&mut self, entry: PendingRequest, disposition: L6OutboundDisposition) {
         if self.terminal.len() >= L6_MAX_TERMINAL_RECORDS {
             self.terminal.pop_front();
         }
-        self.terminal.push_back(TerminalRecord {
-            request_id,
+        self.terminal.push_back(L6OutboundTerminalRecord {
+            request_id: entry.request_id,
             disposition,
+            snapshot_fingerprint: entry.snapshot_fingerprint,
+            expected_model_version: entry.expected_model_version,
         });
     }
 }
@@ -834,5 +972,122 @@ mod tests {
             Err(L6ModelFaultReason::InternalFault)
         );
         assert!(failing.submitted().is_empty());
+    }
+
+    #[test]
+    fn terminal_records_keep_the_issued_fingerprint_and_version() {
+        let mut ledger = L6OutboundLedger::new();
+        let request = tracked_request(&mut ledger, 1);
+        let response = L6OutboundResponse::abstain(&request, 7, L6ModelHealth::Healthy);
+
+        assert_eq!(
+            ledger.admit(2, &response).disposition,
+            L6OutboundDisposition::Admitted
+        );
+        let record = ledger
+            .terminal_record_of(request.request_id)
+            .expect("settled request is remembered");
+        assert_eq!(record.request_id, request.request_id);
+        assert_eq!(record.disposition, L6OutboundDisposition::Admitted);
+        assert_eq!(record.snapshot_fingerprint, request.snapshot_fingerprint);
+        assert_eq!(record.expected_model_version, 7);
+        assert_eq!(ledger.terminal_record_of(request.request_id + 1), None);
+
+        let mut other = L6OutboundLedger::new();
+        let expired = tracked_request(&mut other, 1);
+        other.expire(expired.deadline_tick + 1);
+        let record = other
+            .terminal_record_of(expired.request_id)
+            .expect("expired request is remembered");
+        assert_eq!(record.disposition, L6OutboundDisposition::Expired);
+        assert_eq!(record.snapshot_fingerprint, expired.snapshot_fingerprint);
+    }
+
+    #[test]
+    fn a_handshake_binds_only_when_every_check_passes() {
+        let mut ledger = L6OutboundLedger::new();
+
+        assert_eq!(
+            ledger.begin_session(L6_OUTBOUND_PROTOCOL_VERSION + 1, 7, 5),
+            L6OutboundSessionOutcome::ProtocolUnsupported
+        );
+        assert_eq!(
+            ledger.begin_session(L6_OUTBOUND_PROTOCOL_VERSION, 7, 0),
+            L6OutboundSessionOutcome::NonceRejected
+        );
+        assert_eq!(
+            ledger.begin_session(L6_OUTBOUND_PROTOCOL_VERSION, 0, 5),
+            L6OutboundSessionOutcome::ModelVersionRejected
+        );
+        assert_eq!(ledger.session_nonce(), 0);
+        assert_eq!(ledger.session_model_version(), 0);
+        assert_eq!(ledger.stats().session_rejections, 3);
+        assert_eq!(ledger.stats().session_accepts, 0);
+
+        let outstanding = tracked_request(&mut ledger, 1);
+        assert_eq!(
+            ledger.begin_session(L6_OUTBOUND_PROTOCOL_VERSION, 7, 5),
+            L6OutboundSessionOutcome::SessionBusy
+        );
+        assert_eq!(ledger.pending_len(), 1);
+        assert_eq!(ledger.session_nonce(), 0);
+
+        ledger.expire(outstanding.deadline_tick + 1);
+        let accepted = ledger.begin_session(L6_OUTBOUND_PROTOCOL_VERSION, 7, 5);
+        assert_eq!(accepted, L6OutboundSessionOutcome::Accepted);
+        assert!(accepted.may_bind());
+        assert_eq!(ledger.session_nonce(), 5);
+        assert_eq!(ledger.session_model_version(), 7);
+        assert_eq!(ledger.stats().session_accepts, 1);
+    }
+
+    #[test]
+    fn a_handshake_never_resets_the_sequence() {
+        let mut ledger = L6OutboundLedger::new();
+        let first = tracked_request(&mut ledger, 1);
+        ledger.expire(first.deadline_tick + 1);
+
+        assert_eq!(
+            ledger.begin_session(L6_OUTBOUND_PROTOCOL_VERSION, 4, 9),
+            L6OutboundSessionOutcome::Accepted
+        );
+        let second = tracked_request(&mut ledger, 2);
+        assert_eq!(second.request_id >> 32, 9);
+        assert_ne!(second.request_id, first.request_id);
+        assert!(second.request_id > first.request_id);
+    }
+
+    #[test]
+    fn host_health_is_derived_and_changes_nothing() {
+        let mut ledger = L6OutboundLedger::new();
+        assert_eq!(ledger.host_health(), L6OutboundHostHealth::NeverIssued);
+
+        let outstanding = tracked_request(&mut ledger, 1);
+        let before = ledger.stats();
+        assert_eq!(ledger.host_health(), L6OutboundHostHealth::Awaiting);
+        assert_eq!(ledger.stats(), before);
+        assert_eq!(ledger.pending_len(), 1);
+
+        let response = L6OutboundResponse::abstain(&outstanding, 7, L6ModelHealth::Healthy);
+        assert_eq!(
+            ledger.admit(2, &response).disposition,
+            L6OutboundDisposition::Admitted
+        );
+        assert_eq!(ledger.host_health(), L6OutboundHostHealth::Healthy);
+
+        let stale = tracked_request(&mut ledger, 3);
+        ledger.expire(stale.deadline_tick + 1);
+        assert_eq!(ledger.host_health(), L6OutboundHostHealth::Degraded);
+
+        let mut refusing = L6OutboundLedger::new();
+        let refused = tracked_request(&mut refusing, 1);
+        refusing.expire(refused.deadline_tick + 1);
+        refusing.note_submit_fault();
+        assert_eq!(refusing.host_health(), L6OutboundHostHealth::Refusing);
+
+        let mut silent = L6OutboundLedger::new();
+        let ignored = tracked_request(&mut silent, 1);
+        silent.expire(ignored.deadline_tick + 1);
+        assert_eq!(silent.host_health(), L6OutboundHostHealth::Unresponsive);
     }
 }
