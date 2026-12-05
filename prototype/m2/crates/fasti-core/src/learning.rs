@@ -326,7 +326,9 @@ impl Entry {
         self.state.slow_error_bp =
             ema_u16(self.state.slow_error_bp, sample_error, rate.slow_alpha_bp);
         self.state.attempts = self.state.attempts.saturating_add(1);
-        self.state.updated_at_ns = feedback.time_ns;
+        // M45.5：与存储侧重放同口径——`updated_at_ns` 单调不降，避免逻辑时钟回退
+        // （真实进程重启）写出 `created_at_ns > updated_at_ns` 的不可恢复条目。
+        self.state.updated_at_ns = self.state.updated_at_ns.max(feedback.time_ns);
         LearningUpdate {
             outcome_id: feedback.outcome_id,
             time_ns: feedback.time_ns,
@@ -1326,5 +1328,25 @@ mod tests {
         assert_eq!(hint.action_value_bp, [NEUTRAL_VALUE_BP; 8]);
         assert_eq!(hint.action_confidence_bp, [0; 8]);
         assert_eq!(hint.action_fallback, [LearningFallback::None; 8]);
+    }
+
+    /// M45.5：账本侧与存储侧重放同口径——反馈时间回退（真实进程重启后逻辑时钟归零）
+    /// 不得让条目的 `updated_at_ns` 低于 `created_at_ns`。
+    #[test]
+    fn regressed_feedback_time_keeps_entry_time_monotonic() {
+        let mut ledger = LearningLedger::with_capacity(8).unwrap();
+        let mut first = feedback(1, AdvanceGoal, 6_000, true);
+        first.time_ns = 1_000_000_000;
+        ledger.apply(&first).unwrap();
+        let mut second = feedback(2, AdvanceGoal, 6_000, true);
+        second.time_ns = 40;
+        ledger.apply(&second).unwrap();
+
+        let snapshot = ledger.snapshot();
+        assert_eq!(snapshot.entries.len(), 1);
+        let entry = &snapshot.entries[0];
+        assert!(entry.created_at_ns <= entry.updated_at_ns);
+        assert_eq!(entry.created_at_ns, 1_000_000_000);
+        assert_eq!(entry.updated_at_ns, 1_000_000_000);
     }
 }

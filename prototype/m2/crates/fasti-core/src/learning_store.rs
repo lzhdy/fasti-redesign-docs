@@ -651,12 +651,19 @@ fn apply_update(
     if is_new {
         evict_entries(&mut snapshot.entries, DEFAULT_LEARNING_CAPACITY);
     }
-    let created_at = snapshot
+    // M45.5：条目时间单调。真实进程重启后逻辑时钟会从 0 重新开始，若直接用回退的
+    // `time_ns` 覆盖 `updated_at_ns`，会写出 `created_at_ns > updated_at_ns` 的条目；
+    // 下一次加载时 `validate_entry` 判 `CorruptedSnapshot`，状态即不可恢复。
+    // 因此 `updated_at_ns` 取「本次观测时间与既有高水位」的较大者；行内 `time_ns`
+    // 保持原值，跨文件水位与审计仍按原始观测时间比对。
+    let (created_at, updated_at) = match snapshot
         .entries
         .iter()
         .find(|entry| entry.key == update.key)
-        .map(|entry| entry.created_at_ns)
-        .unwrap_or(update.time_ns);
+    {
+        Some(entry) => (entry.created_at_ns, entry.updated_at_ns.max(update.time_ns)),
+        None => (update.time_ns, update.time_ns),
+    };
     snapshot.entries.retain(|entry| entry.key != update.key);
     snapshot.entries.push(LearningEntryState {
         key: update.key,
@@ -667,7 +674,7 @@ fn apply_update(
         slow_error_bp: update.slow_error_bp,
         attempts: update.attempts,
         created_at_ns: created_at,
-        updated_at_ns: update.time_ns,
+        updated_at_ns: updated_at,
     });
     snapshot.updates_count = snapshot.updates_count.saturating_add(1);
     snapshot.last_outcome_id = update.outcome_id;
@@ -1966,6 +1973,42 @@ mod tests {
                 "压缩健康度不得引入新行类型：{prefix}"
             );
         }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// M45.5：真实进程重启后逻辑时钟从 0 重新开始，同 key 的后续观测时间可能小于既有
+    /// `created_at_ns`。重放不得产出 `created_at_ns > updated_at_ns` 的条目，否则下次
+    /// 加载会被 `validate_entry` 判 `CorruptedSnapshot`，状态不可恢复。
+    #[test]
+    fn regressed_clock_updates_stay_restorable() {
+        let path = temp_path("regressed-clock");
+        let mut first = manual_update(1, 0);
+        first.time_ns = 1_000_000_000;
+        let mut second = manual_update(2, 0);
+        second.time_ns = 40_000_000;
+        assert_eq!(first.key, second.key, "两次观测必须落在同一个情境 key");
+
+        let mut store = FileLearningStore::new(&path).unwrap();
+        assert!(store.append_learning_update(&first).unwrap());
+        assert!(store.append_learning_update(&second).unwrap());
+        drop(store);
+
+        let reopened = FileLearningStore::new(&path).unwrap();
+        let snapshot = reopened
+            .snapshot()
+            .cloned()
+            .expect("reopened store keeps a snapshot");
+        assert_eq!(snapshot.entries.len(), 1);
+        let entry = &snapshot.entries[0];
+        assert!(entry.created_at_ns <= entry.updated_at_ns);
+        assert_eq!(entry.created_at_ns, 1_000_000_000);
+        assert_eq!(entry.updated_at_ns, 1_000_000_000);
+
+        let mut ledger = LearningLedger::new();
+        assert!(
+            ledger.restore(snapshot).is_ok(),
+            "回退时钟写出的 journal 必须仍可恢复"
+        );
         let _ = std::fs::remove_file(&path);
     }
 }
