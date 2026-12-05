@@ -369,3 +369,90 @@ M36 做了「记住某个他者做过什么」，M37 做了「别人对我的评
 - `decide_with_options()` 路径仍不应用关系权重（只有 `decide()` → `generate()` 会），本轮未改。
 
 **回滚**：单提交 revert（`eade751`）；`latest_relationship()` 需随 revert 一并恢复（无其他使用者，恢复无副作用）；报告字段与只读模块可整体移除，不影响任何写入路径与持久化格式。
+
+### 10.4 M44.5 多会话多他者对照验收
+
+**改动**
+
+| 文件 | 内容 |
+| --- | --- |
+| `crates/fasti-core/tests/m44_contrast_tests.rs`（新） | 6 项集成测试：四条件估值可归因、非谨慎类不受关系影响 + 无他者中性、关系侧写入不触碰自我模型/身份/标签、关系句柄不越出白名单模块、跨会话恢复后对照仍可归因、两次运行观测逐位一致 |
+| `crates/fasti-bench/src/bin/relationship-contrast.rs`（新） | 独立对照二进制：固定基线 `DecisionContext` + runtime 作用域化关系引用；四条件 + 中性 + 真实重启恢复 + 六个 `no_leak_*` + `final_action_kind_differs` + `audit_events` + FNV-1a 64 `contrast_trace_hash` + `passed`；JSON 输出 |
+| `scripts/m44-relationship-contrast.sh`（新，`+x`） | 独立入口：release 构建 → 两个独立状态目录各跑一次 → 断言 `passed` / 两次哈希一致 / 权重 `[1500,500,0,500]` / 非谨慎类关系账本全 0 / 中性关系账本 0 / 恢复 `counter_count == 0` / `recovery_reason_union & 1` / 六个 `no_leak_*` 全 true；支持 `--expect <hash>` |
+| `crates/fasti-bench/Cargo.toml` | 新增 `default-run = "fasti-bench"`（见拍板 5） |
+
+**对照设计（同一脚本、仅关系条件不同）**
+
+| 条件 | observer | 支持 / 反证 | `relation_key` | 关系权重 bp | 谨慎类候选 `total_benefit` | 谨慎类关系账本 | 非谨慎类关系账本 | 所选计划关系账本 | disposition / 首步 kind / 置信度 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A | 23 | 3 / 0 | 1507330 | 1500 | 4800 | 1500 | 0 | 1500 | 0 (Execute) / 0 (Observe) / 10000 |
+| B | 24 | 3 / 2 | 1572866 | 500 | 3800 | 500 | 0 | 500 | 同上 |
+| C | 25 | 2 / 2 | 1638402 | 0 | 3300 | 0 | 0 | 0 | 同上 |
+| D | 26 | 1 / 0 | 1703938 | 500 | 3800 | 500 | 0 | 500 | 同上 |
+| 中性 | — | — | 0 | 0 | 3300 | 0 | 0 | 0 | 同上 |
+
+条件 B 与 D 权重相同（500）但 `relation_key` 不同：用于证明归因走 key，不走数值。
+
+**§6 验收② 的可复现结论（必须与结论一起引用）**
+
+- 差异**可观测且可归因到具体 `relation_key`**：谨慎类候选 `total_benefit` 为 `[4800, 3800, 3300, 3800]`、谨慎类关系账本为 `[1500, 500, 0, 500]`、所选计划的关系账本逐条等于该 key 的权重；非谨慎类候选关系账本恒为 0。
+- 最终行动**种类**在四个条件下**未变**：实测 `disposition_code=0`、`first_kind_code=0 (Observe)`、`outcome_confidence_bp=10000` 全部相同，`final_action_kind_differs=false`。工单 §4.4 不要求「行动必然不同」，要求「差异与归因可审计」，因此这不是缺口。
+- 「不可观测」的可复现证据与原因（§6② 要求，不得只写「未观察到」）：证据是两次独立运行（两个独立状态目录）`contrast_trace_hash=3837772919514919279` 逐位一致、`audit_events=117`、`final_action_kind_differs=false`；原因是关系账本**只**进入谨慎类候选（`Observe` / `RequestConfirmation`）的 `total_benefit`（决策侧唯一消费点：`decision.rs` `generate()` 中 `if matches!(kind, Observe | RequestConfirmation) { … ledgers.relationship_bp = relationship.relation_weight_bp }`，且 `relationship_bp` 计入 `ValueLedgers::total_benefit()`），在本轮固定基线上下文下**不足以翻转** disposition 判定。本轮**不声称**「关系权重永远不影响行动种类」——只声称在给定基线下不翻转，且差异在候选估值与所选计划的关系账本上可观测、可归因。
+- 跨会话：真实重启后（同一状态文件、新 `Runtime`）恢复权重为 `[1500, 1500, 1000, 500]`，`recovery_reason_union=7`（`SUPPORT_ONLY(1) | DECAY_NOT_PERSISTED(2) | THREAT_NOT_PERSISTED(4)`），`persisted_relation_keys=4` / `restored_identities=4` / `evicted=0` / `invalid_records=0`；有反证的条件 B / C 恢复后权重更高（500→1500、0→1000），归因「反证不跨会话」，与 M44.3 封闭原因码一致。
+
+**静态 + 动态无泄漏双证**
+
+- 静态（两层，避免假阳性）：
+  - 关系权重 / 引用句柄（`OtherRelationshipRef`、`relation_weight_bp`、`other_relation_key`、`relationship_refs`、`relationship_ref(`、`OtherIdentityState`）只允许出现在白名单模块 `other_model.rs / other_recovery.rs / runtime.rs / decision.rs / lib.rs / social_mirror.rs`；
+  - 标签侧模块（`self_model.rs / identity_ownership.rs / identity_narrative.rs / growth_registry.rs / goal.rs / goal_store.rs / learning.rs / l6_coordinator.rs / l6_proposal.rs / language_control.rs / language_interpreter.rs / language_session.rs`）的**非测试前缀**（截到第一个 `#[cfg(test)]`）不得出现 `other_model`；唯一例外 `l6_model.rs`（M40 冻结的只读 `OtherModelSnapshot` 投影），并额外断言其非测试前缀不含任何关系权重 / 引用句柄；
+  - 实测无假阳性：`self_model.rs:448`、`l6_coordinator.rs:451`、`language_interpreter.rs:638` 的 `other_model` 命中都在 `#[cfg(test)]` 之后；`l6_proposal.rs:120` 的 `relation_key` 属于 `L6ProposalPayload::Memory` 提案载荷，不是关系权重句柄。
+- 动态：先建立他者身份 → 取基线 → 只做关系侧写入（`record_other_counter` ×2）→ 断言 `self_model_snapshot()` / `identity_registry()` / `identity_narratives()` / `identity_migrations()` / `growth_registry()` / `goal_snapshot()` / 六个 scope 下的 `identity_decision_hint()` 全部逐位不变；同时断言关系权重确实变了（`counter_count == 2`、`relation_weight_bp == 500`），证明「未变」不是写入没生效。
+- 成长只读视图的边界（实测发现）：`growth_view()` **整体相等会失败**——`evidence_refs` 中 `source_code=3 (GROWTH_VIEW_OTHER_REF)` 条目的 `evidence_id` 从 31 前进到 48（`ref_id = relation_key` 不变）。判定：这是「最新证据是谁」的**证据索引指针**，不是关系权重、也不是标签写入。断言改为字段级：标签侧字段（`registry_len / registry_event_len / registry_sample_len / learning_entries / procedural_memory_records / other_identities / social_propositions / provenance_events`）逐位不变、`evidence_refs` 条数不变、每条 `source_code` 与 `ref_id` 不变、非 `OTHER_REF` 条目逐位不变。
+
+**拍板项**
+
+1. **对照层面选「同一固定 `DecisionContext` + runtime 作用域化引用」**，`other_relationship` 由公开访问器 `scoped_other_relationship(Some(key))` 提供（与 runtime 内部接线同一入口）。理由：tick 路径的决策只暴露 `last_decision_code` / `last_decision_explored`，不暴露候选估值，`decision_context` 是私有的。利：对照可重放、可审计、字段级可比。弊：**不覆盖 tick 端到端估值**（该接线由 M44.4 的 runtime 单测 `decision_context_scopes_the_relationship_to_the_current_other` 覆盖），必须写进文档。
+2. **四个条件里放一组「同权重不同 key」（B / D）**。利：直接证明归因走 `relation_key` 而非数值巧合。弊：条件数多一格。
+3. **最终行动种类不要求不同，只记录 + 归因断言**：断言「所选计划的关系账本 ≤ 该 key 权重」且「若所选计划首步是谨慎类动作，其关系账本必须等于该 key 权重」。利：符合 §4.4 口径且不制造假失败。弊：不给「关系必然改变行动」这种更强结论（本轮也不需要）。
+4. **静态无泄漏分两层白名单**（句柄层 + 标签侧模块层）。利：避免把 `l6_proposal.rs` 的提案载荷 `relation_key` 误判成关系权重句柄。弊：白名单需随新模块手工维护。
+5. **`crates/fasti-bench/Cargo.toml` 加 `default-run = "fasti-bench"`**。实测：新增第二个 bin 后 `cargo run -p fasti-bench -- --mode sandbox` 报 `could not determine which binary to run`（`available binaries: fasti-bench, relationship-contrast`），ci-smoke 直接红。选择 manifest 最小改动，**`scripts/ci-smoke.sh` 一行未改**；备选（把 bin 挪到别的 crate）会扩大改动面，未采用。利：门禁基线零风险。弊：`fasti-bench` 包的 `cargo run` 语义被固定。
+6. **状态文件路径由脚本以 `--state-file` 传入，bin 内不出现任何 `.fasti` 字面量、不调用任何写文件 API**。实测：首版 bin 内 `std::fs::create_dir_all` + `state_dir.join("memory.fasti")` 打红 `m39_boundary_tests` 两项（`file_writes_stay_inside_the_authorized_writers`：`relationship-contrast.rs:304 uses ["create_dir"]`；`state_file_names_appear_only_in_the_composition_root`：`memory.fasti` 只能由组合根 `crates/fasti-autonomy/src/lib.rs` 命名）。改为「脚本 `mkdir -p` + 命名路径、bin 只经 `FileMemoryStore` 存储端口」后 8 项全绿。**M39.5 冻结边界零改动（未放宽任何断言）**。利：单写者 / 唯一命名者边界保持。弊：bin 的入口前置条件（状态目录须已存在）需在文档写明——若直接运行 bin 而父目录不存在，产出 `passed=false` 且恢复侧全零（不会伪称通过）。
+7. **独立 `contrast_trace_hash` 用 FNV-1a 64 链式哈希**（`FNV_OFFSET_BASIS=0xcbf29ce484222325`、`FNV_PRIME=0x100000001b3`），覆盖两会话的 audit 事件（`id / time_ns / source / target / kind / payload` 4 字 / `parents` / `parent_len`）与全部观测元组。理由：与 ci-smoke 的 `DefaultHasher` 口径不同且**工具链无关**，可长期复验。弊：两个哈希口径不可互相比较，必须分别记录。
+8. **脚本不进 `ci-smoke.sh`、也不进 `.github/workflows/ci.yml`**（§3.6 只要求不进 ci-smoke；本轮同样不引入新门禁面，与 M44.3 / M44.4 拍板一致）。利：门禁面不扩大、trace hash 不漂移。弊：关系对照的回归只能靠 `cargo test`（集成测试 6 项）+ 手工 / 后续工单跑脚本发现。
+
+**门禁实跑**（提交 `3293175` 之前，本地全绿）
+
+- `cargo fmt --all -- --check` 通过；`cargo check --workspace --all-targets` 通过、0 warning。
+- `cargo test --workspace --no-fail-fast -- --test-threads=1`：**742 passed / 0 failed / 0 ignored**（52 个 `test result` 块），fasti-core lib **431 passed**（M44.4 基线 736 / 431，净增 `m44_contrast_tests` 6 项；新增 `src/bin/relationship-contrast.rs` 的 unittests 块为 0 项，属 cargo 对 bin target 的默认行为）。
+- `bash scripts/ci-smoke.sh`：`passed=true`、trace hash `10618009838705198424` **未漂移**（`identity_scope_boundaries=143 / jumps=0 / reason_union=3` 与 M44.4 一致）。
+- `bash scripts/m44-relationship-contrast.sh`：`RELATIONSHIP CONTRAST: conditions=4 restored=4 audit_events=117 final_action_kind_differs=False contrast_trace_hash=3837772919514919279 OK`（两次独立运行哈希一致）。
+- `git diff --check` 通过。日志：`/tmp/m445b_test_full.log`（全绿）、`/tmp/m445_test_full.log`（首轮含 M39 边界失败的证据）、`/tmp/m445b_smoke.log`、`/tmp/m445_run_final.json`。
+
+**新增测试**
+
+| 位置 | 用例 | 断言要点 |
+| --- | --- | --- |
+| `m44_contrast_tests.rs` | `relationship_conditions_change_candidate_valuation_attributably` | 四条件谨慎类 `total_benefit` / 关系账本 / 所选计划关系账本按 key 可归因；非谨慎类关系账本恒 0 |
+| `m44_contrast_tests.rs` | `relationship_weight_stays_off_non_cautious_options_and_neutral_without_other` | 非谨慎类不受关系影响；无他者时关系账本 0 |
+| `m44_contrast_tests.rs` | `relationship_only_writes_leave_self_model_identity_and_labels_untouched` | 关系侧写入后自我模型 / 身份注册表 / 自传链 / 迁移 / 成长注册表 / 目标 / 六 scope 身份提示逐位不变，且关系权重确实变化 |
+| `m44_contrast_tests.rs` | `relationship_handles_stay_out_of_self_identity_and_label_modules` | 两层静态白名单；`l6_model.rs` 例外且不含关系句柄 |
+| `m44_contrast_tests.rs` | `cross_session_restore_keeps_the_contrast_attributable` | 真实重启后恢复值与封闭原因码；对照仍可归因 |
+| `m44_contrast_tests.rs` | `contrast_observations_are_deterministic_across_two_runs` | 两次运行观测逐位一致 |
+
+**远端 CI 证据**
+
+- 代码提交 `329317577a87ee91b5c3ae5b05e0b1494e4cc0c1` → CI run `47490878713`（`CI`，`.github/workflows/ci.yml`），job `Linux PR deterministic gate` conclusion=**success**。本轮未触发 Release Gate。
+- 本节回写提交与其 CI 证据见 M44.5 handoff（`/home/user/Doubao/chats/3845398006262272/M44-HANDOFF-2026-12-05-M44.5.md`）。
+
+**遗留**
+
+- 对照不在 tick 端到端层面做（拍板 1）：tick 路径不暴露候选估值，接线由 M44.4 runtime 单测覆盖。
+- `growth_view()` 的 `GROWTH_VIEW_OTHER_REF` 证据指针会前进；本轮按「证据索引指针、非标签写入」处置并做字段级断言，是否把该指针排除在「标签不变」口径之外由后续工单决定。
+- M44.3 检出的 `EVIDENCE_ABOVE_CAP` / `IDENTITY_EVICTED_BY_CAP` 差异仍未修（是否修需另立工单）。
+- `decide_with_options()` 路径仍不应用关系权重（只有 `decide()` → `generate()` 会），本轮未改。
+- 关系对照脚本不进任何 CI 工作流（拍板 8）。
+- bin 的入口前置条件（状态目录须已存在）只在文档写明，未在 bin 内加只读守卫。
+- 社会镜映持久化未做（§3.5 冻结，另立工单）。
+- 关系权重不是信任 / 依恋 / 亲密度度量；不证明人格、自我意识、灵魂、人格权、主观体验或门槛 8。
+
+**回滚**：单提交 revert（`3293175`）；`default-run` 与两个新文件可整体移除，不影响任何写入路径、持久化格式与 ci-smoke 轨迹。
