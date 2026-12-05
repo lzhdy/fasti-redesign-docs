@@ -5,6 +5,7 @@
 //! and restarts from the durable stores. It is an acceptance harness, not an
 //! L0/L1 runtime component.
 
+pub mod stable_trace;
 pub mod status;
 use std::collections::BTreeSet;
 use std::error::Error;
@@ -243,6 +244,10 @@ pub struct AutonomyReport {
     pub bound_state_bytes: u64,
     pub bound_learning_journal_lines: u64,
     pub trace_hash: u64,
+    /// M47（A3）：显式小端 FNV-1a 64 的并行审计链摘要，跨平台可比。
+    pub trace_hash_v2: u64,
+    /// M47（A3）：`trace_hash_v2` 的算法版本号。
+    pub trace_hash_version: u32,
     /// M44.3：跨会话关系恢复重建次数（累积）。
     pub other_recovery_rebuilds: u64,
     /// M44.3：最近一次恢复重建出的身份数（快照）。
@@ -289,7 +294,7 @@ impl AutonomyReport {
                 "\"bound_queue_len\":{},\"bound_output_len\":{},\"bound_audit_len\":{},",
                 "\"bound_goal_len\":{},\"bound_memory_len\":{},\"bound_learning_entries\":{},",
                 "\"bound_rss_kb\":{},\"bound_state_bytes\":{},\"bound_learning_journal_lines\":{},",
-                "\"trace_hash\":{},",
+                "\"trace_hash\":{},\"trace_hash_v2\":{},\"trace_hash_version\":{},",
                 "\"other_recovery_rebuilds\":{},\"other_recovery_restored\":{},",
                 "\"other_recovery_evicted\":{},\"other_recovery_invalid_records\":{},",
                 "\"other_recovery_reason_union\":{},",
@@ -359,6 +364,8 @@ impl AutonomyReport {
             self.bound_state_bytes,
             self.bound_learning_journal_lines,
             self.trace_hash,
+            self.trace_hash_v2,
+            self.trace_hash_version,
             self.other_recovery_rebuilds,
             self.other_recovery_restored,
             self.other_recovery_evicted,
@@ -548,6 +555,7 @@ struct AutonomyDriver {
     restarts: u64,
     totals: Totals,
     trace_hash: u64,
+    trace_hash_v2: u64,
     last_audit_id: u32,
     accepted_goal_ids: BTreeSet<u64>,
     completed_transitions: u64,
@@ -599,6 +607,8 @@ impl AutonomyDriver {
         let session = Session::new(&config)?;
         let mut trace = std::collections::hash_map::DefaultHasher::new();
         config.seed.hash(&mut trace);
+        let mut stable_trace = stable_trace::StableTraceHasher::new();
+        stable_trace.write_u64(config.seed);
         Ok(Self {
             config,
             session,
@@ -607,6 +617,7 @@ impl AutonomyDriver {
             restarts: 0,
             totals: Totals::default(),
             trace_hash: trace.finish(),
+            trace_hash_v2: stable_trace.finish(),
             last_audit_id: 0,
             accepted_goal_ids: BTreeSet::new(),
             completed_transitions: 0,
@@ -858,6 +869,24 @@ impl AutonomyDriver {
             }
             event.parent_len.hash(&mut hasher);
             self.trace_hash = hasher.finish();
+            // M47（A3）：并行维护一条显式小端的稳定链，字段顺序与 v1 相同，
+            // 但只链自己的上一轮摘要，不与 v1 互相干扰。
+            let mut stable = stable_trace::StableTraceHasher::new();
+            stable.write_u64(self.trace_hash_v2);
+            stable.write_u64(self.restarts);
+            stable.write_u32(event.id);
+            stable.write_u64(event.time_ns);
+            stable.write_u16(event.source);
+            stable.write_u16(event.target);
+            stable.write_u16(event.kind);
+            for word in event.payload.0 {
+                stable.write_u64(word);
+            }
+            for parent in event.parents {
+                stable.write_u32(parent);
+            }
+            stable.write_u32(u32::from(event.parent_len));
+            self.trace_hash_v2 = stable.finish();
         }
     }
 
@@ -981,6 +1010,8 @@ impl AutonomyDriver {
             bound_state_bytes: MAX_STATE_BYTES,
             bound_learning_journal_lines: COMPACT_JOURNAL_LINES as u64,
             trace_hash: self.trace_hash,
+            trace_hash_v2: self.trace_hash_v2,
+            trace_hash_version: stable_trace::TRACE_HASH_VERSION,
             other_recovery_rebuilds: self.totals.other_recovery_rebuilds,
             other_recovery_restored: self.totals.other_recovery_restored,
             other_recovery_evicted: self.totals.other_recovery_evicted,

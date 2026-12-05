@@ -60,6 +60,10 @@ fn same_script_and_restarts_produce_identical_trace() {
     assert!(first.passed);
     assert!(second.passed);
     assert_eq!(first.trace_hash, second.trace_hash);
+    assert_eq!(first.trace_hash_v2, second.trace_hash_v2);
+    assert_eq!(first.trace_hash_version, 1);
+    assert_ne!(first.trace_hash_v2, 0);
+    assert_ne!(first.trace_hash_v2, first.trace_hash);
     assert_eq!(first.ticks, second.ticks);
     assert_eq!(first.restarts, second.restarts);
     assert_eq!(first.world_events, second.world_events);
