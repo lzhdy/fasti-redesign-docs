@@ -1,0 +1,19 @@
+[package]
+name = "m56-host"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100.1"
+license = "MIT"
+description = "M56 实验外围宿主（路径 B）：进程内持有内核 Runtime，读既有公开只读快照，经既有门控回写候选；独立 crate，不入 workspace 成员与 CI 主门禁。"
+
+# 声明本目录为独立 workspace：根 Cargo.toml 的 members 不含本目录，
+# `cargo check --workspace` / `cargo test --workspace` / `cargo build --workspace`
+# 都不会编译本 crate，实验失败不污染确定性基线（874 passed）。
+[workspace]
+
+[dependencies]
+fasti-core = { path = "../../../crates/fasti-core" }
+
+[[bin]]
+name = "m56-host"
+path = "src/main.rs"
