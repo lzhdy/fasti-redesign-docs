@@ -224,3 +224,64 @@ M36 做了「记住某个他者做过什么」，M37 做了「别人对我的评
 - 本轮未触发 Release Gate（`release-gate.yml` 为 `workflow_dispatch` + `schedule`）。
 
 **回滚**：单提交 revert（`6fad796`）；纯内存逻辑、无持久化副作用，revert 后 M36 既有语义与 705 基线立即恢复。
+
+### 10.2 M44.3 跨会话关系恢复差异检测与封闭原因码
+
+**改动**：新增只读模块 `crates/fasti-core/src/other_recovery.rs`；`other_model.rs` 增 `relationship_refs()`；`runtime.rs` 在 `rebuild_other_model` 后接线并暴露 `other_recovery_report()`；`RuntimeStats` / `AutonomyReport` 增 5 个报告字段；`lib.rs` 再导出；新增集成测试 `crates/fasti-core/tests/m44_other_recovery_tests.rs`。
+
+**核心口径（必须与结论一起引用）**：关系状态不跨会话，**重启前的值不可得**，因此本轮交付的不是数值 diff，而是**差异来源的封闭归因**：对每个持久 `relation_key` 给出原因码位掩码 + 恢复值数值。检测**只读**：纯函数、零 I/O、不改任何输入、不新增写门、不发审计事件、不改写任何状态文件、不扩记忆 schema、**不修复**。
+
+**封闭原因码（6 个，位掩码）**
+
+| 码 | 类型 | 含义 |
+| --- | --- | --- |
+| `OTHER_RECOVERY_SUPPORT_ONLY` | 结构性 | 恢复值只由持久支持证据重算；反证从未持久化（`rebuild` 固定 `counter_count = 0`） |
+| `OTHER_RECOVERY_DECAY_NOT_PERSISTED` | 结构性 | 衰减不跨会话，重建给满权重且 `decay_periods_applied = 0` |
+| `OTHER_RECOVERY_THREAT_NOT_PERSISTED` | 结构性 | 威胁值不持久化，重建固定 `threat_bp = 0` |
+| `OTHER_RECOVERY_IDENTITY_EVICTED_BY_CAP` | 条件性 | 该 key 因 `MAX_OTHER_IDENTITIES` 未被恢复 |
+| `OTHER_RECOVERY_EVIDENCE_ABOVE_CAP` | 条件性 | 恢复的证据条数超过运行期上限 `MAX_EVIDENCE_REFS_PER_OTHER`（`record_behavior` 会裁剪，`rebuild` 不裁剪） |
+| `OTHER_RECOVERY_COUNTER_IN_MEMORY_ONLY` | 条件性 | 重建后本会话又记录了反证，只在内存、不可跨会话恢复 |
+
+**拍板项**
+
+1. **只做归因，不做数值 diff**。理由：重启前值不可得，强行「比对」只能是伪精确。利：结论可核验、不越界。弊：无法回答「重启前权重到底是多少」，验收①只能声明「可恢复且差异可解释」（与 §3.3 一致）。
+2. **报告落 `RuntimeStats` + `AutonomyReport`，但不改 `passed` 判定、不动 ci-smoke 轨迹**。利：门禁基线零风险（trace hash 实测未漂移）。弊：恢复差异不会让门禁变红，只能被报告与 closure 读取——这是刻意的，本轮不引入新门禁面。
+3. **快照语义 vs 累积语义**：`other_recovery_rebuilds` 累积；`restored` / `evicted` / `invalid_records` / `reason_union` 是「最近一次恢复」快照（跨会话由最后一个会话覆盖）。利：与「最近一次恢复」这一事实对齐，不会把多次重启累加成误导性总数。弊：历史恢复明细不留存（需长期留存得另立工单）。
+4. **新增 `restored_without_persisted_records` 字段显式记账**「恢复引用里没有持久记录的身份」，接线点应恒为 0。利：避免静默忽略。弊：多一个恒零字段。
+5. **不修复检出的差异**（尤其 `EVIDENCE_ABOVE_CAP`：`rebuild` 未按运行期上限裁剪证据）。利：本轮改动面最小、可单提交回滚。弊：差异仍在，只是不再不可见；是否修需另立工单。
+6. **口径守卫单测**：`invalid_count_matches_rebuild_contract` 断言本模块判据与 `rebuild` 返回的 invalid 逐条一致，防止两处口径漂移。
+
+**本轮实证发现（可复现）**
+
+- 会话内被身份容量拒绝的他者，**其关系记忆仍会落盘**（`runtime.rs` 的关系记忆写入按 `observer_role == Other` 落盘，不受 `record_behavior` 接受门控）。因此持久 key 集合可以超过 `MAX_OTHER_IDENTITIES`，重启后 `rebuild` 只保留 `relation_key` 最小的 16 个 → `IDENTITY_EVICTED_BY_CAP` **端到端可达**（集成测试 `identity_rejected_in_session_is_reported_as_evicted_after_restart` 固定：17 个持久 key、恢复 16、被淘汰 1、被淘汰的是 key 最大者）。
+- `EVIDENCE_ABOVE_CAP` 同样可达：单个他者的事件数超过 16 时，`rebuild` 不裁剪证据引用，恢复值会高于运行期保留值。
+
+**门禁实跑**（提交 `8f6d062` 之前，本地全绿）
+
+- `cargo fmt --all -- --check` 通过；`cargo check --workspace --all-targets` 通过、0 warning。
+- `cargo test --workspace --no-fail-fast -- --test-threads=1`：**722 passed / 0 failed / 0 ignored**（49 个 `test result: ok` 块），fasti-core lib **421 passed**（M44.2 基线 710 / 412，净增 9 项模块单测 + 3 项集成测试）。
+- `bash scripts/ci-smoke.sh`：`passed=true`、trace hash `10618009838705198424` **未漂移**；新字段实读 `other_recovery_rebuilds=143`、`restored=0`、`evicted=0`、`invalid_records=0`、`reason_union=0`（smoke 不注入他者事件，符合预期）。
+- `git diff --check` 通过。日志：`/tmp/m443_gates.log`、`/tmp/m443_fmt.log`、`/tmp/m443_check.log`、`/tmp/m443_test_full.log`、`/tmp/m443_smoke.log`。
+
+**新增测试**
+
+| 位置 | 用例 | 断言要点 |
+| --- | --- | --- |
+| `other_recovery.rs` | `empty_input_yields_empty_report` | 空输入全零 |
+| `other_recovery.rs` | `restored_identity_carries_three_structural_reasons` | 三个结构性码全置位、恢复值正确 |
+| `other_recovery.rs` | `identity_missing_after_rebuild_is_reported_as_evicted` | 未恢复 key 记 `IDENTITY_EVICTED_BY_CAP`、entries 升序 |
+| `other_recovery.rs` | `evidence_above_runtime_cap_is_flagged` | 超上限置位、恰等于上限不置位 |
+| `other_recovery.rs` | `in_memory_counter_is_flagged_as_session_local` | 内存反证置位 |
+| `other_recovery.rs` | `invalid_relational_records_are_counted_without_creating_entries` | 4 类无效记录计数、不产生 entry |
+| `other_recovery.rs` | `restored_identity_without_persisted_record_is_accounted` | 显式记账本会话新增身份 |
+| `other_recovery.rs` | `evaluation_is_pure_and_repeatable` | 幂等 + 输入未被修改 |
+| `other_recovery.rs` | `invalid_count_matches_rebuild_contract` | 与 `rebuild` 的 invalid 口径逐条一致 |
+| `m44_other_recovery_tests.rs` | `restart_reports_structural_recovery_reasons_for_restored_identity` | 真实重启后报告内容与 stats 一致 |
+| `m44_other_recovery_tests.rs` | `identity_rejected_in_session_is_reported_as_evicted_after_restart` | 17 持久 key → 恢复 16 + 淘汰 1 |
+| `m44_other_recovery_tests.rs` | `recovery_report_is_read_only_and_does_not_touch_state_files` | 重复读取一致、状态文件字节不变 |
+
+**远端 CI 证据**
+
+- 代码提交 `8f6d062` → CI run `47485348385`（`CI`，`.github/workflows/ci.yml`）conclusion=**success**。本轮未触发 Release Gate。
+
+**回滚**：单提交 revert（`8f6d062`）；报告字段与只读模块可整体移除，不影响任何写入路径与持久化格式。
