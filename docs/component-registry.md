@@ -306,6 +306,20 @@ M44 长期关系可观测性收口：脑角色主计数仍为 3 ✅、6 🟡、0
 - 未实现边界：M48.2 仍不接真实模型、不接 HTTP、不接账号或密钥、不新增进程外宿主进程；真实模型进程外适配器与双轨确定性门禁改立 **M48.3**（前置契约见工单 §8：可重放侧含 kind 54；不可重放侧不得进入 `trace_hash` / `trace_hash_v2` 链；M48.3 需新增独立 trace hash）。
 - 脑事实禁区：可提升资格、双指纹、握手与健康视图只证明「凭什么可以被提升、凭什么不可以」可引用、可审计、可重放、可回滚；不证明模型能力、语言理解、感知、行动、人格、自我意识、主观体验、门槛 7 成立或门槛 8。
 
+### 3.21 M48.3 L6 双轨确定性门禁（跨切面协议契约，不计入脑角色端口计数）
+
+- 正本契约：`docs/architecture-design-spec.md` 的 `SPEC-L6-10`（出站派生事件封闭集合、内容不入链、轨道互不相交），为新增；继续受 `SPEC-L6-01` 至 `SPEC-L6-09` 全部约束；工单 `prototype/m2/docs/M48.3-WORK-ORDERS.md`。
+- 当前承载：`prototype/m2/crates/fasti-core/src/event.rs`（`KIND_OUTBOUND_PROMOTION_DISPOSITION = 55` + `is_outbound_derived_audit_kind`）；`runtime.rs`（`record_promotion_audit` 按 `envelope.source` 结构性选 55 / 49）；`lib.rs`（导出）；`crates/fasti-autonomy/src/lib.rs`（`TraceChains` + `audit_chain_of` + 报告三字段）；`crates/fasti-autonomy/src/stable_trace.rs`（`TRACE_HASH_OUTBOUND_VERSION = 1`）。
+- 封闭集合（硬规则）：`is_outbound_derived_audit_kind(kind)` 为真当且仅当 `kind ∈ {54, 55}`；出站路径（提升成功 / 重复内容 / 终态 / hold / reject / counter）产生的**全部**审计事件必须落在集合内；同步路径处置事件必须仍是 `KIND_MEMORY_PROMOTION_DISPOSITION = 49` 且字节不变；出站处置事件载荷形状与同步完全一致（信封 ID / 处置 / 原因 / 目标 ID）。
+- 结构性判定：种类由**信封来源**决定，**不新增 `origin` 参数**——成功 / 重复内容 / 终态三处调用点共用同一入口，来源无关的 `terminate_memory_proposal` 也不会漏标。
+- 内容不入链：出站派生事件载荷四字不得等于或派生自模型内容 token；记忆内容只进 `MemoryHistory` 与溯源事件（`memory_provenance_events`），不进审计环；验收用「同结构、不同内容」两次运行审计流逐字段全等证明（`id` / `time_ns` / `source` / `target` / `kind` / 4×`payload` / `parents` / `parent_len`）。
+- 轨道互不相交：三条链（`trace_hash` / `trace_hash_v2` / `trace_hash_outbound`）字段顺序一致但事件集合互不相交；出站派生事件只链 `trace_hash_outbound`（并计 `outbound_audit_events`），不碰两条主链；其它事件只进主链。`trace_hash_outbound` 用 `StableTraceHasher`（显式小端 FNV-1a 64）、初值由 `config.seed` 派生、算法版本 `TRACE_HASH_OUTBOUND_VERSION = 1`；报告新增三字段，**不**进 soak `semantic_fields`、**不**在 ci-smoke 加断言（沿用 `trace_hash_v2` 先例）。
+- 默认路径：零出站派生事件 ⇒ `trace_hash_outbound` 恒等于种子派生初值、`outbound_audit_events == 0`；ci-smoke `trace_hash` 与 `trace_hash_v2` 均不得漂移（实测未漂移）。
+- 测试口径：`crates/fasti-core/tests/m48_3_dual_track_tests.rs` **8 项** + `fasti-autonomy` 单测 3 项（链路由 / 三链种子派生 / 主链与出站链互相隔离）+ `autonomy_tests.rs` 1 项（默认路径出站轨恒定且可重放）；静态边界（事件种类只增 55、只有 `event.rs` / `lib.rs` / `runtime.rs` 引用新种类、`l6_model.rs` 未改、`L6ProposalEnvelope` 字段零改动、端口仍 10、placeholder 集合不变、`fasti-core` 依赖为空、记录器无 `origin`/`flag` 参数）由测试断言。
+- 诚实边界（本轮不保证）：**不**保证接入真实模型后整条主链仍逐位可重放——审计链不携带模型内容，但模型内容经提升进入记忆、记忆改变后续注意力/评估/决策，稳定侧行为本身是模型内容的下游函数；「允许内容进记忆」与「整条主链跨内容逐位可重放」原理上互斥。跨结构（草稿数量、到达时刻不同）完全可重放属 **M48.4 待决决策**（独立事件 id 空间，或主链改 id 无关），本轮只登记。
+- 未实现边界：M48.3 仍不接真实模型、不接 HTTP、不接账号或密钥、不新增进程外宿主进程；真实宿主接入改立 **M48.4**（需外部宿主进程、账号/密钥、成本与隐私边界），前置契约见工单 §8（握手唯一入口、内容不进任何链、成本/隐私/密钥边界、跨结构可重放路线待决）。
+- 脑事实禁区：封闭集合、内容不入链与轨道隔离只证明「哪些事件可以进哪条链、内容为什么不进链」可引用、可审计、可重放、可回滚；不证明模型能力、语言理解、感知、行动、人格、自我意识、主观体验、门槛 7 成立或门槛 8。
+
 ## 4. 第一版“最小个体”门槛状态
 
 正本门槛：`docs/architecture-design-spec.md:312-319`。本表只登记工程证据；门槛 8 是长期共处观察项，不由代码测试单独宣称完成。
