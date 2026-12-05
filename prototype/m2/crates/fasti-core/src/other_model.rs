@@ -9,6 +9,12 @@ pub const MAX_EVIDENCE_REFS_PER_OTHER: usize = 16;
 pub const MAX_RECENT_EVIDENCE_REFS: usize = 32;
 pub const OTHER_STALE_AFTER_NS: u64 = 100_000;
 pub const OTHER_DECAY_STEP_BP: u16 = 500;
+/// 陈旧衰减周期：自 `last_seen_ns` 起每经过一个完整周期，置信度与关系权重各减一个
+/// `OTHER_DECAY_STEP_BP`。M44.2 之前是「每次 `advance` 调用减一次」，与推进幅度无关，
+/// 100 ms tick 下 20 次推进即归零；改为按周期计次后，衰减只取决于逻辑时钟刻度。
+/// 拍板值（非推导值）：60 s，与 autonomy 进度窗口同量级；权重 10 000 bp 需 20 个周期
+/// （20 分钟无新证据）归零。衰减结果仍不跨会话（重启按证据计数重算）。
+pub const OTHER_DECAY_PERIOD_NS: u64 = 60_000_000_000;
 
 #[repr(u16)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,6 +125,9 @@ pub(crate) struct OtherIdentityState {
     evidence: Vec<OtherEvidenceRef>,
     hypotheses: BTreeMap<u16, OtherHypothesisRef>,
     relationship_weight_bp: u16,
+    /// 已应用的衰减周期数。`advance` 只补齐新增周期，避免同一段时长被重复衰减；
+    /// 新证据到达时权重按计数重算，因此一并清零。
+    decay_periods_applied: u64,
 }
 
 #[derive(Debug, Default)]
@@ -212,6 +221,7 @@ impl OtherModel {
                     evidence: Vec::new(),
                     hypotheses: BTreeMap::new(),
                     relationship_weight_bp: Self::weight_bp(1, 0),
+                    decay_periods_applied: 0,
                 },
             );
         }
@@ -253,6 +263,7 @@ impl OtherModel {
         hypothesis.updated_at_ns = time_ns;
         state.relationship_weight_bp =
             Self::weight_bp(hypothesis.support_count, hypothesis.counter_count);
+        state.decay_periods_applied = 0;
 
         self.revision_version = self.revision_version.saturating_add(1);
         self.continuity_version = self
@@ -321,6 +332,7 @@ impl OtherModel {
         hypothesis.updated_at_ns = time_ns;
         state.relationship_weight_bp =
             Self::weight_bp(hypothesis.support_count, hypothesis.counter_count);
+        state.decay_periods_applied = 0;
 
         self.revision_version = self.revision_version.saturating_add(1);
         self.continuity_version = self
@@ -418,6 +430,7 @@ impl OtherModel {
                     evidence,
                     hypotheses,
                     relationship_weight_bp: Self::weight_bp(support_count, 0),
+                    decay_periods_applied: 0,
                 },
             );
         }
@@ -445,12 +458,23 @@ impl OtherModel {
                 if hypothesis.status_code != OtherHypothesisStatus::Countered.code() {
                     hypothesis.status_code = OtherHypothesisStatus::Stale.code();
                 }
-                hypothesis.confidence_bp =
-                    hypothesis.confidence_bp.saturating_sub(OTHER_DECAY_STEP_BP);
             }
-            state.relationship_weight_bp = state
-                .relationship_weight_bp
-                .saturating_sub(OTHER_DECAY_STEP_BP);
+            // M44.2：按完整陈旧周期计次衰减，只补齐新增周期；同一段时长重复 advance
+            // 不会重复扣减。周期数为 0 时只置 Stale、不动数值。
+            let periods = age / OTHER_DECAY_PERIOD_NS;
+            let delta = periods.saturating_sub(state.decay_periods_applied);
+            if delta == 0 {
+                continue;
+            }
+            state.decay_periods_applied = periods;
+            let steps = u32::try_from(delta).unwrap_or(u32::MAX);
+            let decay_bp = steps
+                .saturating_mul(u32::from(OTHER_DECAY_STEP_BP))
+                .min(u32::from(u16::MAX)) as u16;
+            for hypothesis in state.hypotheses.values_mut() {
+                hypothesis.confidence_bp = hypothesis.confidence_bp.saturating_sub(decay_bp);
+            }
+            state.relationship_weight_bp = state.relationship_weight_bp.saturating_sub(decay_bp);
         }
     }
 
@@ -626,7 +650,8 @@ mod tests {
         let role = WorldObserverRole::Other.code();
 
         assert!(model.record_behavior(7, role, 10, 9, 1, 7, 0));
-        model.advance(2 + OTHER_STALE_AFTER_NS);
+        // M44.2：衰减按完整陈旧周期计次，因此推进到 last_seen 之后整一个周期。
+        model.advance(1 + OTHER_DECAY_PERIOD_NS);
 
         let snapshot = model.snapshot();
         let hypothesis = &snapshot.hypotheses[0];
@@ -638,6 +663,149 @@ mod tests {
             .relationship_ref(other_relation_key(7, role))
             .expect("relationship reference");
         assert_eq!(relationship.relation_weight_bp, 0);
+    }
+
+    #[test]
+    fn advance_below_one_decay_period_marks_stale_without_decaying() {
+        let mut model = OtherModel::new();
+        let role = WorldObserverRole::Other.code();
+
+        assert!(model.record_behavior(7, role, 10, 9, 1, 7, 0));
+        // 只越过陈旧阈值、不足一个衰减周期：置 Stale，但置信度与权重不动。
+        model.advance(2 + OTHER_STALE_AFTER_NS);
+
+        let snapshot = model.snapshot();
+        let hypothesis = &snapshot.hypotheses[0];
+        assert_eq!(hypothesis.status_code, OtherHypothesisStatus::Stale.code());
+        assert_eq!(hypothesis.confidence_bp, 1_500);
+        assert_eq!(hypothesis.support_count, 1);
+
+        let relationship = model
+            .relationship_ref(other_relation_key(7, role))
+            .expect("relationship reference");
+        assert_eq!(relationship.relation_weight_bp, 500);
+        assert_eq!(relationship.confidence_bp, 1_500);
+    }
+
+    #[test]
+    fn repeated_advance_within_same_period_does_not_double_decay() {
+        let mut model = OtherModel::new();
+        let role = WorldObserverRole::Other.code();
+
+        assert!(model.record_behavior(7, role, 10, 9, 1, 7, 0));
+        model.advance(1 + OTHER_DECAY_PERIOD_NS);
+        // 同一周期内重复推进不得重复扣减。
+        model.advance(1 + OTHER_DECAY_PERIOD_NS + 1_000);
+        model.advance(1 + OTHER_DECAY_PERIOD_NS + OTHER_STALE_AFTER_NS);
+
+        let state = model
+            .identities
+            .get(&other_relation_key(7, role))
+            .expect("identity state");
+        assert_eq!(state.decay_periods_applied, 1);
+        assert_eq!(state.relationship_weight_bp, 0);
+
+        // 跨到第三个周期：只补齐新增的两个周期。
+        model.advance(1 + 3 * OTHER_DECAY_PERIOD_NS);
+        let state = model
+            .identities
+            .get(&other_relation_key(7, role))
+            .expect("identity state");
+        assert_eq!(state.decay_periods_applied, 3);
+        let hypothesis = state
+            .hypotheses
+            .get(&OtherHypothesisKind::Observation.code())
+            .expect("observation hypothesis");
+        assert_eq!(hypothesis.confidence_bp, 0);
+    }
+
+    #[test]
+    fn new_evidence_resets_decay_progress() {
+        let mut model = OtherModel::new();
+        let role = WorldObserverRole::Other.code();
+
+        assert!(model.record_behavior(7, role, 10, 9, 1, 7, 0));
+        model.advance(1 + OTHER_DECAY_PERIOD_NS);
+        let decayed = model
+            .relationship_ref(other_relation_key(7, role))
+            .expect("relationship reference");
+        assert_eq!(decayed.relation_weight_bp, 0);
+
+        // 新证据按计数重算权重，衰减进度一并清零。
+        let seen = 1 + OTHER_DECAY_PERIOD_NS;
+        assert!(model.record_behavior(7, role, 11, 10, seen, 8, 0));
+        let refreshed = model
+            .relationship_ref(other_relation_key(7, role))
+            .expect("relationship reference");
+        assert_eq!(refreshed.relation_weight_bp, 1_000);
+        assert_eq!(refreshed.confidence_bp, 2_000);
+
+        // 重算后不足一个周期不再衰减；整一个周期只扣一步。
+        model.advance(seen + OTHER_STALE_AFTER_NS + 1);
+        let unchanged = model
+            .relationship_ref(other_relation_key(7, role))
+            .expect("relationship reference");
+        assert_eq!(unchanged.relation_weight_bp, 1_000);
+
+        model.advance(seen + OTHER_DECAY_PERIOD_NS);
+        let once = model
+            .relationship_ref(other_relation_key(7, role))
+            .expect("relationship reference");
+        assert_eq!(once.relation_weight_bp, 500);
+        assert_eq!(once.confidence_bp, 1_500);
+    }
+
+    #[test]
+    fn countered_hypothesis_keeps_status_but_still_decays() {
+        let mut model = OtherModel::new();
+        let role = WorldObserverRole::Other.code();
+
+        assert!(model.record_behavior(7, role, 10, 9, 1, 7, 0));
+        assert!(model.record_counter(7, role, 12, 11, 2, 8, 0));
+        model.advance(2 + OTHER_DECAY_PERIOD_NS);
+
+        let snapshot = model.snapshot();
+        let hypothesis = &snapshot.hypotheses[0];
+        assert_eq!(
+            hypothesis.status_code,
+            OtherHypothesisStatus::Countered.code()
+        );
+        assert_eq!(hypothesis.confidence_bp, 500);
+
+        let relationship = model
+            .relationship_ref(other_relation_key(7, role))
+            .expect("relationship reference");
+        assert_eq!(relationship.relation_weight_bp, 0);
+    }
+
+    #[test]
+    fn rebuild_restores_full_weight_and_resets_decay_progress() {
+        let memories = [MemoryRecord {
+            id: 4,
+            time_ns: 10,
+            kind: MemoryKind::Relational,
+            content: 77,
+            strength_bp: 5_000,
+            evidence_id: 40,
+            parent_event_id: 4,
+            relation_key: other_relation_key(7, WorldObserverRole::Other.code()),
+        }];
+
+        let mut model = OtherModel::new();
+        assert_eq!(model.rebuild(&memories), 0);
+        let rebuilt = model
+            .relationship_ref(other_relation_key(7, WorldObserverRole::Other.code()))
+            .expect("relationship reference");
+        // 衰减不跨会话：重建按证据计数给满权重。
+        assert_eq!(rebuilt.relation_weight_bp, 500);
+        assert_eq!(rebuilt.confidence_bp, 1_500);
+
+        model.advance(10 + OTHER_DECAY_PERIOD_NS);
+        let decayed = model
+            .relationship_ref(other_relation_key(7, WorldObserverRole::Other.code()))
+            .expect("relationship reference");
+        assert_eq!(decayed.relation_weight_bp, 0);
+        assert_eq!(decayed.confidence_bp, 1_000);
     }
 
     #[test]

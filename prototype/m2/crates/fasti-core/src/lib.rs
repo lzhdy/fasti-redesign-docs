@@ -193,7 +193,7 @@ pub use other_model::{
     OtherEvidenceLayer, OtherEvidenceRef, OtherHypothesisKind, OtherHypothesisRef,
     OtherHypothesisStatus, OtherIdentityRef, OtherModelSnapshot, OtherRelationshipRef,
     MAX_EVIDENCE_REFS_PER_OTHER, MAX_HYPOTHESES_PER_OTHER, MAX_OTHER_IDENTITIES,
-    MAX_RECENT_EVIDENCE_REFS, OTHER_DECAY_STEP_BP, OTHER_STALE_AFTER_NS,
+    MAX_RECENT_EVIDENCE_REFS, OTHER_DECAY_PERIOD_NS, OTHER_DECAY_STEP_BP, OTHER_STALE_AFTER_NS,
 };
 pub use port_contracts::{
     all_port_contracts, ActionOutcome, ActionPort, AuditPort, EndocrinePort,
