@@ -69,6 +69,12 @@ impl StableTraceHasher {
     }
 }
 
+/// M48.4.0：`trace_hash_semantic` 的算法版本号。语义链只链（上一轮语义摘要、
+/// `restarts`、`source`、`target`、`kind`、4×`payload`），刻意不链 `id` /
+/// `time_ns` / `parents` / `parent_len`，因此对「出站派生事件消耗主 id 空间」
+/// 与「响应到达时刻不同」不敏感。算法或字段顺序一旦变化必须递增。
+pub const TRACE_HASH_SEMANTIC_VERSION: u32 = 1;
+
 /// M48.3：`trace_hash_outbound` 的算法版本号。它与 `trace_hash_v2` 共用同一
 /// 累加器与字段顺序，但**只**链出站派生审计事件（封闭集合 {54, 55}），与两条
 /// 主链互不干扰。算法或字段顺序一旦变化必须递增。

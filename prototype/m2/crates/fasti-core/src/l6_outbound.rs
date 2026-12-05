@@ -105,6 +105,18 @@ pub struct L6OutboundStats {
     pub session_accepts: u64,
     /// M48.2 handshakes refused. Observation only: nothing was bound.
     pub session_rejections: u64,
+    /// M48.4.0 probes that actually reached the host. Observation only.
+    pub pings_issued: u64,
+    /// M48.4.0 probes the host answered.
+    pub pings_answered: u64,
+    /// M48.4.0 probes the host refused. This never drives the circuit.
+    pub pings_refused: u64,
+    /// M48.4.0 probes the host left unanswered.
+    pub pings_unanswered: u64,
+    /// M48.4.0 probes against a port that does not implement probing.
+    pub pings_unsupported: u64,
+    /// M48.4.0 probe attempts refused locally because no session is bound.
+    pub pings_not_bound: u64,
 }
 
 /// M48.2 outcome of one session handshake. Only `Accepted` binds anything.
@@ -155,6 +167,48 @@ pub enum L6OutboundHostHealth {
 impl L6OutboundHostHealth {
     pub const fn code(self) -> u16 {
         self as u16
+    }
+}
+
+/// M48.4.0 closed outcome of one active host probe.
+///
+/// A probe only answers "does the host process answer right now". It grants
+/// nothing, revokes nothing, drives no circuit, changes no decision and
+/// changes nothing that is issued. The values are fixed and ordered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum L6OutboundPingOutcome {
+    /// The host answered the probe.
+    Answered = 0,
+    /// The host explicitly refused the probe.
+    Refused = 1,
+    /// The host did not answer. A host implementation must bound its own wait.
+    Unanswered = 2,
+    /// The port does not implement probing (trait default).
+    Unsupported = 3,
+    /// No session is bound, so the probe was never sent to the host.
+    NotBound = 4,
+}
+
+impl L6OutboundPingOutcome {
+    pub const fn code(self) -> u16 {
+        self as u16
+    }
+
+    /// Whether the probe was actually handed to the host.
+    pub const fn reached_host(self) -> bool {
+        !matches!(self, Self::NotBound)
+    }
+
+    /// The closed set has exactly five values; anything else is unknown.
+    pub const fn from_code(code: u16) -> Option<Self> {
+        match code {
+            0 => Some(Self::Answered),
+            1 => Some(Self::Refused),
+            2 => Some(Self::Unanswered),
+            3 => Some(Self::Unsupported),
+            4 => Some(Self::NotBound),
+            _ => None,
+        }
     }
 }
 
@@ -266,6 +320,14 @@ pub trait L6OutboundModelPort {
 
     /// Drain every response that has already arrived.
     fn poll(&mut self, now_tick: u64) -> Vec<L6OutboundResponse>;
+
+    /// M48.4.0 active host probe. It must return immediately: a host that
+    /// needs a round trip must bound its own wait and report `Unanswered`.
+    /// Only the logical tick is passed, never a wall clock. The default
+    /// implementation reports that probing is not implemented.
+    fn ping(&mut self, _now_tick: u64) -> L6OutboundPingOutcome {
+        L6OutboundPingOutcome::Unsupported
+    }
 }
 
 /// The default lane: no model is attached, so nothing is issued and nothing
@@ -515,6 +577,32 @@ impl L6OutboundLedger {
 
     /// M48.2 read-only host health, derived from counters and the outstanding
     /// set. Calling it changes nothing.
+    /// M48.4.0 record one probe outcome. Only the probe counters move: the
+    /// pending set, the terminal ring, the sequence, the nonce, the expected
+    /// model version and every other counter stay exactly as they were.
+    pub fn record_ping(&mut self, outcome: L6OutboundPingOutcome) {
+        if outcome.reached_host() {
+            self.stats.pings_issued = self.stats.pings_issued.saturating_add(1);
+        }
+        match outcome {
+            L6OutboundPingOutcome::Answered => {
+                self.stats.pings_answered = self.stats.pings_answered.saturating_add(1)
+            }
+            L6OutboundPingOutcome::Refused => {
+                self.stats.pings_refused = self.stats.pings_refused.saturating_add(1)
+            }
+            L6OutboundPingOutcome::Unanswered => {
+                self.stats.pings_unanswered = self.stats.pings_unanswered.saturating_add(1)
+            }
+            L6OutboundPingOutcome::Unsupported => {
+                self.stats.pings_unsupported = self.stats.pings_unsupported.saturating_add(1)
+            }
+            L6OutboundPingOutcome::NotBound => {
+                self.stats.pings_not_bound = self.stats.pings_not_bound.saturating_add(1)
+            }
+        }
+    }
+
     pub fn host_health(&self) -> L6OutboundHostHealth {
         let stats = self.stats;
         // M48.2 §9.1: a host that refuses every submission never reaches

@@ -81,7 +81,7 @@ use crate::l6_model::{
 };
 use crate::l6_outbound::{
     L6OutboundDisposition, L6OutboundHostHealth, L6OutboundLaneReport, L6OutboundModelPort,
-    L6OutboundSessionOutcome, L6OutboundStats, L6_OUTBOUND_PROTOCOL_VERSION,
+    L6OutboundPingOutcome, L6OutboundSessionOutcome, L6OutboundStats, L6_OUTBOUND_PROTOCOL_VERSION,
 };
 use crate::l6_proposal::{
     L6ProposalDisposition, L6ProposalEnvelope, L6ProposalError, L6ProposalKind, L6ProposalPayload,
@@ -1478,6 +1478,22 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
     /// it changes nothing and drives no circuit.
     pub fn l6_outbound_host_health(&self) -> L6OutboundHostHealth {
         self.l6.outbound_host_health()
+    }
+
+    /// M48.4.0 active host probe. The port is injected by the caller, exactly
+    /// like a lane invocation: the runtime never owns an out-of-process handle.
+    ///
+    /// A probe only answers whether the host answers right now. It moves
+    /// nothing but its own counters: no pending budget, no terminal record, no
+    /// envelope, no audit event, no stable state, no circuit, no health state
+    /// and no issuance. Without a bound session the host is never called and
+    /// the outcome is `NotBound`.
+    pub fn probe_l6_outbound_host(
+        &mut self,
+        port: &mut dyn L6OutboundModelPort,
+        now_tick: u64,
+    ) -> L6OutboundPingOutcome {
+        self.l6.outbound_probe_host(port, now_tick)
     }
 
     pub fn l6_stats(&self) -> L6RuntimeStats {

@@ -9,9 +9,9 @@ use crate::l6_model::{
     L6ReadOnlySnapshot, L6_PROTOCOL_VERSION,
 };
 use crate::l6_outbound::{
-    L6OutboundDisposition, L6OutboundHostHealth, L6OutboundLedger, L6OutboundRequest,
-    L6OutboundResponse, L6OutboundResponseReport, L6OutboundSessionOutcome, L6OutboundStats,
-    L6OutboundTerminalRecord, L6_MAX_ENVELOPE_LINKS,
+    L6OutboundDisposition, L6OutboundHostHealth, L6OutboundLedger, L6OutboundModelPort,
+    L6OutboundPingOutcome, L6OutboundRequest, L6OutboundResponse, L6OutboundResponseReport,
+    L6OutboundSessionOutcome, L6OutboundStats, L6OutboundTerminalRecord, L6_MAX_ENVELOPE_LINKS,
 };
 use crate::l6_proposal::{
     BoundedL6ProposalQueue, L6ExpiryReport, L6ProposalDraft, L6ProposalError,
@@ -246,6 +246,25 @@ impl L6RuntimeCoordinator {
     }
 
     /// M48.2 read-only host health. It changes nothing.
+    /// M48.4.0 active host probe. Without a bound session the host is never
+    /// called and the outcome is `NotBound`. A probe changes nothing but its
+    /// own counters: no pending budget, no terminal record, no envelope, no
+    /// audit event, no circuit, no health state, no issuance.
+    pub(crate) fn outbound_probe_host(
+        &mut self,
+        port: &mut dyn L6OutboundModelPort,
+        now_tick: u64,
+    ) -> L6OutboundPingOutcome {
+        if self.outbound.session_nonce() == 0 {
+            let outcome = L6OutboundPingOutcome::NotBound;
+            self.outbound.record_ping(outcome);
+            return outcome;
+        }
+        let outcome = port.ping(now_tick);
+        self.outbound.record_ping(outcome);
+        outcome
+    }
+
     pub(crate) fn outbound_host_health(&self) -> L6OutboundHostHealth {
         self.outbound.host_health()
     }

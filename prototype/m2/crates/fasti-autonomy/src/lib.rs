@@ -248,6 +248,11 @@ pub struct AutonomyReport {
     pub trace_hash_v2: u64,
     /// M47（A3）：`trace_hash_v2` 的算法版本号。
     pub trace_hash_version: u32,
+    /// M48.4.0：只链稳定侧语义序列（不含 `id` / `time_ns` / `parents` /
+    /// `parent_len`）的摘要。它对结构差异不敏感，但**不等于**跨结构完全可重放。
+    pub trace_hash_semantic: u64,
+    /// M48.4.0：`trace_hash_semantic` 的算法版本号。
+    pub trace_hash_semantic_version: u32,
     /// M48.3：只链出站派生审计事件（封闭集合 {54, 55}）的独立摘要。
     pub trace_hash_outbound: u64,
     /// M48.3：`trace_hash_outbound` 的算法版本号。
@@ -302,6 +307,7 @@ impl AutonomyReport {
                 "\"bound_rss_kb\":{},\"bound_state_bytes\":{},\"bound_learning_journal_lines\":{},",
                 "\"trace_hash\":{},\"trace_hash_v2\":{},\"trace_hash_version\":{},",
                 "\"trace_hash_outbound\":{},\"trace_hash_outbound_version\":{},\"outbound_audit_events\":{},",
+                "\"trace_hash_semantic\":{},\"trace_hash_semantic_version\":{},",
                 "\"other_recovery_rebuilds\":{},\"other_recovery_restored\":{},",
                 "\"other_recovery_evicted\":{},\"other_recovery_invalid_records\":{},",
                 "\"other_recovery_reason_union\":{},",
@@ -376,6 +382,8 @@ impl AutonomyReport {
             self.trace_hash_outbound,
             self.trace_hash_outbound_version,
             self.outbound_audit_events,
+            self.trace_hash_semantic,
+            self.trace_hash_semantic_version,
             self.other_recovery_rebuilds,
             self.other_recovery_restored,
             self.other_recovery_evicted,
@@ -585,6 +593,9 @@ fn audit_chain_of(kind: u16) -> AuditChain {
 struct TraceChains {
     main: u64,
     main_v2: u64,
+    /// M48.4.0 结构无关语义链：只链语义字段，不链 `id` / `time_ns` /
+    /// `parents` / `parent_len`。
+    semantic: u64,
     outbound: u64,
     outbound_events: u64,
 }
@@ -598,9 +609,12 @@ impl TraceChains {
         stable.write_u64(seed);
         let mut outbound = stable_trace::StableTraceHasher::new();
         outbound.write_u64(seed);
+        let mut semantic = stable_trace::StableTraceHasher::new();
+        semantic.write_u64(seed);
         Self {
             main: trace.finish(),
             main_v2: stable.finish(),
+            semantic: semantic.finish(),
             outbound: outbound.finish(),
             outbound_events: 0,
         }
@@ -666,6 +680,19 @@ impl TraceChains {
                 }
                 stable.write_u32(u32::from(event.parent_len));
                 self.main_v2 = stable.finish();
+                // M48.4.0 语义链：与 v1 / v2 同路由，但刻意不链 `id` /
+                // `time_ns` / `parents` / `parent_len`，因此对 id 空间偏移与
+                // 到达时刻差异不敏感。载荷仍进链——载荷内嵌的 id 属于语义。
+                let mut semantic = stable_trace::StableTraceHasher::new();
+                semantic.write_u64(self.semantic);
+                semantic.write_u64(restarts);
+                semantic.write_u16(event.source);
+                semantic.write_u16(event.target);
+                semantic.write_u16(event.kind);
+                for word in event.payload.0 {
+                    semantic.write_u64(word);
+                }
+                self.semantic = semantic.finish();
             }
         }
     }
@@ -1098,6 +1125,8 @@ impl AutonomyDriver {
             trace_hash: self.chains.main,
             trace_hash_v2: self.chains.main_v2,
             trace_hash_version: stable_trace::TRACE_HASH_VERSION,
+            trace_hash_semantic: self.chains.semantic,
+            trace_hash_semantic_version: stable_trace::TRACE_HASH_SEMANTIC_VERSION,
             trace_hash_outbound: self.chains.outbound,
             trace_hash_outbound_version: stable_trace::TRACE_HASH_OUTBOUND_VERSION,
             outbound_audit_events: self.chains.outbound_events,
@@ -1412,17 +1441,172 @@ mod tests {
     }
 
     #[test]
-    fn the_three_chains_start_from_the_same_seed_derivation() {
+    fn the_four_chains_start_from_the_same_seed_derivation() {
         let chains = TraceChains::seeded(42);
         assert_ne!(chains.main, 0);
         assert_ne!(chains.main_v2, 0);
+        assert_ne!(chains.semantic, 0);
         assert_ne!(chains.outbound, 0);
         assert_eq!(chains.outbound_events, 0);
-        // The outbound chain uses the v2 accumulator, so it starts equal to v2
-        // and diverges only once an event is absorbed.
+        // The outbound chain and the semantic chain both use the v2
+        // accumulator, so they start equal to v2 and diverge only once an event
+        // is absorbed.
         assert_eq!(chains.outbound, chains.main_v2);
+        assert_eq!(chains.semantic, chains.main_v2);
         assert_eq!(TraceChains::seeded(42), chains);
         assert_ne!(TraceChains::seeded(43), chains);
+    }
+
+    /// One audit event with every structural field under test control.
+    fn structural_event(
+        id: u32,
+        time_ns: u64,
+        parents: [u32; 2],
+        parent_len: u8,
+    ) -> fasti_core::Event {
+        fasti_core::Event {
+            id,
+            time_ns,
+            source: 7,
+            target: 9,
+            kind: fasti_core::KIND_MEMORY_PROMOTION_DISPOSITION,
+            payload: fasti_core::Payload::new(11, 22, 33, 44),
+            parents,
+            parent_len,
+        }
+    }
+
+    #[test]
+    fn the_semantic_chain_ignores_ids_time_and_parents() {
+        let seed = 0x5EED;
+        let mut first = TraceChains::seeded(seed);
+        let mut second = TraceChains::seeded(seed);
+
+        // Same semantic sequence, completely different structure: other ids,
+        // other timestamps, other parents and another parent count.
+        first.absorb(0, &structural_event(1, 100, [3, 5], 2));
+        second.absorb(0, &structural_event(900, 987_654_321, [41, 0], 1));
+        first.absorb(0, &structural_event(2, 200, [1, 0], 1));
+        second.absorb(0, &structural_event(901, 1_000_000, [900, 77], 2));
+
+        assert_eq!(
+            first.semantic, second.semantic,
+            "the semantic chain must not depend on id, time_ns, parents or parent_len"
+        );
+        assert_ne!(first.main, second.main, "the v1 chain keeps the structure");
+        assert_ne!(
+            first.main_v2, second.main_v2,
+            "the v2 chain keeps the structure"
+        );
+    }
+
+    #[test]
+    fn the_semantic_chain_still_sees_payload_content_and_event_count() {
+        let seed = 0x5EED;
+        let mut base = TraceChains::seeded(seed);
+        base.absorb(0, &structural_event(1, 100, [3, 5], 2));
+
+        // A different payload word is a different semantic.
+        let mut other_payload = TraceChains::seeded(seed);
+        let mut event = structural_event(1, 100, [3, 5], 2);
+        event.payload = fasti_core::Payload::new(11, 22, 33, 45);
+        other_payload.absorb(0, &event);
+        assert_ne!(base.semantic, other_payload.semantic);
+
+        // A different source, target or kind is a different semantic.
+        for mutate in [
+            |event: &mut fasti_core::Event| event.source = 8,
+            |event: &mut fasti_core::Event| event.target = 10,
+            |event: &mut fasti_core::Event| event.kind = fasti_core::KIND_GOAL_PROPOSED,
+        ] {
+            let mut other = TraceChains::seeded(seed);
+            let mut event = structural_event(1, 100, [3, 5], 2);
+            mutate(&mut event);
+            other.absorb(0, &event);
+            assert_ne!(base.semantic, other.semantic);
+        }
+
+        // One more event with identical structure is still a different chain:
+        // the event count is part of the semantic sequence and no digest can
+        // hide that.
+        let mut longer = TraceChains::seeded(seed);
+        longer.absorb(0, &structural_event(1, 100, [3, 5], 2));
+        longer.absorb(0, &structural_event(2, 200, [1, 0], 1));
+        assert_ne!(base.semantic, longer.semantic);
+
+        // The restart counter is part of the semantic chain as well.
+        let mut restarted = TraceChains::seeded(seed);
+        restarted.absorb(1, &structural_event(1, 100, [3, 5], 2));
+        assert_ne!(base.semantic, restarted.semantic);
+    }
+
+    #[test]
+    fn the_semantic_chain_routes_outbound_derived_events_like_the_main_chains() {
+        let seed = 0x5EED;
+        let mut with_outbound = TraceChains::seeded(seed);
+        let mut without_outbound = TraceChains::seeded(seed);
+
+        let main_event = audit_event(fasti_core::KIND_MEMORY_PROMOTION_DISPOSITION, 1);
+        with_outbound.absorb(0, &main_event);
+        without_outbound.absorb(0, &main_event);
+        assert_ne!(with_outbound.semantic, TraceChains::seeded(seed).semantic);
+
+        let semantic_before = with_outbound.semantic;
+        for kind in [
+            fasti_core::KIND_OUTBOUND_PROMOTION_DISPOSITION,
+            fasti_core::KIND_OUTBOUND_PROMOTION_DUAL_FINGERPRINT,
+        ] {
+            with_outbound.absorb(0, &audit_event(kind, 2));
+        }
+        assert_eq!(
+            with_outbound.semantic, semantic_before,
+            "an outbound-derived event must never enter the semantic chain"
+        );
+        assert_eq!(with_outbound.semantic, without_outbound.semantic);
+        assert_eq!(with_outbound.outbound_events, 2);
+    }
+
+    #[test]
+    fn the_main_chain_field_order_is_unchanged_and_the_semantic_chain_drops_it() {
+        let source = include_str!("lib.rs");
+        let absorb = source
+            .split("fn absorb(&mut self, restarts: u64, event: &fasti_core::Event) {")
+            .nth(1)
+            .expect("absorb body")
+            .split("\n    }")
+            .next()
+            .expect("absorb body");
+        // v1 / v2 keep id, time_ns, parents and parent_len, in that order.
+        for expected in [
+            "write_u32(event.id)",
+            "write_u64(event.time_ns)",
+            "write_u16(event.source)",
+            "write_u16(event.target)",
+            "write_u16(event.kind)",
+            "write_u32(parent)",
+            "write_u32(u32::from(event.parent_len))",
+        ] {
+            assert!(absorb.contains(expected), "v1/v2 must keep {expected}");
+        }
+        // The semantic chain writes neither id, nor time_ns, nor parents, nor
+        // parent_len.
+        let semantic = absorb
+            .split("let mut semantic = stable_trace::StableTraceHasher::new();")
+            .nth(1)
+            .expect("semantic block")
+            .split("self.semantic = semantic.finish();")
+            .next()
+            .expect("semantic block");
+        assert!(semantic.contains("write_u64(self.semantic)"));
+        assert!(semantic.contains("write_u64(restarts)"));
+        assert!(semantic.contains("write_u16(event.source)"));
+        assert!(semantic.contains("write_u16(event.target)"));
+        assert!(semantic.contains("write_u16(event.kind)"));
+        assert!(semantic.contains("write_u64(word)"));
+        assert!(!semantic.contains("event.id"));
+        assert!(!semantic.contains("event.time_ns"));
+        assert!(!semantic.contains("event.parents"));
+        assert!(!semantic.contains("event.parent_len"));
     }
 
     #[test]

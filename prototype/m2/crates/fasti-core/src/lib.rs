@@ -154,11 +154,11 @@ pub use l6_model::{
 };
 pub use l6_outbound::{
     L6OutboundAdmission, L6OutboundDisposition, L6OutboundHostHealth, L6OutboundLaneReport,
-    L6OutboundLedger, L6OutboundModelPort, L6OutboundRequest, L6OutboundResponse,
-    L6OutboundResponseReport, L6OutboundSessionOutcome, L6OutboundStats, L6OutboundTerminalRecord,
-    PlaceholderL6OutboundPort, ScriptedL6OutboundPort, L6_MAX_ENVELOPE_LINKS,
-    L6_MAX_PENDING_REQUESTS, L6_MAX_TERMINAL_RECORDS, L6_OUTBOUND_DEFAULT_SESSION_NONCE,
-    L6_OUTBOUND_PROTOCOL_VERSION, L6_OUTBOUND_WINDOW_TICKS,
+    L6OutboundLedger, L6OutboundModelPort, L6OutboundPingOutcome, L6OutboundRequest,
+    L6OutboundResponse, L6OutboundResponseReport, L6OutboundSessionOutcome, L6OutboundStats,
+    L6OutboundTerminalRecord, PlaceholderL6OutboundPort, ScriptedL6OutboundPort,
+    L6_MAX_ENVELOPE_LINKS, L6_MAX_PENDING_REQUESTS, L6_MAX_TERMINAL_RECORDS,
+    L6_OUTBOUND_DEFAULT_SESSION_NONCE, L6_OUTBOUND_PROTOCOL_VERSION, L6_OUTBOUND_WINDOW_TICKS,
 };
 pub use l6_proposal::{
     BoundedL6ProposalQueue, L6ExpiryReport, L6ProposalDisposition, L6ProposalDraft,
