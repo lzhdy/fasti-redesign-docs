@@ -71,6 +71,18 @@ realtime = json.loads(realtime_path.read_text(encoding="utf-8"))
 deterministic = json.loads(deterministic_path.read_text(encoding="utf-8"))
 
 expected_ticks = int(os.environ["SOAK_TICK_COUNT"])
+# M39.6：资源上界由报告自描述（bound_* 字段），脚本只做显式复核，避免常量双份漂移。
+BOUND_PAIRS = [
+    ("max_queue_len", "bound_queue_len"),
+    ("max_output_len", "bound_output_len"),
+    ("max_audit_len", "bound_audit_len"),
+    ("max_goal_len", "bound_goal_len"),
+    ("max_memory_len", "bound_memory_len"),
+    ("max_learning_entries", "bound_learning_entries"),
+    ("max_rss_kb", "bound_rss_kb"),
+    ("max_state_bytes", "bound_state_bytes"),
+    ("max_learning_journal_lines", "bound_learning_journal_lines"),
+]
 for name, report in (("realtime", realtime), ("deterministic", deterministic)):
     assert report["passed"] is True, (name, report)
     assert report["ticks"] == expected_ticks, (name, report["ticks"], expected_ticks)
@@ -89,6 +101,15 @@ for name, report in (("realtime", realtime), ("deterministic", deterministic)):
         report["max_progress_gap_ticks"] <= report["max_allowed_progress_gap_ticks"]
     ), (name, report)
     assert report["trace_hash"] != 0, (name, report)
+    for field, bound_field in BOUND_PAIRS:
+        assert report[field] <= report[bound_field], (
+            name,
+            field,
+            report[field],
+            report[bound_field],
+        )
+    assert report["max_compaction_failures"] == 0, (name, report)
+    assert report["learning_at_hard_bound"] is False, (name, report)
 
 semantic_fields = [
     "ticks",
@@ -115,6 +136,18 @@ semantic_fields = [
     "max_goal_len",
     "max_memory_len",
     "max_learning_entries",
+    "max_learning_journal_lines",
+    "max_compaction_failures",
+    "learning_at_hard_bound",
+    "bound_queue_len",
+    "bound_output_len",
+    "bound_audit_len",
+    "bound_goal_len",
+    "bound_memory_len",
+    "bound_learning_entries",
+    "bound_rss_kb",
+    "bound_state_bytes",
+    "bound_learning_journal_lines",
     "attention_sleeps",
     "decision_safety_denied",
     "audit_faults",
@@ -173,6 +206,14 @@ manifest = {
         "uname": command_output(["uname", "-a"]),
     },
     "files": {},
+    "resource_bounds": {
+        field: {"measured": realtime[field], "bound": realtime[bound_field]}
+        for field, bound_field in BOUND_PAIRS
+    },
+    "compaction_health": {
+        "max_compaction_failures": realtime["max_compaction_failures"],
+        "learning_at_hard_bound": realtime["learning_at_hard_bound"],
+    },
     "realtime_summary": {key: realtime[key] for key in [
         "wall_duration_ms",
         "tick_overruns",
@@ -202,6 +243,12 @@ print(
     "SOAK VERIFY: passed=true "
     f"ticks={expected_ticks} trace_hash={realtime['trace_hash']} "
     f"restarts={realtime['restarts']} stalled_windows={realtime['stalled_windows']} "
-    f"tick_overruns={realtime['tick_overruns']} artifact_dir={artifact_dir}"
+    f"tick_overruns={realtime['tick_overruns']} "
+    f"rss_kb={realtime['max_rss_kb']}/{realtime['bound_rss_kb']} "
+    f"state_bytes={realtime['max_state_bytes']}/{realtime['bound_state_bytes']} "
+    f"journal_lines={realtime['max_learning_journal_lines']}/"
+    f"{realtime['bound_learning_journal_lines']} "
+    f"compaction_failures={realtime['max_compaction_failures']} "
+    f"artifact_dir={artifact_dir}"
 )
 PY

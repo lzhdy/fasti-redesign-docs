@@ -18,14 +18,25 @@ use fasti_core::{
     ActionKind, DeterministicSandbox, FileGoalStore, FileLearningStore, FileMemoryStore, GoalDraft,
     GoalKind, GoalOrigin, GoalStatus, GoalTransitionKind, LearningFeedback, LearningLedger,
     MotivationGoalRequest, PortError, Runtime, RuntimeGoalError, RuntimeStats, SandboxEventKind,
-    SandboxZoneKind, DEFAULT_GOAL_CAPACITY, DEFAULT_LEARNING_CAPACITY, KIND_AUDIT_FAULT,
-    KIND_GOAL_PROPOSED, KIND_GOAL_TRANSITION,
+    SandboxZoneKind, COMPACT_JOURNAL_LINES, DEFAULT_GOAL_CAPACITY, DEFAULT_LEARNING_CAPACITY,
+    KIND_AUDIT_FAULT, KIND_GOAL_PROPOSED, KIND_GOAL_TRANSITION,
 };
 
 const NS_PER_MS: u128 = 1_000_000;
 const NS_PER_SEC: u128 = 1_000_000_000;
 const DEFAULT_LIVENESS_WINDOW_TICKS: u64 = 50;
 const DEFAULT_MAX_PROGRESS_GAP_TICKS: u64 = 500;
+
+/// M39.6 资源上界：进程常驻内存（`VmRSS`）上界，单位 KiB。
+///
+/// 实测（1800 秒 soak = 18 000 tick，release）峰值 4 580 KiB；取 64 MiB ≈ 14 倍余量。
+/// 目的是抓住「无界增长」，不是给分配器抖动设门槛。
+pub const MAX_RSS_KB: u64 = 64 * 1_024;
+/// M39.6 资源上界：三个状态文件字节总和上界。
+///
+/// 实测（同一 soak）峰值 250 460 字节；取 4 MiB ≈ 16 倍余量，覆盖 journal 顶到压缩阈值
+/// 与目标历史满窗（256）同时发生的最坏组合。
+pub const MAX_STATE_BYTES: u64 = 4 * 1_024 * 1_024;
 
 #[derive(Clone, Debug)]
 pub struct AutonomyConfig {
@@ -134,6 +145,22 @@ pub struct AutonomyReport {
     pub max_learning_entries: usize,
     pub max_rss_kb: u64,
     pub max_state_bytes: u64,
+    /// M39.6：采样到的最大未压缩学习 journal 行数（跨重启取最大）。
+    pub max_learning_journal_lines: u64,
+    /// M39.6：单会话内最大累计压缩失败次数（计数不跨重启，取各会话最大值）。
+    pub max_compaction_failures: u64,
+    /// M39.6：任一会话是否触达学习 journal 硬上界（达界即拒绝追加）。
+    pub learning_at_hard_bound: bool,
+    /// M39.6：报告自描述的资源上界，供 soak 校验与归档 manifest 直接引用。
+    pub bound_queue_len: usize,
+    pub bound_output_len: usize,
+    pub bound_audit_len: usize,
+    pub bound_goal_len: usize,
+    pub bound_memory_len: usize,
+    pub bound_learning_entries: usize,
+    pub bound_rss_kb: u64,
+    pub bound_state_bytes: u64,
+    pub bound_learning_journal_lines: u64,
     pub trace_hash: u64,
     pub final_zones: Option<[u16; 4]>,
     pub passed: bool,
@@ -157,7 +184,13 @@ impl AutonomyReport {
                 "\"completed_goals\":{},\"abandoned_goals\":{},\"completed_transitions\":{},",
                 "\"duplicate_completions\":{},\"lost_goals\":{},\"max_queue_len\":{},",
                 "\"max_output_len\":{},\"max_audit_len\":{},\"max_goal_len\":{},\"max_memory_len\":{},",
-                "\"max_learning_entries\":{},\"max_rss_kb\":{},\"max_state_bytes\":{},\"trace_hash\":{},",
+                "\"max_learning_entries\":{},\"max_rss_kb\":{},\"max_state_bytes\":{},",
+                "\"max_learning_journal_lines\":{},\"max_compaction_failures\":{},",
+                "\"learning_at_hard_bound\":{},",
+                "\"bound_queue_len\":{},\"bound_output_len\":{},\"bound_audit_len\":{},",
+                "\"bound_goal_len\":{},\"bound_memory_len\":{},\"bound_learning_entries\":{},",
+                "\"bound_rss_kb\":{},\"bound_state_bytes\":{},\"bound_learning_journal_lines\":{},",
+                "\"trace_hash\":{},",
                 "\"final_zones\":{},\"passed\":{}}}"
             ),
             self.ticks,
@@ -204,6 +237,18 @@ impl AutonomyReport {
             self.max_learning_entries,
             self.max_rss_kb,
             self.max_state_bytes,
+            self.max_learning_journal_lines,
+            self.max_compaction_failures,
+            self.learning_at_hard_bound,
+            self.bound_queue_len,
+            self.bound_output_len,
+            self.bound_audit_len,
+            self.bound_goal_len,
+            self.bound_memory_len,
+            self.bound_learning_entries,
+            self.bound_rss_kb,
+            self.bound_state_bytes,
+            self.bound_learning_journal_lines,
             self.trace_hash,
             self.final_zones
                 .map(|zones| format!("[{},{},{},{}]", zones[0], zones[1], zones[2], zones[3]))
@@ -367,6 +412,9 @@ struct AutonomyDriver {
     max_learning_entries: usize,
     max_rss_kb: u64,
     max_state_bytes: u64,
+    max_learning_journal_lines: u64,
+    max_compaction_failures: u64,
+    learning_at_hard_bound: bool,
     max_tick_us: u128,
     tick_overruns: u64,
     last_stats: RuntimeStats,
@@ -423,6 +471,9 @@ impl AutonomyDriver {
             max_learning_entries: 0,
             max_rss_kb: 0,
             max_state_bytes: 0,
+            max_learning_journal_lines: 0,
+            max_compaction_failures: 0,
+            learning_at_hard_bound: false,
             max_tick_us: 0,
             tick_overruns: 0,
             last_stats: RuntimeStats::default(),
@@ -671,6 +722,11 @@ impl AutonomyDriver {
         self.max_learning_entries = self.max_learning_entries.max(snapshot.learning_entries);
         self.max_rss_kb = self.max_rss_kb.max(read_rss_kb());
         self.max_state_bytes = self.max_state_bytes.max(self.session.state_bytes());
+        // M39.6：学习 journal 水位与压缩健康只读采样，不写状态、不发审计事件。
+        let health = self.session.runtime.learning_compaction_health();
+        self.max_learning_journal_lines = self.max_learning_journal_lines.max(health.journal_lines);
+        self.max_compaction_failures = self.max_compaction_failures.max(health.compaction_failures);
+        self.learning_at_hard_bound |= health.at_hard_bound;
     }
 
     fn print_progress(&self) {
@@ -763,6 +819,18 @@ impl AutonomyDriver {
             max_learning_entries: self.max_learning_entries,
             max_rss_kb: self.max_rss_kb,
             max_state_bytes: self.max_state_bytes,
+            max_learning_journal_lines: self.max_learning_journal_lines,
+            max_compaction_failures: self.max_compaction_failures,
+            learning_at_hard_bound: self.learning_at_hard_bound,
+            bound_queue_len: self.config.bus_capacity,
+            bound_output_len: self.config.bus_capacity,
+            bound_audit_len: self.config.audit_capacity,
+            bound_goal_len: DEFAULT_GOAL_CAPACITY,
+            bound_memory_len: self.config.memory_capacity,
+            bound_learning_entries: DEFAULT_LEARNING_CAPACITY,
+            bound_rss_kb: MAX_RSS_KB,
+            bound_state_bytes: MAX_STATE_BYTES,
+            bound_learning_journal_lines: COMPACT_JOURNAL_LINES as u64,
             trace_hash: self.trace_hash,
             final_zones: self
                 .session
@@ -791,6 +859,12 @@ impl AutonomyDriver {
             && report.max_goal_len <= DEFAULT_GOAL_CAPACITY
             && report.max_memory_len <= self.config.memory_capacity
             && report.max_learning_entries <= DEFAULT_LEARNING_CAPACITY
+            // M39.6 资源上界：RSS、状态文件字节、学习 journal 水位与压缩健康。
+            && report.max_rss_kb <= MAX_RSS_KB
+            && report.max_state_bytes <= MAX_STATE_BYTES
+            && report.max_learning_journal_lines <= COMPACT_JOURNAL_LINES as u64
+            && report.max_compaction_failures == 0
+            && !report.learning_at_hard_bound
             && (!self.config.require_completion || report.completed_goals > 0);
         Ok(report)
     }

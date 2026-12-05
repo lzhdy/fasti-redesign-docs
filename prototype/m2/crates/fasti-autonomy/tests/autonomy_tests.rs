@@ -3,7 +3,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use fasti_autonomy::{
-    learning_effectiveness, run_benchmarks, run_ticks, AutonomyConfig, AutonomyError,
+    learning_effectiveness, run_benchmarks, run_ticks, AutonomyConfig, AutonomyError, MAX_RSS_KB,
+    MAX_STATE_BYTES,
 };
 use fasti_core::{
     FaultMode, FaultingStore, GoalDraft, GoalKind, GoalOrigin, Runtime, KIND_AUDIT_FAULT,
@@ -210,4 +211,44 @@ fn tick_benchmarks_remain_within_l2_l3_budgets() {
     let report = run_benchmarks(1_000, &dir.path()).expect("benchmarks");
     assert!(report.cognitive_tick.p99_ns < 50_000_000);
     assert!(report.regulation_tick.p99_ns < 100_000_000);
+}
+
+#[test]
+fn resource_bounds_are_self_describing_and_respected() {
+    let dir = TempDir::new("resource-bounds");
+    let report = run_ticks(&config(&dir), 600).expect("resource bound run");
+
+    assert!(report.passed, "{}", report.to_json());
+    // 上界由报告自描述，soak 校验与归档 manifest 直接引用同一组数值。
+    assert_eq!(report.bound_rss_kb, MAX_RSS_KB);
+    assert_eq!(report.bound_state_bytes, MAX_STATE_BYTES);
+    assert_eq!(
+        report.bound_learning_journal_lines,
+        fasti_core::COMPACT_JOURNAL_LINES as u64
+    );
+    assert!(report.max_rss_kb > 0, "{}", report.to_json());
+    assert!(report.max_rss_kb <= report.bound_rss_kb);
+    assert!(report.max_state_bytes > 0, "{}", report.to_json());
+    assert!(report.max_state_bytes <= report.bound_state_bytes);
+    assert!(report.max_learning_journal_lines <= report.bound_learning_journal_lines);
+    assert_eq!(report.max_compaction_failures, 0);
+    assert!(!report.learning_at_hard_bound);
+    assert!(report.max_queue_len <= report.bound_queue_len);
+    assert!(report.max_output_len <= report.bound_output_len);
+    assert!(report.max_audit_len <= report.bound_audit_len);
+    assert!(report.max_goal_len <= report.bound_goal_len);
+    assert!(report.max_memory_len <= report.bound_memory_len);
+    assert!(report.max_learning_entries <= report.bound_learning_entries);
+
+    let json = report.to_json();
+    for key in [
+        "\"max_learning_journal_lines\":",
+        "\"max_compaction_failures\":",
+        "\"learning_at_hard_bound\":",
+        "\"bound_rss_kb\":",
+        "\"bound_state_bytes\":",
+        "\"bound_learning_journal_lines\":",
+    ] {
+        assert!(json.contains(key), "missing {key} in {json}");
+    }
 }
