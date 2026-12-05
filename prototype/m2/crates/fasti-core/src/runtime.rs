@@ -9,6 +9,7 @@ use crate::attention::{
 use crate::audit::AuditRing;
 use crate::bus::{bounded_channel, PublishError, Publisher, Subscriber};
 use crate::clock::LogicalClock;
+use crate::cross_file::{evaluate_cross_file_watermarks, CrossFileWatermarkReport};
 use crate::decision::{
     ActionKind, DecisionContext, DecisionDisposition, DecisionEngine, DecisionOutcome,
     DecisionPolicy, GoalContext, IdentityHintReason, IdentityValueHint, PlanState,
@@ -5324,6 +5325,24 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
     /// 是否达硬上界）。全部为纯数值；不写任何状态。
     pub fn learning_compaction_health(&self) -> LearningCompactionHealth {
         self.learning_store.learning_compaction_health()
+    }
+
+    /// 只读：跨文件水位一致性报告（M39.4）。
+    ///
+    /// 比对学习 journal 的 `U` 行与目标账本保留的迁移历史，检出「学习侧已应用、
+    /// 目标侧无对应迁移」的跨文件不一致（崩溃停在候选 N 窗口后的典型残留）。
+    /// **只检测不修复**：不写任何状态、不发审计事件、不改统计，因此不影响 trace hash。
+    pub fn cross_file_watermark_report(&mut self) -> Result<CrossFileWatermarkReport, PortError> {
+        let learning = self.learning_store.load_learning()?;
+        let rows = self.learning_store.learning_journal_rows()?;
+        let dispositions = self.learning_store.learning_dispositions();
+        let goals = self.goal_store.load_goals()?;
+        Ok(evaluate_cross_file_watermarks(
+            learning.as_ref(),
+            &rows,
+            &dispositions,
+            goals.as_ref(),
+        ))
     }
 
     fn record_learning_fault(&mut self, error: PortError, record_id: u64) {

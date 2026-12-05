@@ -69,6 +69,17 @@ pub struct LearningCompactionHealth {
     pub at_hard_bound: bool,
 }
 
+/// 一条已落盘 `U` 行的只读投影：只含跨文件水位比对所需的纯数值字段，
+/// 不含自然语言原文。M39.4 跨文件水位检测据此判断「学习侧已应用、目标侧无对应迁移」。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LearningJournalRow {
+    pub outcome_id: u64,
+    pub time_ns: u64,
+    pub action_kind: ActionKind,
+    pub goal_kind: Option<GoalKind>,
+    pub success: bool,
+}
+
 /// 候选更新落盘后的处置状态。只保存枚举 code，不含自然语言原文。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LearningDispositionStatus {
@@ -192,6 +203,14 @@ pub trait LearningStorePort {
     /// 是否达硬上界）。默认实现表示端口不维护压缩状态。
     fn learning_compaction_health(&self) -> LearningCompactionHealth {
         LearningCompactionHealth::default()
+    }
+
+    /// 只读：当前未压缩 journal 中的 `U` 行（按追加顺序）。默认实现表示端口不保留
+    /// journal 明细（内存端口即如此），跨文件水位检测会因此少校验几行而不是误报。
+    ///
+    /// 实现必须是只读的：不得截断撕裂尾行、不得改写文件。撕裂尾行按「未落盘」处理。
+    fn learning_journal_rows(&self) -> Result<Vec<LearningJournalRow>, PortError> {
+        Ok(Vec::new())
     }
 }
 
@@ -570,6 +589,48 @@ impl LearningStorePort for FileLearningStore {
             last_failure_code: self.last_compaction_failure_code,
             at_hard_bound: self.journal_lines >= MAX_LEARNING_JOURNAL_LINES,
         }
+    }
+
+    /// 只读重读文件：只取到最后一个 `\n` 为止的完整行前缀，**不截断、不改写**。
+    /// 撕裂尾行按「未落盘」处理，与加载器的截断修复语义一致但不产生写操作。
+    fn learning_journal_rows(&self) -> Result<Vec<LearningJournalRow>, PortError> {
+        if !self.path.exists() {
+            return Ok(Vec::new());
+        }
+        let bytes = std::fs::read(&self.path).map_err(|_| PortError::Io)?;
+        let complete_len = bytes
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        if complete_len == 0 {
+            return Ok(Vec::new());
+        }
+        let text = std::str::from_utf8(&bytes[..complete_len]).map_err(|_| PortError::Corrupted)?;
+        let mut lines = text.lines();
+        let header = lines.next().ok_or(PortError::Corrupted)?;
+        if !header.starts_with(LEARNING_HEADER) {
+            return Err(PortError::Corrupted);
+        }
+        let mut rows = Vec::new();
+        for line in lines {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let fields: Vec<&str> = line.split(',').collect();
+            if fields.first().copied() != Some("U") {
+                continue;
+            }
+            let update = parse_update(&fields[1..])?;
+            rows.push(LearningJournalRow {
+                outcome_id: update.outcome_id,
+                time_ns: update.time_ns,
+                action_kind: update.action_kind,
+                goal_kind: update.goal_kind,
+                success: update.success,
+            });
+        }
+        Ok(rows)
     }
 }
 fn apply_update(

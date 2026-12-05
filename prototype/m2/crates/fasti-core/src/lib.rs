@@ -3,6 +3,7 @@ pub mod attention;
 pub mod audit;
 pub mod bus;
 pub mod clock;
+pub mod cross_file;
 pub mod decision;
 pub mod drive;
 pub mod endocrine;
@@ -45,6 +46,7 @@ pub use attention::{
 pub use audit::AuditRing;
 pub use bus::{bounded_channel, PublishError, Publisher, Subscriber};
 pub use clock::LogicalClock;
+pub use cross_file::{evaluate_cross_file_watermarks, CrossFileWatermarkReport};
 pub use decision::{
     ActionKind, ActionOption, Arbitration, ArbitrationPolicy, ClarificationRequest,
     ClarificationWait, DecisionContext, DecisionDisposition, DecisionEngine, DecisionOutcome,
@@ -167,8 +169,8 @@ pub use learning::{
 };
 pub use learning_store::{
     FileLearningStore, InMemoryLearningStore, LearningCompactionHealth, LearningDisposition,
-    LearningDispositionReason, LearningDispositionStatus, LearningStorePort, COMPACT_JOURNAL_LINES,
-    MAX_LEARNING_DISPOSITIONS, MAX_LEARNING_JOURNAL_LINES,
+    LearningDispositionReason, LearningDispositionStatus, LearningJournalRow, LearningStorePort,
+    COMPACT_JOURNAL_LINES, MAX_LEARNING_DISPOSITIONS, MAX_LEARNING_JOURNAL_LINES,
 };
 pub use memory::{MemoryHistory, MemoryKind, MemoryRecord, MemoryRestoreError, MemoryWriteRequest};
 pub use motivation::{
