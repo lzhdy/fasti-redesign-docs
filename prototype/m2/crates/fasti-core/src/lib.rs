@@ -17,6 +17,7 @@ pub mod identity_ownership;
 pub mod identity_scope_jump;
 pub mod l6_coordinator;
 pub mod l6_model;
+pub mod l6_outbound;
 pub mod l6_proposal;
 pub mod language_control;
 pub mod language_interpreter;
@@ -148,6 +149,13 @@ pub use l6_model::{
     L6ModelResponse, L6ModelStatus, L6ReadOnlySnapshot, PlaceholderL6ModelPort,
     ScriptedL6ModelPort, L6_MODEL_VERSION_NOT_APPLICABLE, L6_PLACEHOLDER_MODEL_VERSION,
     L6_PROTOCOL_VERSION, L6_SNAPSHOT_SCHEMA_VERSION,
+};
+pub use l6_outbound::{
+    L6OutboundAdmission, L6OutboundDisposition, L6OutboundLaneReport, L6OutboundLedger,
+    L6OutboundModelPort, L6OutboundRequest, L6OutboundResponse, L6OutboundResponseReport,
+    L6OutboundStats, PlaceholderL6OutboundPort, ScriptedL6OutboundPort, L6_MAX_PENDING_REQUESTS,
+    L6_MAX_TERMINAL_RECORDS, L6_OUTBOUND_DEFAULT_SESSION_NONCE, L6_OUTBOUND_PROTOCOL_VERSION,
+    L6_OUTBOUND_WINDOW_TICKS,
 };
 pub use l6_proposal::{
     BoundedL6ProposalQueue, L6ExpiryReport, L6ProposalDisposition, L6ProposalDraft,

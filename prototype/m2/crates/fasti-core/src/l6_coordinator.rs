@@ -5,7 +5,12 @@
 //! waiting. Timeout and recovery are immediate logical state transitions.
 
 use crate::l6_model::{
-    L6ModelFaultReason, L6ModelHealth, L6ModelRequest, L6ModelResponse, L6_PROTOCOL_VERSION,
+    L6ModelFaultReason, L6ModelHealth, L6ModelOutcome, L6ModelRequest, L6ModelResponse,
+    L6ReadOnlySnapshot, L6_PROTOCOL_VERSION,
+};
+use crate::l6_outbound::{
+    L6OutboundDisposition, L6OutboundLedger, L6OutboundRequest, L6OutboundResponse,
+    L6OutboundResponseReport, L6OutboundStats,
 };
 use crate::l6_proposal::{
     BoundedL6ProposalQueue, L6ExpiryReport, L6ProposalDraft, L6ProposalError,
@@ -166,6 +171,9 @@ pub struct L6RuntimeCoordinator {
     queue: BoundedL6ProposalQueue,
     circuit: L6CircuitBreaker,
     stats: L6RuntimeStats,
+    /// M48.1 deferred out-of-process correlation ledger. Volatile, bounded and
+    /// never a writer: it only decides whether a response may be applied.
+    outbound: L6OutboundLedger,
 }
 
 impl Default for L6RuntimeCoordinator {
@@ -180,11 +188,168 @@ impl L6RuntimeCoordinator {
             queue: BoundedL6ProposalQueue::new(),
             circuit: L6CircuitBreaker::default(),
             stats: L6RuntimeStats::default(),
+            outbound: L6OutboundLedger::new(),
         }
     }
 
     pub fn queue(&self) -> &BoundedL6ProposalQueue {
         &self.queue
+    }
+
+    pub fn outbound_stats(&self) -> L6OutboundStats {
+        self.outbound.stats()
+    }
+
+    pub fn outbound_ledger(&self) -> &L6OutboundLedger {
+        &self.outbound
+    }
+
+    pub(crate) fn outbound_ledger_mut(&mut self) -> &mut L6OutboundLedger {
+        &mut self.outbound
+    }
+
+    pub(crate) fn outbound_begin_lane(&mut self) -> u64 {
+        self.outbound.begin_lane()
+    }
+
+    pub(crate) fn outbound_expire(&mut self, now_tick: u64) -> u64 {
+        self.outbound.expire(now_tick)
+    }
+
+    pub(crate) fn outbound_prepare_request(
+        &mut self,
+        now_tick: u64,
+        snapshot: L6ReadOnlySnapshot,
+        expected_model_version: u64,
+    ) -> Result<L6OutboundRequest, L6OutboundDisposition> {
+        self.outbound
+            .prepare_request(now_tick, snapshot, expected_model_version)
+    }
+
+    pub(crate) fn outbound_track(&mut self, request: &L6OutboundRequest) {
+        self.outbound.track(request);
+    }
+
+    /// The port refused the request. This is an attributable fault, so it
+    /// drives the circuit; nothing stays outstanding.
+    pub(crate) fn outbound_note_submit_fault(
+        &mut self,
+        now_ns: u64,
+        reason: L6ModelFaultReason,
+    ) -> L6CallReport {
+        self.outbound.note_submit_fault();
+        self.record_fault(now_ns, reason)
+    }
+
+    /// Admit one deferred response frame and, only when it is admitted, run
+    /// the same content rules and queue path as the synchronous lane.
+    pub(crate) fn record_outbound_response(
+        &mut self,
+        now_ns: u64,
+        now_tick: u64,
+        response: L6OutboundResponse,
+    ) -> L6OutboundResponseReport {
+        let admission = self.outbound.admit(now_tick, &response);
+        if !admission.disposition.may_apply() {
+            return L6OutboundResponseReport {
+                disposition: admission.disposition,
+                submitted_envelope_ids: Vec::new(),
+                fault: None,
+            };
+        }
+
+        if response.health == L6ModelHealth::Unavailable {
+            self.outbound.note_content_fault();
+            let _ = self.record_fault(now_ns, L6ModelFaultReason::AdapterUnavailable);
+            return L6OutboundResponseReport {
+                disposition: admission.disposition,
+                submitted_envelope_ids: Vec::new(),
+                fault: Some(L6ModelFaultReason::AdapterUnavailable),
+            };
+        }
+
+        let valid_outcome = match response.outcome {
+            L6ModelOutcome::Abstain => response.proposal_drafts.is_empty(),
+            L6ModelOutcome::Proposals => !response.proposal_drafts.is_empty(),
+        };
+        if !valid_outcome || response.proposal_drafts.len() > BoundedL6ProposalQueue::capacity() {
+            self.outbound.note_content_fault();
+            let _ = self.record_fault(now_ns, L6ModelFaultReason::InvalidRequest);
+            return L6OutboundResponseReport {
+                disposition: admission.disposition,
+                submitted_envelope_ids: Vec::new(),
+                fault: Some(L6ModelFaultReason::InvalidRequest),
+            };
+        }
+
+        let model_version = if admission.expected_model_version != 0 {
+            admission.expected_model_version
+        } else {
+            response.model_version
+        };
+
+        if response.proposal_drafts.is_empty() {
+            let recovered = self.circuit.on_success();
+            if recovered {
+                self.stats.circuit_recoveries = self.stats.circuit_recoveries.saturating_add(1);
+            }
+            self.stats.successful_evaluations = self.stats.successful_evaluations.saturating_add(1);
+            self.stats.abstentions = self.stats.abstentions.saturating_add(1);
+            return L6OutboundResponseReport {
+                disposition: admission.disposition,
+                submitted_envelope_ids: Vec::new(),
+                fault: None,
+            };
+        }
+
+        let mut submitted_envelope_ids = Vec::new();
+        let mut invalid_draft = false;
+        for mut draft in response.proposal_drafts {
+            Self::stamp_draft_with_source(
+                &mut draft,
+                L6ProposalSourceCategory::OutOfProcessAdapter,
+                model_version,
+                admission.snapshot_fingerprint,
+            );
+            match self.queue.submit(now_ns, draft) {
+                Ok(envelope_id) => {
+                    submitted_envelope_ids.push(envelope_id);
+                    self.stats.proposals_submitted =
+                        self.stats.proposals_submitted.saturating_add(1);
+                }
+                Err(L6ProposalError::CapacityRejected) => {
+                    self.stats.capacity_rejections =
+                        self.stats.capacity_rejections.saturating_add(1);
+                    self.stats.degradation_count = self.stats.degradation_count.saturating_add(1);
+                    break;
+                }
+                Err(_) => {
+                    self.stats.invalid_responses = self.stats.invalid_responses.saturating_add(1);
+                    invalid_draft = true;
+                    break;
+                }
+            }
+        }
+        if invalid_draft {
+            let _ = self.record_fault(now_ns, L6ModelFaultReason::InvalidRequest);
+            return L6OutboundResponseReport {
+                disposition: admission.disposition,
+                submitted_envelope_ids,
+                fault: Some(L6ModelFaultReason::InvalidRequest),
+            };
+        }
+
+        let recovered = self.circuit.on_success();
+        if recovered {
+            self.stats.circuit_recoveries = self.stats.circuit_recoveries.saturating_add(1);
+        }
+        self.stats.successful_evaluations = self.stats.successful_evaluations.saturating_add(1);
+
+        L6OutboundResponseReport {
+            disposition: admission.disposition,
+            submitted_envelope_ids,
+            fault: None,
+        }
     }
 
     pub(crate) fn accept_memory_for_runtime(
@@ -434,10 +599,24 @@ impl L6RuntimeCoordinator {
     }
 
     fn stamp_draft(draft: &mut L6ProposalDraft, model_version: u64, request: &L6ModelRequest) {
-        draft.source = L6ProposalSourceCategory::ScriptedAdapter;
+        Self::stamp_draft_with_source(
+            draft,
+            L6ProposalSourceCategory::ScriptedAdapter,
+            model_version,
+            request.snapshot_fingerprint(),
+        );
+    }
+
+    fn stamp_draft_with_source(
+        draft: &mut L6ProposalDraft,
+        source: L6ProposalSourceCategory,
+        model_version: u64,
+        input_snapshot_fingerprint: u64,
+    ) {
+        draft.source = source;
         draft.prompt_version = L6_PROMPT_VERSION;
         draft.model_version = model_version;
-        draft.input_snapshot_fingerprint = request.snapshot_fingerprint();
+        draft.input_snapshot_fingerprint = input_snapshot_fingerprint;
     }
 }
 

@@ -36,6 +36,9 @@ pub enum L6ProposalSourceCategory {
     LanguageWebPage = 5,
     LanguageOtherMessage = 6,
     LanguageScriptedTest = 7,
+    /// M48.1: a candidate that arrived through the deferred out-of-process
+    /// protocol. The default lane never produces this value.
+    OutOfProcessAdapter = 8,
 }
 
 impl L6ProposalSourceCategory {

@@ -76,6 +76,9 @@ use crate::l6_model::{
     L6ModelFaultReason, L6ModelPort, L6ModelRequest, L6ModelStatus, L6ReadOnlySnapshot,
     PlaceholderL6ModelPort, L6_PROTOCOL_VERSION,
 };
+use crate::l6_outbound::{
+    L6OutboundDisposition, L6OutboundLaneReport, L6OutboundModelPort, L6OutboundStats,
+};
 use crate::l6_proposal::{
     L6ProposalDisposition, L6ProposalEnvelope, L6ProposalError, L6ProposalKind, L6ProposalPayload,
     L6ProposalScope, L6ProposalSourceCategory, L6_PROMPT_VERSION,
@@ -1391,6 +1394,35 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
         self.l6_model.status()
     }
 
+    /// M48.1 read-only counters of the deferred out-of-process ledger.
+    pub fn l6_outbound_stats(&self) -> L6OutboundStats {
+        self.l6.outbound_stats()
+    }
+
+    /// M48.1 number of requests currently outstanding out-of-process.
+    pub fn l6_outbound_pending_len(&self) -> usize {
+        self.l6.outbound_ledger().pending_len()
+    }
+
+    /// M48.1 settled disposition of one out-of-process request id, if the
+    /// bounded terminal ring still remembers it. Read-only observability.
+    pub fn l6_outbound_terminal_disposition(
+        &self,
+        request_id: u64,
+    ) -> Option<L6OutboundDisposition> {
+        self.l6
+            .outbound_ledger()
+            .terminal_disposition_of(request_id)
+    }
+
+    /// M48.1 session handshake: the host process declares the nonce that
+    /// scopes its request ids. Ids already issued keep their original value.
+    pub fn set_l6_outbound_session_nonce(&mut self, session_nonce: u64) {
+        self.l6
+            .outbound_ledger_mut()
+            .set_session_nonce(session_nonce);
+    }
+
     pub fn l6_stats(&self) -> L6RuntimeStats {
         self.l6.stats()
     }
@@ -2299,6 +2331,9 @@ impl<
             }
             L6ProposalSourceCategory::LanguageScriptedTest => {
                 StableProvenanceSource::LanguageScriptedTest
+            }
+            L6ProposalSourceCategory::OutOfProcessAdapter => {
+                StableProvenanceSource::OutOfProcessAdapter
             }
         }
     }
@@ -3533,7 +3568,97 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             .record_response(now_ns, model_version, &request, response)
     }
 
+    /// M48.1 deferred lane. Fixed order inside one invocation: settle expired
+    /// requests, drain and judge responses, then issue at most one new request.
+    ///
+    /// A port that is a placeholder issues nothing and answers nothing. A
+    /// circuit that is open blocks issuing but never blocks collection.
+    fn run_l6_outbound_lane(
+        &mut self,
+        now_ns: u64,
+        port: &mut dyn L6OutboundModelPort,
+    ) -> L6OutboundLaneReport {
+        let lane_tick = self.l6.outbound_begin_lane();
+        let mut report = L6OutboundLaneReport {
+            lane_tick,
+            ..L6OutboundLaneReport::default()
+        };
+        if port.is_placeholder() {
+            return report;
+        }
+
+        report.expired_requests = self.l6.outbound_expire(lane_tick);
+
+        for response in port.poll(lane_tick) {
+            let outcome = self
+                .l6
+                .record_outbound_response(now_ns, lane_tick, response);
+            if outcome.disposition.may_apply() {
+                report.admitted_responses = report.admitted_responses.saturating_add(1);
+                report
+                    .submitted_envelope_ids
+                    .extend(outcome.submitted_envelope_ids);
+            } else {
+                report.dropped_responses = report.dropped_responses.saturating_add(1);
+            }
+        }
+
+        let budget = self.l6.prepare_call(now_ns);
+        if budget.is_some() {
+            let snapshot = L6ReadOnlySnapshot::new(
+                now_ns,
+                self.snapshot(),
+                self.self_model_snapshot(),
+                self.other_model_snapshot(),
+                self.social_mirror_snapshot(),
+            );
+            let expected_model_version = port.model_version();
+            match self
+                .l6
+                .outbound_prepare_request(lane_tick, snapshot, expected_model_version)
+            {
+                Ok(request) => match port.submit(&request) {
+                    Ok(()) => {
+                        report.issued_request_id = Some(request.request_id);
+                        self.l6.outbound_track(&request);
+                    }
+                    Err(reason) => {
+                        report.submit_fault = Some(reason);
+                        let _ = self.l6.outbound_note_submit_fault(now_ns, reason);
+                    }
+                },
+                Err(_) => {
+                    // Ledger is full: observation only, nothing is outstanding.
+                }
+            }
+        }
+
+        report
+    }
+
     pub fn tick(&mut self, now_ns: u64) -> TickReport {
+        self.tick_with_l6_lane(now_ns, None)
+    }
+
+    /// M48.1 entry point for a tick whose L6 lane is out-of-process.
+    ///
+    /// The synchronous `evaluate` lane is not run on this tick: one model
+    /// cannot be driven through both lanes. The caller owns the port and must
+    /// keep passing the same instance for as long as its requests are
+    /// outstanding.
+    pub fn tick_with_outbound_model(
+        &mut self,
+        now_ns: u64,
+        port: &mut dyn L6OutboundModelPort,
+    ) -> TickReport {
+        self.tick_with_l6_lane(now_ns, Some(port))
+    }
+
+    fn tick_with_l6_lane(
+        &mut self,
+        now_ns: u64,
+        outbound: Option<&mut dyn L6OutboundModelPort>,
+    ) -> TickReport {
         let due_lanes = self.scheduler.poll(now_ns);
         let queue_len_before = self.queue_len();
         let degraded = queue_len_before > 0
@@ -3576,7 +3701,14 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
         let logical_now = now_ns.max(self.clock.now_ns());
         self.language.sweep_expired(logical_now);
         if due_lanes.contains(&Some(LaneId::L6Model)) {
-            self.run_l6_model_lane(logical_now);
+            match outbound {
+                None => {
+                    self.run_l6_model_lane(logical_now);
+                }
+                Some(port) => {
+                    self.run_l6_outbound_lane(logical_now, port);
+                }
+            }
         }
 
         let witness_generation_before = self.progress_witness_generation;

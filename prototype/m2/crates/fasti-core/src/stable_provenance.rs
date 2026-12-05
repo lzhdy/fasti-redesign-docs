@@ -44,6 +44,10 @@ pub enum StableProvenanceSource {
     LanguageWebPage = 11,
     LanguageOtherMessage = 12,
     LanguageScriptedTest = 13,
+    /// M48.1: provenance of a candidate admitted through the deferred
+    /// out-of-process protocol. Additive code; the default lane never writes
+    /// it, so no existing row decodes differently.
+    OutOfProcessAdapter = 14,
 }
 
 impl StableProvenanceSource {
@@ -67,6 +71,7 @@ impl StableProvenanceSource {
             11 => Self::LanguageWebPage,
             12 => Self::LanguageOtherMessage,
             13 => Self::LanguageScriptedTest,
+            14 => Self::OutOfProcessAdapter,
             _ => return None,
         })
     }
