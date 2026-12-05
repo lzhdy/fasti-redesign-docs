@@ -171,6 +171,7 @@ M36 做了「记住某个他者做过什么」，M37 做了「别人对我的评
 - 本地门禁基线（M39.7 实跑）：workspace **705 passed / 0 failed / 0 ignored**（48 个 `test result: ok` 块）、fasti-core lib **407 passed**、fmt clean、check clean 0 warning、ci-smoke `passed=true` trace hash `10618009838705198424`、`git diff --check` clean。
 - 工具链：Rust 1.100.1（`export PATH=/home/user/.cargo/bin:$PATH`）；**本机无 cargo-clippy 组件**。
 - M44.1 本轮门禁实跑（纯文档改动，数值与 M39.7 一致）：`cargo fmt --all -- --check` 通过；`cargo check --workspace --all-targets` 通过、0 warning；`cargo test --workspace --no-fail-fast -- --test-threads=1` **705 passed / 0 failed / 0 ignored**（48 个 `test result: ok` 块），fasti-core lib 407 passed；`bash scripts/ci-smoke.sh` `passed=true`、trace hash `10618009838705198424` 未漂移；`git diff --check` 通过。日志：`/tmp/m441_gates.log`、`/tmp/m441_fmt.log`、`/tmp/m441_check.log`、`/tmp/m441_test_full.log`、`/tmp/m441_smoke.log`。
+- M44.1 远端 CI：本工单提交 `d81b71b` → CI run `47480659816`（`CI`，`.github/workflows/ci.yml`）conclusion=success，`headSha` 与本地完整 SHA 一致。本工单为纯文档改动，未触发 Release Gate。
 
 ## 10. 子工单拍板记录（随实现回写）
 
