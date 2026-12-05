@@ -68,6 +68,12 @@ pub const KIND_SELF_MIRROR_QUERIED: u16 = 47;
 pub const KIND_LANGUAGE_CONTROL_DISPOSITION: u16 = 48;
 pub const KIND_MEMORY_PROMOTION_DISPOSITION: u16 = 49;
 pub const KIND_LEARNING_CANDIDATE_DISPOSITION: u16 = 50;
+/// M46 外部适配器感知帧通过校验并注入内部队列（payload 含外部观测时间戳）。
+pub const KIND_ADAPTER_PERCEPT: u16 = 51;
+/// M46 外部适配器故障或边界拒绝（感知与行动两个方向共用）。
+pub const KIND_ADAPTER_FAULT: u16 = 52;
+/// M46 外部动作通过三闸并转发给适配器。
+pub const KIND_ADAPTER_ACTION: u16 = 53;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Payload(pub [u64; 4]);
 

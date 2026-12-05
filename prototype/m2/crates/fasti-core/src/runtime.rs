@@ -1,6 +1,12 @@
 use std::collections::BTreeMap;
 
-use crate::action::{ActionCandidate, ActionGate};
+use crate::action::{
+    decode_action_permission, decode_candidate_id, encode_action_permission, ActionCandidate,
+    ActionGate, ActionGrant, ActionPermission,
+};
+use crate::adapter::{
+    validate_percept, AdapterCounters, AdapterPumpReport, AdapterSlot, WorldAdapter,
+};
 use crate::attention::{
     Appraisal, AttentionCandidate, AttentionConfig, AttentionDecision, AttentionDecisionKind,
     AttentionDisposition, AttentionManager, AttentionSource, EndocrineLoad, InteroceptiveLoad,
@@ -39,6 +45,7 @@ use crate::event::{
     MODULE_MEMORY, MODULE_MOTIVATION, MODULE_NEURAL, MODULE_OTHER, MODULE_SANDBOX, MODULE_SELF,
     MODULE_SOMATIC, MODULE_WORLD,
 };
+use crate::event::{KIND_ADAPTER_ACTION, KIND_ADAPTER_FAULT, KIND_ADAPTER_PERCEPT};
 use crate::goal::{
     Goal, GoalDraft, GoalError, GoalKind, GoalLedger, GoalLedgerSnapshot, GoalStatus,
     GoalTransition, GoalTransitionKind,
@@ -423,6 +430,8 @@ pub struct Runtime<
     audit: AuditRing,
     action_gate: ActionGate,
     world: WorldBoundary,
+    /// M46 外部适配器槽；默认 `None`，无适配器时行为与 M45 完全一致。
+    adapter: Option<AdapterSlot>,
     progress_witness_generation: u64,
     stats: RuntimeStats,
     next_action_id: u32,
@@ -597,6 +606,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort>
             audit: AuditRing::new(audit_capacity),
             action_gate: ActionGate,
             world: WorldBoundary::new(bus_capacity),
+            adapter: None,
             stats: RuntimeStats::default(),
             progress_witness_generation: 0,
             next_action_id: 1,
@@ -688,6 +698,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             identity,
             identity_narratives,
             identity_migrations,
+            adapter,
         } = self;
         Runtime {
             clock,
@@ -733,6 +744,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             identity,
             identity_narratives,
             identity_migrations,
+            adapter,
         }
     }
 
@@ -1221,6 +1233,154 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
 
     pub fn output_capacity(&self) -> usize {
         self.world.output_capacity()
+    }
+
+    /// M46：挂载外部适配器并授予允许产生外部效果的动作种类。
+    ///
+    /// 不挂载时（默认）行为与 M45 完全一致：动作事件不携带权限位、不产生适配器审计事件。
+    pub fn attach_world_adapter(&mut self, adapter: Box<dyn WorldAdapter>, grant: ActionGrant) {
+        self.adapter = Some(AdapterSlot::new(adapter, grant));
+    }
+
+    pub fn has_world_adapter(&self) -> bool {
+        self.adapter.is_some()
+    }
+
+    pub fn adapter_counters(&self) -> Option<AdapterCounters> {
+        self.adapter.as_ref().map(AdapterSlot::counters)
+    }
+
+    /// M46 感知侧：取一帧外部感知，校验通过才注入内部世界队列。
+    ///
+    /// 校验失败、适配器报错或内部边界拒绝都只计数与审计，不触碰内部账本、
+    /// 不消耗事件 ID（外部观测时间戳只写进审计 payload）。
+    pub fn pump_adapter(&mut self) -> AdapterPumpReport {
+        let mut report = AdapterPumpReport::default();
+        let perceived = match self.adapter.as_mut() {
+            Some(slot) => slot.perceive(),
+            None => return report,
+        };
+        let percept = match perceived {
+            Ok(Some(percept)) => percept,
+            Ok(None) => return report,
+            Err(error) => {
+                report.faults = 1;
+                self.record_adapter_fault(1, u64::from(error.code()), 0);
+                return report;
+            }
+        };
+        let request = match validate_percept(&percept) {
+            Ok(request) => request,
+            Err(rejection) => {
+                report.rejected = 1;
+                if let Some(slot) = self.adapter.as_mut() {
+                    slot.note_percept_rejected();
+                }
+                self.record_adapter_fault(1, u64::from(rejection.code()), percept.observed_ns);
+                return report;
+            }
+        };
+        match self.world.inject(&mut self.clock, request) {
+            Ok(event) => {
+                report.accepted = 1;
+                if let Some(slot) = self.adapter.as_mut() {
+                    slot.note_percept_accepted();
+                }
+                let audit = self.clock.make_event(
+                    MODULE_WORLD,
+                    MODULE_AUDIT,
+                    KIND_ADAPTER_PERCEPT,
+                    Payload::new(percept.observed_ns, percept.content, u64::from(event.id), 0),
+                );
+                self.audit.push(audit);
+            }
+            Err(error) => {
+                report.boundary_rejections = 1;
+                if let Some(slot) = self.adapter.as_mut() {
+                    slot.note_boundary_rejection();
+                }
+                let code = if error == PortError::Capacity {
+                    101
+                } else {
+                    102
+                };
+                self.record_adapter_fault(1, code, percept.observed_ns);
+            }
+        }
+        report
+    }
+
+    /// 动作是否被部署侧授予外部效果（无适配器时恒为 `Internal`）。
+    fn external_permission_for(&self, kind_code: u16) -> ActionPermission {
+        match &self.adapter {
+            Some(slot) if slot.grants(kind_code) => ActionPermission::External,
+            _ => ActionPermission::Internal,
+        }
+    }
+
+    /// M46 外部闸门：动作声明外部效果时，先过三闸并转发给适配器。
+    ///
+    /// 失败一律返回 `false`，调用方据此**不执行内部提交**（不跑沙箱、不写学习样本、
+    /// 不推进目标）。无适配器时只拒绝伪造的外部权限声明。
+    fn authorize_external_action(&mut self, event: Event) -> bool {
+        let word0 = event.payload.word(0);
+        let candidate_id = u64::from(decode_candidate_id(word0));
+        match decode_action_permission(word0) {
+            Some(ActionPermission::Internal) => return true,
+            Some(ActionPermission::External) => {}
+            None => {
+                self.stats.sandbox_action_failures += 1;
+                self.record_adapter_fault(2, 1, candidate_id);
+                return false;
+            }
+        }
+        let gate = self.action_gate;
+        let forwarded = match self.adapter.as_mut() {
+            Some(slot) => Some(slot.authorize_and_forward(&event, gate)),
+            None => None,
+        };
+        match forwarded {
+            Some(Ok(receipt)) => {
+                let audit = self.clock.make_event(
+                    MODULE_ACTION,
+                    MODULE_AUDIT,
+                    KIND_ADAPTER_ACTION,
+                    Payload::new(
+                        word0,
+                        receipt.evidence,
+                        event.payload.word(2),
+                        u64::from(receipt.delivered),
+                    ),
+                );
+                self.audit.push(audit);
+                true
+            }
+            Some(Err(denial)) => {
+                self.stats.sandbox_action_failures += 1;
+                self.record_adapter_fault(
+                    2,
+                    u64::from(denial.code()),
+                    (u64::from(denial.detail()) << 32) | candidate_id,
+                );
+                false
+            }
+            None => {
+                self.stats.sandbox_action_failures += 1;
+                self.record_adapter_fault(2, 2, candidate_id);
+                false
+            }
+        }
+    }
+
+    /// 适配器故障/拒绝审计：`direction` 1 = 感知、2 = 行动。
+    fn record_adapter_fault(&mut self, direction: u64, code: u64, detail: u64) {
+        let event = self.clock.make_event(
+            MODULE_WORLD,
+            MODULE_AUDIT,
+            KIND_ADAPTER_FAULT,
+            Payload::new(direction, code, detail, 0),
+        );
+        self.audit.push(event);
     }
 
     pub fn stats(&self) -> RuntimeStats {
@@ -3477,6 +3637,9 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
                     }
                     return;
                 }
+                if !self.authorize_external_action(event) {
+                    return;
+                }
                 if !self.handle_sandbox_action(event) {
                     return;
                 }
@@ -4375,12 +4538,13 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
                     self.audit.push(authorization);
                     if authorized {
                         let reversible_bit = if option.reversible { 1u64 << 32 } else { 0 };
+                        let permission = self.external_permission_for(option.kind.code());
                         let mut action = self.clock.make_event(
                             MODULE_ACTION,
                             MODULE_WORLD,
                             KIND_WORLD_ACTION,
                             Payload::new(
-                                candidate.id as u64,
+                                encode_action_permission(candidate.id, permission),
                                 reversible_bit | candidate.risk.to_bits() as u64,
                                 option.kind.code() as u64,
                                 option.goal_id.unwrap_or(0),
@@ -4605,6 +4769,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             return;
         }
 
+        let permission = self.external_permission_for(decision.action_kind_code);
         let action = self
             .clock
             .make_event(
@@ -4612,7 +4777,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
                 MODULE_WORLD,
                 KIND_WORLD_ACTION,
                 Payload::new(
-                    u64::from(action_id),
+                    encode_action_permission(action_id, permission),
                     (1u64 << 32) | (0.1f32.to_bits() as u64),
                     u64::from(decision.action_kind_code),
                     reflex_goal_id,
