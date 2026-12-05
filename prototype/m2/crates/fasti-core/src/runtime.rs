@@ -99,6 +99,7 @@ use crate::neural::{
     NeuralReflexRequest,
 };
 use crate::other_model::{OtherModel, OtherModelSnapshot};
+use crate::other_recovery::{evaluate_other_recovery, OtherRecoveryReport};
 use crate::port_contracts::NeuralSignal;
 use crate::ports::{
     InMemoryStore, MaintenanceOutcome, MaintenanceResumeOutcome, MemoryStorePort, PortError,
@@ -328,6 +329,16 @@ pub struct RuntimeStats {
     pub self_model_faults: u64,
     pub other_model_faults: u64,
     pub social_mirror_faults: u64,
+    /// M44.3：本会话关系模型重建次数（累积）。
+    pub other_recovery_rebuilds: u64,
+    /// M44.3：最近一次恢复重建出的身份数（快照，非累积）。
+    pub other_recovery_restored: u64,
+    /// M44.3：最近一次恢复因容量上限未恢复的身份数（快照，非累积）。
+    pub other_recovery_evicted: u64,
+    /// M44.3：最近一次恢复按重建判据无效的关系记忆条数（快照，非累积）。
+    pub other_recovery_invalid_records: u64,
+    /// M44.3：最近一次恢复全部 entry 的封闭原因码并集（快照，非累积）。
+    pub other_recovery_reason_union: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -405,6 +416,8 @@ pub struct Runtime<
     last_learning_progress_bp: u16,
     self_model: SelfModel,
     other_model: OtherModel,
+    /// M44.3：最近一次关系恢复差异只读报告（不持久化、不发审计事件）。
+    other_recovery: OtherRecoveryReport,
     social_mirror: SocialMirrorModel,
     l6_model: M,
     l6: L6RuntimeCoordinator,
@@ -575,6 +588,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort>
             last_learning_progress_bp: 0,
             self_model: SelfModel::new(),
             other_model: OtherModel::new(),
+            other_recovery: OtherRecoveryReport::default(),
             social_mirror: SocialMirrorModel::new(),
             l6_model: PlaceholderL6ModelPort::new(),
             l6: L6RuntimeCoordinator::new(),
@@ -646,6 +660,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             last_learning_progress_bp,
             self_model,
             other_model,
+            other_recovery,
             social_mirror,
             l6_model: _,
             l6,
@@ -689,6 +704,7 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
             last_learning_progress_bp,
             self_model,
             other_model,
+            other_recovery,
             social_mirror,
             l6_model,
             l6,
@@ -800,6 +816,11 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
 
     pub fn other_model_snapshot(&self) -> OtherModelSnapshot {
         self.other_model.snapshot()
+    }
+
+    /// M44.3：最近一次关系恢复差异只读报告。纯数值与封闭原因码，不含自然语言原文。
+    pub fn other_recovery_report(&self) -> &OtherRecoveryReport {
+        &self.other_recovery
     }
 
     pub fn query_other_model(&mut self, query_key: u64) -> OtherModelSnapshot {
@@ -3620,6 +3641,15 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
     fn rebuild_other_model(&mut self) {
         let relational = self.memory.recall(MemoryKind::Relational, 0, usize::MAX);
         let invalid = self.other_model.rebuild(&relational);
+        // M44.3：恢复后立即做只读差异归因；不改状态文件、不发审计事件、不修复。
+        let restored = self.other_model.relationship_refs();
+        let report = evaluate_other_recovery(&relational, &restored);
+        self.stats.other_recovery_rebuilds = self.stats.other_recovery_rebuilds.saturating_add(1);
+        self.stats.other_recovery_restored = report.restored_identities;
+        self.stats.other_recovery_evicted = report.evicted_identities;
+        self.stats.other_recovery_invalid_records = report.invalid_records;
+        self.stats.other_recovery_reason_union = report.reason_union;
+        self.other_recovery = report;
         for _ in 0..invalid {
             self.record_other_fault(0, 0, 0);
         }

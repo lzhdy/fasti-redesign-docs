@@ -494,6 +494,20 @@ impl OtherModel {
         self.relationship_ref(state.identity.relation_key)
     }
 
+    /// 全部身份的关系引用，按 `relation_key` 升序（`identities` 是 `BTreeMap`）。
+    /// 供 M44.3 恢复差异只读检测使用，不修改任何状态。
+    pub(crate) fn relationship_refs(&self) -> Vec<OtherRelationshipRef> {
+        self.identities
+            .values()
+            .filter_map(|state| {
+                let hypothesis = state
+                    .hypotheses
+                    .get(&OtherHypothesisKind::Observation.code())?;
+                Some(Self::relationship_from_state(state, hypothesis))
+            })
+            .collect()
+    }
+
     fn relationship_from_state(
         state: &OtherIdentityState,
         hypothesis: &OtherHypothesisRef,

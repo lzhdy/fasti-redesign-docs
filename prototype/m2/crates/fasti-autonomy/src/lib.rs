@@ -162,6 +162,16 @@ pub struct AutonomyReport {
     pub bound_state_bytes: u64,
     pub bound_learning_journal_lines: u64,
     pub trace_hash: u64,
+    /// M44.3：跨会话关系恢复重建次数（累积）。
+    pub other_recovery_rebuilds: u64,
+    /// M44.3：最近一次恢复重建出的身份数（快照）。
+    pub other_recovery_restored: u64,
+    /// M44.3：最近一次恢复因容量上限未恢复的身份数（快照）。
+    pub other_recovery_evicted: u64,
+    /// M44.3：最近一次恢复按重建判据无效的关系记忆条数（快照）。
+    pub other_recovery_invalid_records: u64,
+    /// M44.3：最近一次恢复全部 entry 的封闭原因码并集（快照）。
+    pub other_recovery_reason_union: u32,
     pub final_zones: Option<[u16; 4]>,
     pub passed: bool,
 }
@@ -191,6 +201,9 @@ impl AutonomyReport {
                 "\"bound_goal_len\":{},\"bound_memory_len\":{},\"bound_learning_entries\":{},",
                 "\"bound_rss_kb\":{},\"bound_state_bytes\":{},\"bound_learning_journal_lines\":{},",
                 "\"trace_hash\":{},",
+                "\"other_recovery_rebuilds\":{},\"other_recovery_restored\":{},",
+                "\"other_recovery_evicted\":{},\"other_recovery_invalid_records\":{},",
+                "\"other_recovery_reason_union\":{},",
                 "\"final_zones\":{},\"passed\":{}}}"
             ),
             self.ticks,
@@ -250,6 +263,11 @@ impl AutonomyReport {
             self.bound_state_bytes,
             self.bound_learning_journal_lines,
             self.trace_hash,
+            self.other_recovery_rebuilds,
+            self.other_recovery_restored,
+            self.other_recovery_evicted,
+            self.other_recovery_invalid_records,
+            self.other_recovery_reason_union,
             self.final_zones
                 .map(|zones| format!("[{},{},{},{}]", zones[0], zones[1], zones[2], zones[3]))
                 .unwrap_or_else(|| "null".to_string()),
@@ -308,6 +326,11 @@ struct Totals {
     self_model_faults: u64,
     other_model_faults: u64,
     social_mirror_faults: u64,
+    other_recovery_rebuilds: u64,
+    other_recovery_restored: u64,
+    other_recovery_evicted: u64,
+    other_recovery_invalid_records: u64,
+    other_recovery_reason_union: u32,
 }
 
 impl Totals {
@@ -327,6 +350,12 @@ impl Totals {
         self.self_model_faults += stats.self_model_faults;
         self.other_model_faults += stats.other_model_faults;
         self.social_mirror_faults += stats.social_mirror_faults;
+        // M44.3：重建次数累积；其余四项是「最近一次恢复」快照，最后一个会话覆盖。
+        self.other_recovery_rebuilds += stats.other_recovery_rebuilds;
+        self.other_recovery_restored = stats.other_recovery_restored;
+        self.other_recovery_evicted = stats.other_recovery_evicted;
+        self.other_recovery_invalid_records = stats.other_recovery_invalid_records;
+        self.other_recovery_reason_union = stats.other_recovery_reason_union;
     }
 }
 
@@ -832,6 +861,11 @@ impl AutonomyDriver {
             bound_state_bytes: MAX_STATE_BYTES,
             bound_learning_journal_lines: COMPACT_JOURNAL_LINES as u64,
             trace_hash: self.trace_hash,
+            other_recovery_rebuilds: self.totals.other_recovery_rebuilds,
+            other_recovery_restored: self.totals.other_recovery_restored,
+            other_recovery_evicted: self.totals.other_recovery_evicted,
+            other_recovery_invalid_records: self.totals.other_recovery_invalid_records,
+            other_recovery_reason_union: self.totals.other_recovery_reason_union,
             final_zones: self
                 .session
                 .runtime

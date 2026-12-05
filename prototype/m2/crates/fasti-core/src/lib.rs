@@ -25,6 +25,7 @@ pub mod memory;
 pub mod motivation;
 pub mod neural;
 pub mod other_model;
+pub mod other_recovery;
 pub mod port_contracts;
 pub mod ports;
 pub mod runtime;
@@ -194,6 +195,13 @@ pub use other_model::{
     OtherHypothesisStatus, OtherIdentityRef, OtherModelSnapshot, OtherRelationshipRef,
     MAX_EVIDENCE_REFS_PER_OTHER, MAX_HYPOTHESES_PER_OTHER, MAX_OTHER_IDENTITIES,
     MAX_RECENT_EVIDENCE_REFS, OTHER_DECAY_PERIOD_NS, OTHER_DECAY_STEP_BP, OTHER_STALE_AFTER_NS,
+};
+pub use other_recovery::{
+    evaluate_other_recovery, OtherRecoveryEntry, OtherRecoveryReport,
+    OTHER_RECOVERY_COUNTER_IN_MEMORY_ONLY, OTHER_RECOVERY_DECAY_NOT_PERSISTED,
+    OTHER_RECOVERY_EVIDENCE_ABOVE_CAP, OTHER_RECOVERY_IDENTITY_EVICTED_BY_CAP,
+    OTHER_RECOVERY_REASONS, OTHER_RECOVERY_REASON_SLOTS, OTHER_RECOVERY_SUPPORT_ONLY,
+    OTHER_RECOVERY_THREAT_NOT_PERSISTED,
 };
 pub use port_contracts::{
     all_port_contracts, ActionOutcome, ActionPort, AuditPort, EndocrinePort,
