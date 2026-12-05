@@ -222,3 +222,49 @@ M39.3 先加失败计数、统计/审计透出与运维可见性；再设硬上�
    （回滚会让重试重复写 `U` 行导致回放 `Corrupted`）。
 5. **上界按文件实际 `U` 行数判定**，重启不能绕过（`the_hard_bound_survives_a_reopen`）。
 6. **未纳入本轮**：压缩失败告警未接入 autonomy 报告（属 M39.6/M39.7 的运维可见性收口）。
+
+### 10.3 M39.4 崩溃 drill 构造方式与跨文件水位只读检测拍板（§4.3 要求）
+
+开工前逐行核实的提交顺序（`runtime.rs` `handle_sandbox_action`）：preview →
+`learning_store.append_learning_update`（写 `learning.fasti` 的 `U` 行）→ `commit_outcome_ledger`
+（内部 `goal_store.replace_goal_snapshot`，原子替换 `goals.fasti`）→ `learning.apply_with_rate`
+（纯内存，不落盘）→ 回写 sandbox（纯内存）。因此「候选 N 窗口」= 崩在第 2 步后；「水位差窗口」=
+崩在第 3 步后。据此拍板：
+
+1. **drill 用真实子进程 + SIGKILL，不注入假错误**。子进程 `m39_crash_drill_child` 由测试以 `--exact`
+   调起，用 `FreezeLearningStore` / `FreezeGoalStore` 包装真实文件存储，在
+   `append_learning_update` / `replace_goal_snapshot` **成功后**装填 `Arc<AtomicBool>` 并冻结后续写入，
+   写 ready 文件后由父进程 `Child::kill()`（SIGKILL）。未走到崩溃点即 panic——测试不允许「假装崩过」。
+2. **跨文件匹配用三元组，不用证据 ID**。学习 `U` 行 15 字段不含 `evidence` 与 `goal_id`（只有 `C`
+   处置行含 `evidence`），按证据 ID 匹配不可行。可证明的因果链是：`LogicalClock::now_ns` 是
+   `const fn` 只读字段、时钟只由 `advance_ns` 推进、`make_event` 不推进时间 → 同一次动作内学习行
+   `time_ns` 与目标迁移 `time_ns` 必然相等；`commit_outcome_ledger` 用
+   `outcome.action_kind.code()` 作为进度/完成迁移的 `reason_code`。故匹配键为
+   `(time_ns, action_kind.code() as reason_code, Progressed|Completed)`。
+3. **只校验 `success && expects_goal_transition` 的行**。`expects_goal_transition` 覆盖
+   `AdvanceGoal` 的任意受支持目标种类 + `Observe`↔Exploration / `MitigateThreat`↔Safety /
+   `Maintain`↔Maintenance。「成功 + 绑定目标 ⇒ 必有迁移」的全称规则会误报：`Observe` 作用于非
+   Exploration 目标时成功但 `goal_progress_delta_bp == 0`（`sandbox.rs` 有断言），因此不校验。
+   `progress_delta_bp = 0` 当 `success == false`（`motivation.rs` `revise_goal_from_outcome`），失败行同理不校验。
+4. **判定规则**：排除已有 `Aborted` 处置记录的行；目标侧无迁移且历史未截断
+   （`next_transition_id <= 1 + retained`）→ 判孤儿；行时间早于保留窗口最旧迁移 → 计
+   `unverifiable_rows`；否则要求存在匹配的 `Progressed|Completed` 迁移，缺失即判孤儿。
+5. **只检测不修复、纯函数、无 I/O**。`cross_file.rs` 的 `evaluate_cross_file_watermarks` 是纯函数；
+   `Runtime::cross_file_watermark_report` 只读缓存快照 + journal 行 + 处置记录 + 目标快照，
+   **不写状态、不发审计事件、不改统计**——故 ci-smoke trace hash 保持 `10618009838705198424`。
+   `FileLearningStore::learning_journal_rows` 只读重读文件、只取到最后一个 `\n` 的完整行前缀、
+   **不截断不改写**；trait 方法带默认实现（内存端口返回空 → 少查几行而非误报）。
+6. **利弊**：利——不改文件格式、不新增写门、不新增旧二进制不兼容面、零额外写入；跨文件不一致从此
+   「可被只读检出」而非静默漂移。弊——孤儿行**永久可见**，需显式重写快照或人工处置；journal 压缩后
+   `U` 行消失 → `checked_rows` 减少，无法校验；目标迁移历史截断窗口外的行计为 `unverifiable_rows`。
+7. **本轮明确未成立项（不得在后续文档中升格）**：
+   - 撕裂尾行由子进程写半行后被 SIGKILL 构造，磁盘状态与真实撕裂一致，但**不是**中断真实 write
+     系统调用所得；
+   - `goals.fasti` 生产写入走原子替换，撕裂尾行只可能来自外部损坏；
+   - 无跨文件事务；检测**只检测不修复**；内存端口不保留 journal 明细；
+   - 路线图缺口第 4 项中的 **schema 版本号字段仍未做**，留后续工单。
+8. **门禁数值（权威记录）**：workspace **696 passed / 0 failed / 0 ignored**（47 个 `test result: ok`
+   块，较 M39.3 的 679 增 17 = 6 个 drill 集成测试 + 11 个 `cross_file` 模块单元测试）；
+   fasti-core lib **407 passed**（396 + 11）；ci-smoke `passed=true`，trace hash `10618009838705198424`
+   未漂移；`cargo fmt --all -- --check`、`cargo check --workspace --all-targets`、`git diff --check`
+   全 clean。本机无 `cargo-clippy` 组件，任何文档不得写「本地 clippy 通过」。
