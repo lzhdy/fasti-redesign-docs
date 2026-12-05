@@ -111,8 +111,12 @@ def self_test() -> None:
             assert status["pending"] == "0"
             assert restarted.compact()
         lines = path.read_text(encoding="utf-8").splitlines()
-        assert lines[0] == "FASTI-MEMORY-V3,4"
-        assert lines[1] == "1,0,0,10,9000,0,0,0"
+        # M42a 起 compact 原子重写为 V4：header = last_task_id,schema_version,next_seq；
+        # 其后是 provenance journal 的 P 行，记忆记录为 M 行（V3 八字段 + provenance seq）。
+        assert lines[0] == "FASTI-MEMORY-V4,4,1,6"
+        assert len(lines) == 7, "header + 5 条 provenance 行 + 1 条记录行"
+        assert all(line.startswith("P,") for line in lines[1:-1])
+        assert lines[-1] == "M,1,0,0,10,9000,0,0,0,1"
     print("maintenance-client-self-test: ok")
 
 
