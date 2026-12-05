@@ -77,6 +77,18 @@ pub const KIND_ADAPTER_ACTION: u16 = 53;
 /// M48.2 进程外候选被提升时的双指纹证据（envelope_id / request_id /
 /// 签发快照指纹 / 提升时刻状态指纹）。只在进程外路径产生。
 pub const KIND_OUTBOUND_PROMOTION_DUAL_FINGERPRINT: u16 = 54;
+/// M48.3 进程外候选的处置事件（载荷与 `KIND_MEMORY_PROMOTION_DISPOSITION`
+/// 完全一致：envelope_id / disposition / reason / target_id）。与 49 的唯一
+/// 区别是来源：出站信封一律发 55，同步信封一律发 49。
+pub const KIND_OUTBOUND_PROMOTION_DISPOSITION: u16 = 55;
+
+/// M48.3 双轨确定性门禁：这条审计事件是否由进程外（out-of-process）通道派生。
+///
+/// 封闭集合，只有两个种类：双指纹证据（54）与出站处置（55）。稳定侧的
+/// 确定性链可以据此把出站派生事件整体排除，而不需要猜来源。
+pub const fn is_outbound_derived_audit_kind(kind: u16) -> bool {
+    kind == KIND_OUTBOUND_PROMOTION_DUAL_FINGERPRINT || kind == KIND_OUTBOUND_PROMOTION_DISPOSITION
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Payload(pub [u64; 4]);
 

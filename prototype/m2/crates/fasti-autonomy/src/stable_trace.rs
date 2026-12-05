@@ -69,6 +69,11 @@ impl StableTraceHasher {
     }
 }
 
+/// M48.3：`trace_hash_outbound` 的算法版本号。它与 `trace_hash_v2` 共用同一
+/// 累加器与字段顺序，但**只**链出站派生审计事件（封闭集合 {54, 55}），与两条
+/// 主链互不干扰。算法或字段顺序一旦变化必须递增。
+pub const TRACE_HASH_OUTBOUND_VERSION: u32 = 1;
+
 #[cfg(test)]
 mod tests {
     use super::*;

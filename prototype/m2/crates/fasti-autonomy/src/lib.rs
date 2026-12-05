@@ -248,6 +248,12 @@ pub struct AutonomyReport {
     pub trace_hash_v2: u64,
     /// M47（A3）：`trace_hash_v2` 的算法版本号。
     pub trace_hash_version: u32,
+    /// M48.3：只链出站派生审计事件（封闭集合 {54, 55}）的独立摘要。
+    pub trace_hash_outbound: u64,
+    /// M48.3：`trace_hash_outbound` 的算法版本号。
+    pub trace_hash_outbound_version: u32,
+    /// M48.3：被排除出主链的出站派生审计事件条数（默认路径恒为 0）。
+    pub outbound_audit_events: u64,
     /// M44.3：跨会话关系恢复重建次数（累积）。
     pub other_recovery_rebuilds: u64,
     /// M44.3：最近一次恢复重建出的身份数（快照）。
@@ -295,6 +301,7 @@ impl AutonomyReport {
                 "\"bound_goal_len\":{},\"bound_memory_len\":{},\"bound_learning_entries\":{},",
                 "\"bound_rss_kb\":{},\"bound_state_bytes\":{},\"bound_learning_journal_lines\":{},",
                 "\"trace_hash\":{},\"trace_hash_v2\":{},\"trace_hash_version\":{},",
+                "\"trace_hash_outbound\":{},\"trace_hash_outbound_version\":{},\"outbound_audit_events\":{},",
                 "\"other_recovery_rebuilds\":{},\"other_recovery_restored\":{},",
                 "\"other_recovery_evicted\":{},\"other_recovery_invalid_records\":{},",
                 "\"other_recovery_reason_union\":{},",
@@ -366,6 +373,9 @@ impl AutonomyReport {
             self.trace_hash,
             self.trace_hash_v2,
             self.trace_hash_version,
+            self.trace_hash_outbound,
+            self.trace_hash_outbound_version,
+            self.outbound_audit_events,
             self.other_recovery_rebuilds,
             self.other_recovery_restored,
             self.other_recovery_evicted,
@@ -547,6 +557,120 @@ impl Session {
     }
 }
 
+/// M48.3 双轨确定性门禁：这条审计事件应该进哪条链。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AuditChain {
+    /// 稳定侧：进 `trace_hash` 与 `trace_hash_v2`。
+    Main,
+    /// 出站派生：只进 `trace_hash_outbound`。
+    Outbound,
+}
+
+/// M48.3：按 `fasti_core::is_outbound_derived_audit_kind` 的封闭集合路由。
+/// 出站派生事件**永不**进入两条主链；非出站事件**永不**进入出站链。
+fn audit_chain_of(kind: u16) -> AuditChain {
+    if fasti_core::is_outbound_derived_audit_kind(kind) {
+        AuditChain::Outbound
+    } else {
+        AuditChain::Main
+    }
+}
+
+/// M48.3 双轨摘要：主链两条（v1 / v2）与出站派生链一条，互不干扰。
+///
+/// 三条链的字段顺序完全一致（上一轮摘要 + `restarts` + `id` + `time_ns` +
+/// `source` + `target` + `kind` + 4×`payload` + `parents` + `parent_len`），
+/// 但每条链只链自己的上一轮摘要，也不共享事件集合。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TraceChains {
+    main: u64,
+    main_v2: u64,
+    outbound: u64,
+    outbound_events: u64,
+}
+
+impl TraceChains {
+    /// 三条链的初值都由 `seed` 派生，口径与 M47 的 `trace_hash_v2` 相同。
+    fn seeded(seed: u64) -> Self {
+        let mut trace = std::collections::hash_map::DefaultHasher::new();
+        seed.hash(&mut trace);
+        let mut stable = stable_trace::StableTraceHasher::new();
+        stable.write_u64(seed);
+        let mut outbound = stable_trace::StableTraceHasher::new();
+        outbound.write_u64(seed);
+        Self {
+            main: trace.finish(),
+            main_v2: stable.finish(),
+            outbound: outbound.finish(),
+            outbound_events: 0,
+        }
+    }
+
+    /// 把一条观察到的审计事件链进**恰好一条**轨道。
+    fn absorb(&mut self, restarts: u64, event: &fasti_core::Event) {
+        match audit_chain_of(event.kind) {
+            AuditChain::Outbound => {
+                let mut outbound = stable_trace::StableTraceHasher::new();
+                outbound.write_u64(self.outbound);
+                outbound.write_u64(restarts);
+                outbound.write_u32(event.id);
+                outbound.write_u64(event.time_ns);
+                outbound.write_u16(event.source);
+                outbound.write_u16(event.target);
+                outbound.write_u16(event.kind);
+                for word in event.payload.0 {
+                    outbound.write_u64(word);
+                }
+                for parent in event.parents {
+                    outbound.write_u32(parent);
+                }
+                outbound.write_u32(u32::from(event.parent_len));
+                self.outbound = outbound.finish();
+                self.outbound_events = self.outbound_events.saturating_add(1);
+            }
+            AuditChain::Main => {
+                // Chain every observed audit event into the replay digest.
+                // Hashing only the latest event would let an earlier
+                // divergence go unseen.
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                self.main.hash(&mut hasher);
+                restarts.hash(&mut hasher);
+                event.id.hash(&mut hasher);
+                event.time_ns.hash(&mut hasher);
+                event.source.hash(&mut hasher);
+                event.target.hash(&mut hasher);
+                event.kind.hash(&mut hasher);
+                for word in event.payload.0 {
+                    word.hash(&mut hasher);
+                }
+                for parent in event.parents {
+                    parent.hash(&mut hasher);
+                }
+                event.parent_len.hash(&mut hasher);
+                self.main = hasher.finish();
+                // M47（A3）：并行维护一条显式小端的稳定链，字段顺序与 v1 相同，
+                // 但只链自己的上一轮摘要，不与 v1 互相干扰。
+                let mut stable = stable_trace::StableTraceHasher::new();
+                stable.write_u64(self.main_v2);
+                stable.write_u64(restarts);
+                stable.write_u32(event.id);
+                stable.write_u64(event.time_ns);
+                stable.write_u16(event.source);
+                stable.write_u16(event.target);
+                stable.write_u16(event.kind);
+                for word in event.payload.0 {
+                    stable.write_u64(word);
+                }
+                for parent in event.parents {
+                    stable.write_u32(parent);
+                }
+                stable.write_u32(u32::from(event.parent_len));
+                self.main_v2 = stable.finish();
+            }
+        }
+    }
+}
+
 struct AutonomyDriver {
     config: AutonomyConfig,
     session: Session,
@@ -554,8 +678,7 @@ struct AutonomyDriver {
     ticks: u64,
     restarts: u64,
     totals: Totals,
-    trace_hash: u64,
-    trace_hash_v2: u64,
+    chains: TraceChains,
     last_audit_id: u32,
     accepted_goal_ids: BTreeSet<u64>,
     completed_transitions: u64,
@@ -605,10 +728,7 @@ impl AutonomyDriver {
             ));
         }
         let session = Session::new(&config)?;
-        let mut trace = std::collections::hash_map::DefaultHasher::new();
-        config.seed.hash(&mut trace);
-        let mut stable_trace = stable_trace::StableTraceHasher::new();
-        stable_trace.write_u64(config.seed);
+        let chains = TraceChains::seeded(config.seed);
         Ok(Self {
             config,
             session,
@@ -616,8 +736,7 @@ impl AutonomyDriver {
             ticks: 0,
             restarts: 0,
             totals: Totals::default(),
-            trace_hash: trace.finish(),
-            trace_hash_v2: stable_trace.finish(),
+            chains,
             last_audit_id: 0,
             accepted_goal_ids: BTreeSet::new(),
             completed_transitions: 0,
@@ -851,42 +970,9 @@ impl AutonomyDriver {
                 KIND_AUDIT_FAULT => self.audit_faults += 1,
                 _ => {}
             }
-            // Chain every observed audit event into the replay digest. Hashing
-            // only the latest event would let an earlier divergence go unseen.
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            self.trace_hash.hash(&mut hasher);
-            self.restarts.hash(&mut hasher);
-            event.id.hash(&mut hasher);
-            event.time_ns.hash(&mut hasher);
-            event.source.hash(&mut hasher);
-            event.target.hash(&mut hasher);
-            event.kind.hash(&mut hasher);
-            for word in event.payload.0 {
-                word.hash(&mut hasher);
-            }
-            for parent in event.parents {
-                parent.hash(&mut hasher);
-            }
-            event.parent_len.hash(&mut hasher);
-            self.trace_hash = hasher.finish();
-            // M47（A3）：并行维护一条显式小端的稳定链，字段顺序与 v1 相同，
-            // 但只链自己的上一轮摘要，不与 v1 互相干扰。
-            let mut stable = stable_trace::StableTraceHasher::new();
-            stable.write_u64(self.trace_hash_v2);
-            stable.write_u64(self.restarts);
-            stable.write_u32(event.id);
-            stable.write_u64(event.time_ns);
-            stable.write_u16(event.source);
-            stable.write_u16(event.target);
-            stable.write_u16(event.kind);
-            for word in event.payload.0 {
-                stable.write_u64(word);
-            }
-            for parent in event.parents {
-                stable.write_u32(parent);
-            }
-            stable.write_u32(u32::from(event.parent_len));
-            self.trace_hash_v2 = stable.finish();
+            // M48.3 双轨确定性门禁：出站派生事件（封闭集合 {54, 55}）只进
+            // `trace_hash_outbound`，不碰两条主链；其它事件只进主链。
+            self.chains.absorb(self.restarts, &event);
         }
     }
 
@@ -1009,9 +1095,12 @@ impl AutonomyDriver {
             bound_rss_kb: MAX_RSS_KB,
             bound_state_bytes: MAX_STATE_BYTES,
             bound_learning_journal_lines: COMPACT_JOURNAL_LINES as u64,
-            trace_hash: self.trace_hash,
-            trace_hash_v2: self.trace_hash_v2,
+            trace_hash: self.chains.main,
+            trace_hash_v2: self.chains.main_v2,
             trace_hash_version: stable_trace::TRACE_HASH_VERSION,
+            trace_hash_outbound: self.chains.outbound,
+            trace_hash_outbound_version: stable_trace::TRACE_HASH_OUTBOUND_VERSION,
+            outbound_audit_events: self.chains.outbound_events,
             other_recovery_rebuilds: self.totals.other_recovery_rebuilds,
             other_recovery_restored: self.totals.other_recovery_restored,
             other_recovery_evicted: self.totals.other_recovery_evicted,
@@ -1248,6 +1337,93 @@ pub fn learning_effectiveness(samples: usize) -> (u128, u128) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outbound_derived_events_are_routed_to_the_outbound_chain_only() {
+        assert_eq!(
+            audit_chain_of(fasti_core::KIND_OUTBOUND_PROMOTION_DUAL_FINGERPRINT),
+            AuditChain::Outbound
+        );
+        assert_eq!(
+            audit_chain_of(fasti_core::KIND_OUTBOUND_PROMOTION_DISPOSITION),
+            AuditChain::Outbound
+        );
+        // 同步处置事件与其它任何种类都必须留在主链。
+        for kind in [
+            fasti_core::KIND_MEMORY_PROMOTION_DISPOSITION,
+            fasti_core::KIND_ADAPTER_ACTION,
+            fasti_core::KIND_GOAL_PROPOSED,
+            0,
+            255,
+        ] {
+            assert_eq!(audit_chain_of(kind), AuditChain::Main, "kind {kind}");
+        }
+    }
+
+    fn audit_event(kind: u16, id: u32) -> fasti_core::Event {
+        fasti_core::Event {
+            id,
+            time_ns: 100 * u64::from(id),
+            source: 7,
+            target: 9,
+            kind,
+            payload: fasti_core::Payload::new(11, 22, 33, 44),
+            parents: [3, 5],
+            parent_len: 2,
+        }
+    }
+
+    #[test]
+    fn an_outbound_derived_event_never_touches_the_main_chains() {
+        let seed = 0x5EED;
+        let mut with_outbound = TraceChains::seeded(seed);
+        let mut without_outbound = TraceChains::seeded(seed);
+        assert_eq!(with_outbound, without_outbound);
+
+        let main_event = audit_event(fasti_core::KIND_MEMORY_PROMOTION_DISPOSITION, 1);
+        let outbound_event = audit_event(fasti_core::KIND_OUTBOUND_PROMOTION_DISPOSITION, 2);
+
+        // A main event moves both main chains and leaves the outbound chain alone.
+        with_outbound.absorb(0, &main_event);
+        without_outbound.absorb(0, &main_event);
+        assert_eq!(with_outbound.outbound, without_outbound.outbound);
+        assert_eq!(with_outbound.outbound_events, 0);
+        assert_ne!(with_outbound.main, TraceChains::seeded(seed).main);
+        assert_ne!(with_outbound.main_v2, TraceChains::seeded(seed).main_v2);
+
+        // An outbound-derived event moves only the outbound chain.
+        let main_before = with_outbound.main;
+        let main_v2_before = with_outbound.main_v2;
+        with_outbound.absorb(0, &outbound_event);
+        assert_eq!(with_outbound.main, main_before);
+        assert_eq!(with_outbound.main_v2, main_v2_before);
+        assert_ne!(with_outbound.outbound, without_outbound.outbound);
+        assert_eq!(with_outbound.outbound_events, 1);
+        assert_eq!(without_outbound.outbound_events, 0);
+        assert_eq!(with_outbound.main, without_outbound.main);
+        assert_eq!(with_outbound.main_v2, without_outbound.main_v2);
+
+        // The dual-fingerprint evidence kind behaves the same way.
+        let dual = audit_event(fasti_core::KIND_OUTBOUND_PROMOTION_DUAL_FINGERPRINT, 3);
+        with_outbound.absorb(0, &dual);
+        assert_eq!(with_outbound.main, main_before);
+        assert_eq!(with_outbound.main_v2, main_v2_before);
+        assert_eq!(with_outbound.outbound_events, 2);
+    }
+
+    #[test]
+    fn the_three_chains_start_from_the_same_seed_derivation() {
+        let chains = TraceChains::seeded(42);
+        assert_ne!(chains.main, 0);
+        assert_ne!(chains.main_v2, 0);
+        assert_ne!(chains.outbound, 0);
+        assert_eq!(chains.outbound_events, 0);
+        // The outbound chain uses the v2 accumulator, so it starts equal to v2
+        // and diverges only once an event is absorbed.
+        assert_eq!(chains.outbound, chains.main_v2);
+        assert_eq!(TraceChains::seeded(42), chains);
+        assert_ne!(TraceChains::seeded(43), chains);
+    }
 
     #[test]
     fn totals_accumulate_model_faults_across_restart_sessions() {

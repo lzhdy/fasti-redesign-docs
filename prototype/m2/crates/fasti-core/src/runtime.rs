@@ -47,7 +47,7 @@ use crate::event::{
 };
 use crate::event::{
     KIND_ADAPTER_ACTION, KIND_ADAPTER_FAULT, KIND_ADAPTER_PERCEPT,
-    KIND_OUTBOUND_PROMOTION_DUAL_FINGERPRINT,
+    KIND_OUTBOUND_PROMOTION_DISPOSITION, KIND_OUTBOUND_PROMOTION_DUAL_FINGERPRINT,
 };
 use crate::goal::{
     Goal, GoalDraft, GoalError, GoalKind, GoalLedger, GoalLedgerSnapshot, GoalStatus,
@@ -2532,10 +2532,19 @@ impl<
         reason: StableGateReason,
         target_id: u64,
     ) {
+        // M48.3: the kind is derived from the envelope source, so every
+        // disposition branch (accepted, duplicate content, held, rejected,
+        // countered) is marked without relying on call sites to pass a flag.
+        // The payload shape is identical for both kinds.
+        let kind = if envelope.source == L6ProposalSourceCategory::OutOfProcessAdapter {
+            KIND_OUTBOUND_PROMOTION_DISPOSITION
+        } else {
+            KIND_MEMORY_PROMOTION_DISPOSITION
+        };
         let event = self.clock.make_event(
             MODULE_MEMORY,
             MODULE_AUDIT,
-            KIND_MEMORY_PROMOTION_DISPOSITION,
+            kind,
             Payload::new(
                 envelope.envelope_id,
                 u64::from(disposition.code()),
