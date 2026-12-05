@@ -78,6 +78,32 @@ fn same_script_and_restarts_produce_identical_trace() {
     assert_eq!(first.final_zones, second.final_zones);
 }
 
+/// M48.3: the outbound track stays at its seed-derived initial value on the
+/// default path, is reproducible, and is reported next to the main chains.
+#[test]
+fn the_outbound_track_is_empty_and_reproducible_on_the_default_path() {
+    let first_dir = TempDir::new("outbound-a");
+    let second_dir = TempDir::new("outbound-b");
+    let first = run_ticks(&config(&first_dir), 120).expect("first run");
+    let second = run_ticks(&config(&second_dir), 120).expect("second run");
+
+    assert_eq!(first.outbound_audit_events, 0);
+    assert_eq!(second.outbound_audit_events, 0);
+    assert_eq!(first.trace_hash_outbound_version, 1);
+    assert_eq!(second.trace_hash_outbound_version, 1);
+    assert_ne!(first.trace_hash_outbound, 0);
+    assert_eq!(first.trace_hash_outbound, second.trace_hash_outbound);
+    assert_ne!(first.trace_hash_outbound, first.trace_hash);
+    assert_ne!(first.trace_hash_outbound, first.trace_hash_v2);
+
+    let json = first.to_json();
+    assert!(json.contains("\"trace_hash_outbound\":"));
+    assert!(json.contains("\"trace_hash_outbound_version\":1"));
+    assert!(json.contains("\"outbound_audit_events\":0"));
+    assert!(json.contains("\"trace_hash\":"));
+    assert!(json.contains("\"trace_hash_v2\":"));
+}
+
 #[test]
 fn liveness_report_tracks_progress_windows_and_model_fault_baseline() {
     let dir = TempDir::new("liveness");
