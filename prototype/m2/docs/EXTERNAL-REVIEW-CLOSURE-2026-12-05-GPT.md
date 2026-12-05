@@ -126,3 +126,10 @@ GPT 的工程事实主张经逐条回读代码与仓库核验，10 项完全成�
 | 待定（靠后） | runtime / ports 内部 pipeline 拆分 | A4 |
 | 待定 | 能力验收矩阵 + 三标签 + 消融对照口径补丁 | B1 / B2 / B3 |
 | 待评估（需独立里程碑） | 知识形成机制与六层记忆映射 | B6 |
+
+## 10. 收口记录（2026-12-05）
+
+- 本地门禁（`prototype/m2` 下实跑；本轮零代码改动）：`cargo fmt --all -- --check` exit 0；`cargo check --workspace --all-targets` exit 0、0 warning；`cargo test --workspace --no-fail-fast -- --test-threads=1` **742 passed / 0 failed / 0 ignored**（52 个 `test result` 块，fasti-core lib 431）；`bash scripts/ci-smoke.sh` exit 0、`passed=true`、trace hash `10618009838705198424` 未漂移（`identity_scope_boundaries=143 / jumps=0 / reason_union=3`）；`git diff --check` 通过；`git status` 中无 `.rs`、`Cargo.toml`、`scripts/` 或 `.github/workflows/` 改动。本机无 `cargo-clippy` 组件，不声明本地 clippy 通过。
+- 远端 CI：提交 `d319b65`（文档矩阵：两份新文档 + 路线图 M48 + 总纲 v0.53 + 注册表 + M2 README）→ run `47497086091`，job `Linux PR deterministic gate` conclusion `success`。
+- 文档矩阵：新建 `prototype/m2/docs/EXTERNAL-REVIEW-CLOSURE-2026-12-05-GPT.md` 与 `docs/creator-self-constraint-2026-12-05.md`；修改 `prototype/m2/docs/M26-ROADMAP-2026-12-03.md`、`docs/architecture-design-spec.md`（v0.52 → v0.53）、`docs/component-registry.md`、`prototype/m2/README.md`。
+- 组件计数与门槛口径未变：3 ✅、6 🟡、0 ❌、1 🔌；门槛 7 仍为部分成立，门槛 8 仍无任何结论。
