@@ -283,5 +283,14 @@ M36 做了「记住某个他者做过什么」，M37 做了「别人对我的评
 **远端 CI 证据**
 
 - 代码提交 `8f6d062` → CI run `47485348385`（`CI`，`.github/workflows/ci.yml`）conclusion=**success**。本轮未触发 Release Gate。
+- 证据回写提交 `6ac9f4d` → CI run `47485524844`：**attempt 1 失败、attempt 2（`gh run rerun`）成功**。
+  - attempt 1 失败定位：job `Linux PR deterministic gate` 的 `Run deterministic workspace tests` 步骤，失败用例 `tick_benchmarks_remain_within_l2_l3_budgets`（`crates/fasti-autonomy/tests/autonomy_tests.rs:259`），断言 `regulation p99 < 100_000_000 ns`。
+  - 三次独立尝试实测（失败信息原文）：attempt 1 regulation p50=4 845 287 / p99=172 422 632 / max=216 363 108 ns；attempt 2 p50=4 990 756 / p99=203 582 221 / max=314 886 190 ns；attempt 3 p50=4 949 650 / p99=155 842 102 / max=275 172 453 ns。cognitive 三次 p99 均在 52–53 µs（预算 50 ms，余量约 940×）。
+  - 与本轮改动无因果关系：失败提交 `git show --stat` 仅 1 个 markdown 文件；**同一份代码**在 run `47485348385`（含全部 722 项测试，含该用例）conclusion=success；本地全量门禁 722 passed 全绿。判定为共享 runner 的 wall-clock 抖动（与 M44.1 期间 CI run `47481053875` 同一失败模式）。
+  - 静态核实：`rebuild_other_model` 的三处调用点都在记忆写入 / 提升回滚 / `restore_memory` 路径，**不在 regulation tick 的每 tick 热路径**；且 bench 场景无他者事件，恢复报告为空切片遍历。
+
+**遗留（不在本轮处理，另立小工单）**
+
+三次独立重试在共享 runner 整体变慢时仍可能全部越界（本次 p99 为预算的 1.6–2.0×）。候选方案（**本轮不实施**，不删断言、不降级预算、不改预算数值）：① 把 wall-clock 预算用例从 PR 确定性门禁移到 `Linux full verify gate`（沿用 M38.5 分层门禁结构，PR 门禁只保留确定性断言）；② 重试次数 3 → 5，仍取最小 p99；③ 维持现状接受偶发 rerun。是否采纳需独立工单评估门禁覆盖面变化。
 
 **回滚**：单提交 revert（`8f6d062`）；报告字段与只读模块可整体移除，不影响任何写入路径与持久化格式。
