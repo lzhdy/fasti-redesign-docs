@@ -279,6 +279,19 @@ M44 长期关系可观测性收口：脑角色主计数仍为 3 ✅、6 🟡、0
 - 未实现边界：31 行未承载（含可塑连接表、链路修剪器、抑制标记、时序校准服务、跨域高速骨干、弹性资源调度、听觉与语义表征层、模式变量频道、长效策略广播、中继门控器、连接三型登记、群体压力、仪式、模仿等）不代表设计取舍，只表示当前仓库无可指认承载；是否做、何时做由后续里程碑拍板。
 - 脑事实禁区：矩阵只证明「正本角色行的承载与证据可逐行回指」，不证明任何能力、人格、自我意识、门槛 7 成立或门槛 8；门槛 8 仍须由外部纵向观察回答，M47 不产生任何观察数据。
 
+### 3.19 M48.1 L6 进程外异步协议面（跨切面协议契约，不计入脑角色端口计数）
+
+- 正本契约：`docs/architecture-design-spec.md` 的 `SPEC-L6-07`（新增），并继续受 `SPEC-L6-01` 至 `SPEC-L6-06` 全部约束；工单 `prototype/m2/docs/M48-WORK-ORDERS.md`。
+- 当前承载：`prototype/m2/crates/fasti-core/src/l6_outbound.rs`（独立协议版本 `L6_OUTBOUND_PROTOCOL_VERSION = 1`、请求/响应帧、封闭 8 值 `L6OutboundDisposition`、12 项只读计数、`L6OutboundModelPort` trait、Placeholder/Scripted 端口、有界账本）；`l6_coordinator.rs` 增出站账本字段与 `record_outbound_response`；`runtime.rs` 增 `tick_with_outbound_model` / `run_l6_outbound_lane` / 只读 `l6_outbound_stats` / `l6_outbound_pending_len` / `l6_outbound_terminal_disposition` / `set_l6_outbound_session_nonce`。
+- 账本上界（具名常量）：pending ≤ `L6_MAX_PENDING_REQUESTS = 2`、终态环 ≤ `L6_MAX_TERMINAL_RECORDS = 16`、逻辑窗口 `L6_OUTBOUND_WINDOW_TICKS = 2`（T 签发最迟 T+2 收集，T+3 起作废）、`request_id = (session_nonce << 32) | 单调序号`（序号不复用，`session_nonce` 默认 0，M48.2 必须由宿主握手提供）。
+- 判定与熔断解耦：只有 `Admitted` 的 `may_apply()` 为真；过期 / 重复 / 未知 ID / 指纹不符 / 模型版本不符 / 协议版本不符只记观测计数，不入队、不动熔断、不发审计、不写稳定状态；熔断只由 `submit` 被拒与「已关联、在窗口内」的内容不合法驱动，**永不响应的宿主不会打开熔断器**。
+- 通道纪律：`l6_model.rs` 一个字节未改，同步 `evaluate` 签名冻结；装了进程外端口的 tick 不再调用同步 `evaluate`；默认 `tick()` 零改动（默认路径不触碰出站账本，计数全零）；端口由调用方按 tick 注入，Runtime 不持有进程外句柄；`submit`/`poll` 必须立即返回，模块内零网络、异步、线程、写者 token 与第三方依赖。
+- 来源枚举（additive）：`L6ProposalSourceCategory::OutOfProcessAdapter = 8`、`StableProvenanceSource::OutOfProcessAdapter = 14`；默认路径永不产生、M48.1 不落盘；回滚 = 删枚举项。
+- 测试口径：`crates/fasti-core/tests/m48_outbound_tests.rs` 16 项 + `l6_outbound.rs` 模块单测 10 项；fasti-core lib 由 448 增至 458 passed / 0 failed。
+- 已核实限制 `OPEN-M48-2A`：进程外响应必然比签发快照晚至少一个逻辑 tick，而快照指纹含 `captured_at_ns` 与 `RuntimeSnapshot.time_ns`，因此进程外候选**无法**通过 `promote_memory_proposal` 的快照新鲜度门（实测 `SnapshotExpired`、状态文件零变化、信封保持 `Pending`）；M48.1 不做重绑定，提升资格问题登记为 M48.2 前置决策。
+- 未实现边界：M48.1 不接真实模型、不接 HTTP、不接账号或密钥、不新增进程外宿主进程；M48.2（真实适配器 + 双轨确定性门禁）不在本轮。
+- 脑事实禁区：协议、计数、熔断与验收只证明进程外通道可引用、可审计、可重放、可回滚；不证明模型能力、语言理解、感知、行动、人格、自我意识、门槛 7 成立或门槛 8。
+
 ## 4. 第一版“最小个体”门槛状态
 
 正本门槛：`docs/architecture-design-spec.md:312-319`。本表只登记工程证据；门槛 8 是长期共处观察项，不由代码测试单独宣称完成。

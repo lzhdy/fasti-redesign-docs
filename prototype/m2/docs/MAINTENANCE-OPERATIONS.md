@@ -745,3 +745,49 @@ bash scripts/adapter-drill.sh --release  # 发布构建
 - `trace_hash_v2` 是显式小端 FNV-1a 64 的并行链，`trace_hash_version = 1`；跨机器、跨工具链版本比对审计链时**用 v2**，同一版本内回归仍可用 v1。
 - v2 不在 soak 的 `semantic_fields` 比对面里，也不在 ci-smoke 断言里；它的正确性由 `crates/fasti-autonomy/src/stable_trace.rs` 的 5 项单测（已知向量 `0xcbf29ce484222325` / `0xaf63dc4c8601ec8c` / `0x85944171f73967e8`、小端等价性、链序敏感性、空链偏移基）与 `autonomy_tests.rs` 的确定性断言承载。
 - 算法或字段顺序一旦变化必须递增 `TRACE_HASH_VERSION`，并在总纲变更记录里写明；旧报告里的 v2 值不作跨版本比较。
+
+## 25. M48.1 L6 进程外异步协议运维口径
+
+### 25.1 当前状态：协议已落地，真实模型未接入
+
+- M48.1 只落地**进程外异步协议**（`crates/fasti-core/src/l6_outbound.rs`），**没有任何真实模型、HTTP、账号或密钥**。`fasti-autonomy` 的 driver 与 `status` 入口**不接线**进程外端口；默认 `tick()` 不触碰出站账本。
+- 因此本节的运维动作在 M48.2 之前只有一项：**确认默认路径的出站计数全零**。任何非零读数都意味着有调用方在用 `tick_with_outbound_model` 驱动非占位端口，属于预期外的接线，必须先查清。
+
+### 25.2 需要盯的计数与含义
+
+`Runtime::l6_outbound_stats()` 返回只读计数，判定纪律如下：
+
+| 计数 | 含义 | 运维动作 |
+| --- | --- | --- |
+| `issued_requests` | 已交给进程外侧且被接受的请求数 | 与宿主日志对账；持续增长说明宿主在收请求 |
+| `admitted_responses` | 通过全部关联与窗口判定、进入内容校验的响应数 | 正常应与 `issued_requests` 同量级 |
+| `expired_requests` | 超过逻辑有效期仍未被回答的请求数 | **唯一需要告警的项**：持续增长说明宿主过慢或已死 |
+| `duplicate_responses` | 已结算请求的重复响应 | 幂等丢弃，无需动作；异常增长说明宿主重试逻辑有问题 |
+| `unknown_responses` | 命名了本会话没签发的请求 ID | 说明宿主串了会话或 `session_nonce` 未握手 |
+| `fingerprint_mismatches` / `model_version_mismatches` | 响应与请求的指纹/版本不一致 | 说明宿主换了模型版本或篡改了帧，需人工核对 |
+| `protocol_unsupported_responses` | 帧协议版本不受支持 | 宿主与核心版本不匹配 |
+| `capacity_rejections` | pending 已满（2）无法签发新请求 | 说明宿主长期不回答，先看 `expired_requests` |
+| `submit_faults` | 端口拒绝接收请求 | **可归因**，会驱动熔断 |
+| `content_faults` | 已关联、在窗口内但内容不合法 | **可归因**，会驱动熔断 |
+
+### 25.3 熔断与「永不响应的宿主」
+
+- 熔断器**只**由两类可归因事件驱动：`submit` 被拒（`submit_faults`），以及「已关联、在窗口内」的响应内容不合法（`content_faults`：健康 `Unavailable`、结局与草稿数不一致、草稿数超候选区容量）。
+- **永不响应的宿主不会打开熔断器**——这是刻意的：超时不是可归因故障。因此运维侧必须对 `expired_requests` 告警，不能指望熔断兜底。
+- 上界兜底：pending ≤ `L6_MAX_PENDING_REQUESTS = 2`，终态环 ≤ `L6_MAX_TERMINAL_RECORDS = 16`，逻辑窗口 `L6_OUTBOUND_WINDOW_TICKS = 2`（T 签发最迟 T+2 收集，T+3 起作废）。全部只用逻辑 tick，**不使用墙钟**，因此重放结果与机器负载无关。
+
+### 25.4 会话握手与请求 ID
+
+- `request_id = (session_nonce << 32) | 单调序号`；序号单调不复用。`session_nonce` 默认 0，**M48.2 必须由宿主握手提供**（`Runtime::set_l6_outbound_session_nonce`），否则两个宿主进程的请求 ID 会相撞。
+- 排障时用 `Runtime::l6_outbound_terminal_disposition(request_id)` 查某个请求的结算处置（`Admitted` / `Expired`）；终态环只有 16 条，超出后旧记录被挤出，查不到即为「已被遗忘」，不是异常。
+
+### 25.5 已知限制 `OPEN-M48-2A`（不要按故障处理）
+
+- 进程外响应必然比签发快照晚至少一个逻辑 tick，而快照指纹含 `captured_at_ns` 与 `RuntimeSnapshot.time_ns`，因此**任何进程外候选都无法通过 `promote_memory_proposal` 的快照新鲜度门**（实测 `SnapshotExpired`，状态文件零变化，信封保持 `Pending`）。
+- 这是 M48.1 的**已核实结论**，不是缺陷：M48.1 刻意不做「入场时刻重绑定」，因为那会把「模型看到的就是这个状态」降级为「入场时刻的状态」，并需要新增审计字段、触碰既有审计 payload 编码。
+- 「进程外候选如何获得可提升资格」是 M48.2 的前置设计决策（两个候选方案：入场时刻重绑定 + 双指纹审计，或把窗口收紧到同一逻辑处理窗口内的同步往返）。在 M48.2 拍板前，**不要**为了「让候选能提升」去改 `validate_memory_envelope` 或放宽快照门。
+
+### 25.6 边界与门槛
+
+- 不新增端口（仍 10）、网络、异步、线程、SDK、第三方依赖、持久字段或第四个主状态文件；`.fasti` 行格式与既有审计 payload 编码未改；默认路径零改动，ci-smoke trace hash 不得漂移。
+- 门槛口径不变：门槛 7 仍为部分成立，门槛 8 仍无任何结论；M48.1 只证明进程外协议可引用、可审计、可重放、可回滚，不证明任何模型能力。
