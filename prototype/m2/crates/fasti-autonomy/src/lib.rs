@@ -5,6 +5,7 @@
 //! and restarts from the durable stores. It is an acceptance harness, not an
 //! L0/L1 runtime component.
 
+pub mod status;
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
@@ -99,6 +100,30 @@ impl AutonomyConfig {
     }
 }
 
+/// M45.4：只读状态入口使用的状态文件清单。
+/// 命名权留在组合根：`status` 模块本身不出现任何 `.fasti` 字面量
+/// （M39.5 静态边界要求状态文件只能由组合根命名）。
+pub const STATUS_STATE_FILES: [status::StateFileSpec; 3] = [
+    status::StateFileSpec {
+        name: "memory.fasti",
+        header_prefix: "FASTI-MEMORY-V4,",
+        legacy_prefix: Some("FASTI-MEMORY-V"),
+        row_prefix: None,
+    },
+    status::StateFileSpec {
+        name: "goals.fasti",
+        header_prefix: "FASTI-GOALS-V1",
+        legacy_prefix: None,
+        row_prefix: None,
+    },
+    status::StateFileSpec {
+        name: "learning.fasti",
+        header_prefix: "FASTI-LEARNING-V1",
+        legacy_prefix: None,
+        row_prefix: Some("U,"),
+    },
+];
+
 /// M45.3：本次运行实际生效的配置快照，供报告与 manifest 直接核对。
 /// 不含 `--ticks`（精确 tick 模式由调用方命令行记录）与 bench 的 `--iterations`。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -140,7 +165,7 @@ impl AutonomyConfigEcho {
     }
 }
 
-fn json_escape(value: &str) -> String {
+pub(crate) fn json_escape(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for character in value.chars() {
         match character {

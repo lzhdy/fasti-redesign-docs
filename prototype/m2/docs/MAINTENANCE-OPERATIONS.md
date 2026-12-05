@@ -463,3 +463,54 @@ GitHub Release Gate 使用 `actions/upload-artifact@v7.0.2` 上传证据，`if-n
 - 社会镜映持久化未做；对照脚本的入口前置条件（状态目录须已存在）无只读守卫；对照脚本不进任何 CI 工作流。
 - 外部长期观察协议**只立项不实现**（`M44-EXTERNAL-OBSERVATION-PROTOCOL-2026-12-05.md`）：不接外部平台、不自动上报、无真实人类观察数据、无任何观察记录；门槛 8 仍无任何结论。
 - 关系权重、关系账本、封闭原因码、scope 跳变计数与对照 trace hash 只证明工程上可引用、可审计、可重放、可回滚；不证明关系能力、信任、依恋、亲密关系、好感、声誉、人格、情感、门槛 7 或门槛 8。
+
+## 18. M45.4 只读状态入口与退出码语义
+
+### 18.1 入口与用法
+
+`fasti-autonomy status` 是**纯文件层只读体检**：不构造 Runtime、不打开任何存储端口、不写文件、不产生审计事件、不开网络端点。
+
+```bash
+# 只看状态目录
+cargo run -q -p fasti-autonomy -- status --state-dir /var/lib/fasti/state
+
+# 同时回显上一份 autonomy 报告的关键判据
+cargo run -q -p fasti-autonomy -- status \
+  --state-dir /var/lib/fasti/state \
+  --report /var/lib/fasti/soak-realtime.json
+```
+
+`--state-dir` 必填（与 `soak` / `bench` 一致）。输出一行 JSON，固定键：`state_dir` / `files[]` / `learning_journal_rows` / `compact_journal_lines` / `max_learning_journal_lines` / `report` / `attention[]` / `corrupted[]` / `exit_code`。
+
+### 18.2 退出码
+
+| 退出码 | 含义 | 运维动作 |
+| --- | --- | --- |
+| `0` | 可继续 | 无需处置，可按 §14.1 启动 soak / Runtime |
+| `1` | 需要人工处置 | 逐条读 `attention[]`；处置前不要启动 Runtime |
+| `2` | 状态损坏或不可读（fail-closed） | 读 `corrupted[]`；先按 §19 备份恢复流程处理，禁止直接重跑 |
+
+### 18.3 检查项与判定
+
+- **存在性与字节数**：三个状态文件（`memory.fasti` / `goals.fasti` / `learning.fasti`）逐个只读。缺失 → `attention`。
+- **首行 header**：只读首行前 200 字符，不解析正文。
+  - `FASTI-MEMORY-V4,` / `FASTI-GOALS-V1` / `FASTI-LEARNING-V1` → `ok`。
+  - `FASTI-MEMORY-V2,` / `FASTI-MEMORY-V3,` → `legacy`（`attention`：可读，但需按 §19 先备份再决定是否迁移）。
+  - 其余（含 Memory V1 无头 legacy 行）→ `unrecognized`（`corrupted`）：fail-closed，需人工确认后按 §19 处置。
+  - 空文件 → `attention`。
+- **撕裂尾行**：末字节不是 `\n` → `attention`。**status 不修复**（修复由下一次真实 Runtime 打开时的截断路径完成）。
+- **完整行数**与**学习 journal 未压缩 `U,` 行数**：`≥ 1024` → `attention`（压缩阈值）；`≥ 4096` → `attention`（硬上界）。
+- **状态目录不是目录** / **文件读失败** → `corrupted`（退出码 `2`）。
+- **`--report`**：只接受本工位自己产出的报告（`to_json` 无空白、键名固定，用定点扫描取值，不引入 JSON 依赖）。`passed=false`、任一 fault 计数非零、`learning_at_hard_bound=true` → `attention`；报告不可解析或不可读 → `corrupted`。
+
+### 18.4 明确不在 status 内的项
+
+- **跨文件水位**（`cross_file_watermark_report`）与**压缩健康**（`learning_compaction_health`）需要构造 Runtime 并打开存储端口，而 `open()` 路径会截断撕裂尾行并可能创建文件——与「零写入」冲突。两者仍由 soak 与报告提供（§16）。
+- **不修复、不迁移、不压缩**：status 只检测。任何写操作都必须走 §19 的备份恢复流程或一次显式的 Runtime 运行。
+- **不判定门槛、不判定人格/自我意识**：status 只报告工程状态。
+
+### 18.5 未成立项（不得在后续文档中升格）
+
+- status 不做跨文件事务一致性判定；不做水位漂移趋势；不产出历史基线对比。
+- status 的 `report` 回显只覆盖固定键子集，不是完整报告替代品；完整判据以报告 JSON 与 `bound_*` 为准（§16.1）。
+- status 不进 `ci-smoke`（ci-smoke 用真实运行产物，已由报告与 `CI_SMOKE_MANIFEST` 覆盖）；本轮只做本地实跑验证。

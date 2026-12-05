@@ -214,3 +214,15 @@ M39 未成立事项的登记与口径（schema 版本号只检测不改格式、
 **明确未做**：不改磁盘格式、不改 `.fasti` 行格式、不改恢复侧判据、不新增封闭原因码或审计 kind。`LogicalClock::make_event`（`clock.rs:31`）同样使用 `wrapping_add`，属同源问题类别，本工单不改——但写入侧严格化后，时钟回绕会显式变成写入拒绝，而不是静默写入一条不可恢复的记录。
 
 **M45.2 门禁证据**：`cargo fmt --all -- --check` exit 0；`cargo check --workspace --all-targets` exit 0、0 warning；`cargo test --workspace --no-fail-fast -- --test-threads=1` **745 passed / 0 failed / 0 ignored**（52 个 `test result` 块，新增 3 项）；`bash scripts/ci-smoke.sh` exit 0、`passed=true`、trace hash `10618009838705198424` 未漂移、`memory_write_failures=0`；`git diff --check` 通过。
+
+### 10.2 M45.4 只读健康/状态入口与退出码语义
+
+**拍板（自主）**：status 做**纯文件层只读体检**，不构造 Runtime、不打开任何存储端口。
+
+- 理由（已核实）：`FileMemoryStore` / `FileGoalStore` / `FileLearningStore` 的 `open()` 路径会 `truncate_and_sync_path` 截断撕裂尾行，并可能创建缺失文件；`cross_file_watermark_report(&mut self)` 与 `learning_compaction_health(&self)` 都是 Runtime 方法。要「零写入」就只能放弃这两项，改由 soak 与报告提供。
+- 命名边界（已核实 `crates/fasti-core/tests/m39_boundary_tests.rs`）：`state_file_names_appear_only_in_the_composition_root` 断言三个状态文件名**只能**由组合根 `crates/fasti-autonomy/src/lib.rs` 命名；`no_concrete_fourth_state_file_name_exists_in_sources` 要求全仓 `.fasti` 具体字面量恰好等于冻结集合。因此 `status.rs` 不出现任何 `.fasti` 字面量，文件清单以 `STATUS_STATE_FILES` 常量放在组合根；`status.rs` 生产区只用 `fs::read` / `is_dir`，不触碰 `WRITE_API_TOKENS`（`file_writes_stay_inside_the_authorized_writers` 保持绿）。
+- 退出码：`0` 可继续；`1` 需要人工处置（缺文件、空文件、legacy header、撕裂尾行、journal ≥ 1024/4096、报告 `passed=false` 或任一 fault 非零）；`2` 状态损坏或不可读（header 不识别、状态目录不是目录、文件或报告读失败、报告不可解析）。fail-closed。
+- 报告回显：只接受本工位自己产出的报告（`to_json` 无空白、键名固定），用定点扫描取 `passed` / `trace_hash` / 各 fault 计数 / `max_learning_journal_lines` / `learning_at_hard_bound`，不引入 JSON 依赖。
+- Memory V1 无头 legacy 行会被判为 `unrecognized`（退出码 `2`）：无 header 时无法在只读前提下区分「V1 legacy」与「损坏」，按 fail-closed 交人工确认，不做自动判定。
+- 不做：不加网络端点、不修复、不迁移、不压缩、不做跨文件水位、不进 `ci-smoke`（ci-smoke 已有真实运行产物与 `CI_SMOKE_MANIFEST`）。
+- 落地：`crates/fasti-autonomy/src/status.rs`（纯函数 + 薄 IO，7 项单测）、`lib.rs`（`pub mod status` + `STATUS_STATE_FILES` + `json_escape` 提升为 `pub(crate)`）、`main.rs`（`status` 子命令、`--report`、`real_main` 返回 `u8` 并经 `ExitCode::from` 退出）、手册 §18。
