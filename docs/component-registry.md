@@ -320,6 +320,16 @@ M44 长期关系可观测性收口：脑角色主计数仍为 3 ✅、6 🟡、0
 - 未实现边界：M48.3 仍不接真实模型、不接 HTTP、不接账号或密钥、不新增进程外宿主进程；真实宿主接入改立 **M48.4**（需外部宿主进程、账号/密钥、成本与隐私边界），前置契约见工单 §8（握手唯一入口、内容不进任何链、成本/隐私/密钥边界、跨结构可重放路线待决）。
 - 脑事实禁区：封闭集合、内容不入链与轨道隔离只证明「哪些事件可以进哪条链、内容为什么不进链」可引用、可审计、可重放、可回滚；不证明模型能力、语言理解、感知、行动、人格、自我意识、主观体验、门槛 7 成立或门槛 8。
 
+### 3.22 M48.4.0 L6 前置工程：结构无关语义链与宿主主动探测（跨切面协议契约，不计入脑角色端口计数）
+
+- **性质**：跨切面协议契约，与 §3.21 同层；不新增端口（仍 10）、不新增 placeholder、不计入脑角色端口计数。
+- **语义链 `trace_hash_semantic`**（`fasti-autonomy` 观察者）：与 `trace_hash` / `trace_hash_v2`（因果链）并列的**另一种**链；字段顺序固定为（上一轮语义摘要 → `restarts` → `source` → `target` → `kind` → 4×`payload`），刻意**不**链 `id` / `time_ns` / `parents` / `parent_len`；累加器 `StableTraceHasher`（显式小端 FNV-1a 64）、初值由 `config.seed` 派生、`TRACE_HASH_SEMANTIC_VERSION = 1`；路由与两条因果链完全一致（出站派生事件 `{54, 55}` 不进语义链）。
+- **语义链的三条原理性边界（随链声明，不可消除）**：① 载荷内嵌的 id 仍进链；② 事件条数不同 ⇒ 摘要不同；③ 内容不同 ⇒ 摘要不同。**语义链不等于「跨结构完全可重放」**，不得由它推出该保证。
+- **主动探测 `ping`**：`L6OutboundModelPort::ping(&mut self, now_tick) -> L6OutboundPingOutcome`（trait 默认实现返回 `Unsupported`）；封闭五值 `Answered(0)` / `Refused(1)` / `Unanswered(2)` / `Unsupported(3)` / `NotBound(4)`；Runtime 入口 `probe_l6_outbound_host(port, now_tick)`（端口由调用方注入，Runtime 不持有进程外句柄）；**必须立即返回**、只用逻辑 tick；**未握手不得调用宿主**。
+- **零副作用硬约束**：探测只允许移动六个只读计数（`pings_issued` / `pings_answered` / `pings_refused` / `pings_unanswered` / `pings_unsupported` / `pings_not_bound`）；不得改 pending 与签发预算、终态环、请求序号、session nonce、期望模型版本、熔断状态、六态健康读数、审计环长度与内容、稳定状态（记忆 / 目标 / 学习）、信封与候选队列；**不发审计事件**（事件种类不增，最大仍 55）、**不驱动熔断**、**不改判定**、**不改签发**、**不构成任何授权**。
+- **不变量**：`L6_OUTBOUND_PROTOCOL_VERSION` 仍为 1（探测走 trait 默认方法，不升协议版本、不改帧 schema、不改握手四判顺序）；`l6_model.rs` 一个字节未改；`L6ProposalEnvelope` 字段零改动；默认 `tick()` 与 `tick_with_outbound_model` 零改动（探测不被任何既有路径调用）。
+- **证据边界**：`m48_4_0_pre_tests.rs` 5 项 + `fasti-autonomy` 单测 4 项 + `autonomy_tests.rs` 1 项只证明「结构差异下语义序列是否相同可判定、探测的零副作用可判定、默认路径零漂移」；不证明跨结构完全可重放已实现、不证明真实宿主可用、不证明探测在真实 IPC 下的超时与重试行为，不证明任何模型能力、人格、自我意识、主观体验、门槛 7 或门槛 8。
+
 ## 4. 第一版“最小个体”门槛状态
 
 正本门槛：`docs/architecture-design-spec.md:312-319`。本表只登记工程证据；门槛 8 是长期共处观察项，不由代码测试单独宣称完成。
