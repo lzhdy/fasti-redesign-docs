@@ -494,7 +494,11 @@ M36 做了「记住某个他者做过什么」，M37 做了「别人对我的评
 
 **远端 CI 证据**
 
-- 文档矩阵提交与 CI 证据回写提交见 M44.6 handoff（`/home/user/Doubao/chats/3845398006262272/M44-HANDOFF-2026-12-05-M44.6.md`）与 `docs/M44-CLOSURE-2026-12-05.md` §3.4。
+| 提交 | 内容 | CI run | conclusion |
+| --- | --- | --- | --- |
+| `162b870` | M44.6 文档矩阵（协议 + closure + 本节 + 总纲 v0.52 + 注册表 §3.17 + README + 路线图 + 运维手册 §17 + M36 指针） | `47493003967` | success（job `Linux PR deterministic gate`） |
+
+- 本节的 CI 证据回写提交（只回填本表与 `docs/M44-CLOSURE-2026-12-05.md` §3.4 的远端 run，并更正协议 A3/A4 的报告字段名为代码实际字段）其远端 run 记录在交接件 `/home/user/Doubao/chats/3845398006262272/M44-HANDOFF-2026-12-05-M44.6.md`，不在本表内自引用。本轮未触发 Release Gate。
 
 **遗留**
 

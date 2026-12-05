@@ -34,8 +34,8 @@
 | --- | --- | --- | --- |
 | A1 | 共处跨度与频次 | 会话数、跨自然日数、每次会话的逻辑时钟跨度（ns）与墙钟时长；**墙钟只记录、不作判定**（与 M44.2「衰减只取决于逻辑时钟刻度」一致） | 会话日志 / 运维记录 |
 | A2 | 交互对象集合与稳定性 | `relation_key` 集合、每个 key 的支持证据条数 / 反证条数 / 关系权重区间 / 已应用衰减周期数 | `OtherModelSnapshot`、`scoped_other_relationship` |
-| A3 | 跨会话关系恢复差异 | `other_recovery_report()` 的 `persisted_relation_keys` / `restored_identities` / `evicted` / `invalid_records` / `reason_union` 及每个 key 的恢复值 | M44.3 |
-| A4 | 身份 scope 跳变 | `identity_scope_jump_report()` 的 `boundaries` / `jumps` / `reason_union`（5 个封闭原因码） | M44.4 |
+| A3 | 跨会话关系恢复差异 | `Runtime::other_recovery_report()` 的 `persisted_relation_keys` / `persisted_records` / `invalid_records` / `restored_identities` / `evicted_identities` / `restored_without_persisted_records` / `reason_counts` / `reason_union`，以及逐 key 明细 `entries`（含恢复值） | M44.3 |
+| A4 | 身份 scope 跳变 | 逐边界 `Runtime::identity_scope_jump_report()` 的 `jumped` / `from_code` / `to_code` / `reason_mask` / `stable_values` / `suppressed_values`；聚合读数取 autonomy 报告的 `identity_scope_boundaries` / `identity_scope_jumps` / `identity_scope_reason_union`（5 个封闭原因码） | M44.4 |
 | A5 | 关系条件对照读数 | 独立脚本 `scripts/m44-relationship-contrast.sh` 的 `conditions` / 权重 / `final_action_kind_differs` / `audit_events` / `contrast_trace_hash` | M44.5 |
 | A6 | 门禁与版本 | 提交 SHA、CI run id 与 conclusion、ci-smoke `trace_hash`、workspace 测试计数 | 仓库与 CI |
 
