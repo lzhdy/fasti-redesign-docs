@@ -355,6 +355,7 @@ M44 长期关系可观测性收口：脑角色主计数仍为 3 ✅、6 🟡、0
 - **18 个封闭拒绝原因码**：稠密、可 round-trip；`source-dir-missing`(0) / `bundle-dir-missing`(1) / `bundle-not-empty`(2) / `manifest-missing`(3) / `manifest-malformed`(4) / `manifest-version-unsupported`(5) / `manifest-checksum-mismatch`(6) / `declaration-missing`(7) / `file-name-not-allowed`(8) / `file-missing`(9) / `file-bytes-mismatch`(10) / `file-lines-mismatch`(11) / `file-checksum-mismatch`(12) / `unexpected-bundle-file`(13) / `target-dir-missing`(14) / `target-not-empty`(15) / `write-failed`(16) / `read-failed`(17)。
 - **密钥与审计环不带**：审计环易失、设备本地、非文件，其 id 与时间戳会与 M44.4 身份 scope 跳变检测、M44.5 恢复差异检测打架；密钥只在宿主侧，到新设备重新注入。两者以清单声明落盘，导入时必须存在。
 - **原子性边界（诚实声明）**：写入顺序固定，但**跨文件不是事务**；中途失败返回 `write-failed` 并留下已写文件，不做回滚。
+- **备份侧同一白名单（M49.1）**：`scripts/backup-drill.sh` 的备份对象 = 三个必选主文件 + **可选**的 `memory.fasti.tasks`（日志只在首次接受维护批次时创建，缺失是常态）；两处白名单由 `m49_1_backup_alignment_tests.rs` 静态锁定。日志损坏会让记忆存储打不开，只能由真实运行暴露——`status` 与不带真实运行的演练都看不见它（诚实边界）。
 - **证据边界**：`m49_migration_tests.rs` 12 项只证明「字节一致性、清单自校验、拒绝路径零写入可判定」；**不**证明行可被当前 reader 解析，**不**证明跨设备后身份 / 关系 / 恢复检测不报差异，不证明任何模型能力、人格、自我意识或主观体验。
 
 ## 4. 第一版“最小个体”门槛状态

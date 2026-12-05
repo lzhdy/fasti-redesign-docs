@@ -533,15 +533,17 @@ cargo run -q -p fasti-autonomy -- status \
 
 1. 确认无写者（`pgrep -f fasti-autonomy`、`systemctl status`）。
 2. 记录 `status-before.json` 与上一份报告的 `sha256sum`。
-3. 复制三个状态文件到 `<backup-root>/<UTC 时间戳>/`，逐文件写 `MANIFEST.txt`（文件名 / sha256 / 字节数 / 首行 header 前 80 字符）。备份目录**不得**位于状态目录内。
+3. 复制**三个必选主状态文件 + 可选维护日志**到 `<backup-root>/<UTC 时间戳>/`，逐文件写 `MANIFEST.txt`（文件名 / sha256 / 字节数 / 首行 header 前 80 字符）。备份目录**不得**位于状态目录内。
+   - 三个必选：`memory.fasti` / `goals.fasti` / `learning.fasti`；
+   - 可选：`memory.fasti.tasks`（记忆维护日志，**M49.1 起纳入**）。它**只在首次接受维护批次时创建**，因此**不存在是常态**，不存在就跳过、不算备份失败；但**存在时必须一起备份**——它持有「已接受但未落盘」的维护任务，漏掉等于丢数据（§31）。
 4. 备份后复核：再跑一次 `status`，退出码与 `attention[]` 应与备份前一致。
 5. 保留期与产物留存见 §21。
 
 ### 19.3 恢复步骤
 
 1. 停止写者；跑 `status` 记录当前（损坏）状态并留档，不要覆盖证据。
-2. 把现有三个文件 `mv` 到 `<state-dir>.broken-<UTC 时间戳>/`（**不要删除**）。
-3. 从备份复制三个文件回状态目录。
+2. 把现有三个主文件 **与维护日志 `memory.fasti.tasks`（若存在）** 一并 `mv` 到 `<state-dir>.broken-<UTC 时间戳>/`（**不要删除**）。
+3. 从备份复制三个主文件回状态目录；**备份里若有 `memory.fasti.tasks` 也必须一并复制回去**（缺它会让已接受未落盘的维护任务凭空消失）。
 4. `status` 复核：退出码应为 `0`。若仍为 `1` / `2`，说明备份本身有问题，换更早的备份。
 5. 连续跑两次短运行，两次都必须能加载状态：
    ```bash
@@ -562,7 +564,9 @@ bash scripts/backup-drill.sh \
 ```
 
 - 源目录**只读**；全部写入落在 `--work-dir` 内；`--work-dir` 不得等于或位于源目录内（脚本会拒绝）。
-- 流程：备份 + manifest → 在副本上制造撕裂尾行 → `status` 必须退出 `1` 且报 `incomplete final line` → 从备份恢复 → `status` 必须退出 `0` → 逐文件 sha256 与 manifest 一致 → （`--ticks > 0` 时）连续两次真实运行都必须能加载。
+- 流程：备份 + manifest（**含可选维护日志**）→ 在副本上制造撕裂尾行 → `status` 必须退出 `1` 且报 `incomplete final line` → 从备份恢复 → `status` 必须退出 `0` → 逐文件 sha256 与 manifest 一致 → （`--ticks > 0` 时）连续两次真实运行都必须能加载。
+- 输出新增 `journal=<present|absent>` 与 `files=<实际备份数>`（无日志为 `3`，有日志为 `4`）。
+- **只有 `--ticks > 0` 才覆盖日志可加载性**：真实运行会打开记忆存储并解析日志；`--ticks 0` 时**日志损坏不会被演练发现**（`status` 对日志不可见，§31.3）。
 - 输出 `BACKUP_DRILL: passed=true ...`；退出码 `0` 通过 / `1` 失败。
 - **只检测不修复**：脚本只做复制，不调用任何自动修复或迁移路径。
 - 按拍板不进 `ci-smoke` / `ci.yml`（§20.1）。
@@ -1109,4 +1113,53 @@ manifest-checksum b5b6c1c446321596
 - `trace_hash` / `trace_hash_v2` / `trace_hash_outbound` / `trace_hash_semantic` 四条链未漂移，矩阵 131 行 / 12 卷不变；
 - 门槛口径不变：门槛 7 仍为**部分成立**，门槛 8 **无任何结论**；组件计数 3 ✅ / 6 🟡 / 0 ❌ / 1 🔌（口径不同，不得换算）；
 - M49 只证明「导出 / 导入的字节一致性、清单自校验、拒绝路径零写入可判定」可引用、可审计、可重放、可回滚；**不**证明行可被当前 reader 解析，**不**证明跨设备后身份 / 关系 / 恢复检测不报差异，**不**证明任何模型能力、人格、自我意识或主观体验；
-- **遗留（未修）**：`scripts/backup-drill.sh` 的 `STATE_FILES` 仍漏 `memory.fasti.tasks`——本轮只新增迁移工具，不改既有脚本。
+- **遗留第 1 条已修（M49.1）**：`scripts/backup-drill.sh` 的备份对象已纳入 `memory.fasti.tasks`（按**可选**处理，见 §31）。
+
+## 31. M49.1 备份口径对齐：维护日志为什么可选、谁看不见它、怎么排障
+
+### 31.1 备份对象 = 三个必选 + 一个可选
+
+| 文件 | 备份侧口径 | 为什么 |
+| --- | --- | --- |
+| `memory.fasti` / `goals.fasti` / `learning.fasti` | **必选**（缺则演练失败，口径不变） | 三个主状态文件 |
+| `memory.fasti.tasks` | **可选**（存在才备份 / 暂存 / 恢复 / 校验） | 记忆维护日志，路径 = 记忆路径 + `.tasks`，持有**已接受但未落盘**的维护任务。**它只在首次 `accept` 维护批次时创建**（`MaintenanceJournal::open` 遇到路径不存在直接返回空日志、**不建文件**；`accept` 时才写首行），所以**不存在是常态** |
+
+**为什么不能直接加进必选清单**：那会让绝大多数正常部署（从未接受过维护批次）的演练无谓失败。可选口径既补上数据缺口，又不改变既有必选语义。
+
+**为什么存在时必须一起备份**：漏掉它等于丢掉「已接受但未落盘」的维护任务——这类任务在记忆侧还没落盘，只存在于日志里。
+
+两处白名单必须一致，由 `crates/fasti-maintenance/tests/m49_1_backup_alignment_tests.rs` 静态锁定（6 项）：备份侧「必选 ∪ 可选」== `scripts/migrate.py` 的 `STATE_FILES`（4 个）；日志在 `crates/*/src` 里**不得被命名**；`status` 仍只体检三个主文件。
+
+### 31.2 日志的语法与三种状态
+
+| 项 | 内容 |
+| --- | --- |
+| 首行 | `FASTI-MAINTENANCE-V1`，或 `FASTI-MAINTENANCE-V2,<watermark>` |
+| 后续行 | `A,<task_id>`（接受）/ `C,<task_id>`（完成）；`task_id` 必须是非零 u64 |
+| **撕裂尾行** | **不是损坏**：下次打开存储时 `MaintenanceJournal::open` 会**静默截断**（已完整行不丢、不报错）。因此演练的撕裂对象仍是 `learning.fasti`，**不对日志做「必须报人工处置」的演练**——那会与真实语义相反 |
+| **损坏** | 未知行 / `C,` 没有对应的 `A,` / `task_id == 0` / 首行不可解析 → `PortError::Corrupted` → **记忆存储打不开** → 真实运行硬失败 |
+| **打开会写盘** | `open` 遇到撕裂尾行会 `truncate_and_sync_path` 截断 → 备份 / 恢复必须**字节级**，**不得**为了「顺手修一下」打开存储端口 |
+
+### 31.3 谁看不见日志（诚实边界）
+
+- **`status` 看不见**：`STATUS_STATE_FILES` 只有三个主文件（`[status::StateFileSpec; 3]`）。日志损坏时 `status` 仍可能报「可继续」，而真实运行会 `autonomy I/O error: open memory store: Corrupted`。
+- **为什么不修**：日志**不能在 crate 源码里被命名**——M39 要求 `crates/*/src` 内 `.fasti` 字面量集合**恰好**等于冻结 6 名，`"memory.fasti.tasks"` 一旦出现就打破 `no_concrete_fourth_state_file_name_exists_in_sources`。唯一路径是在 `status.rs` 里由组合根给出的 `memory.fasti` **动态派生** `<name>.tasks`（M39 自述「不覆盖运行时动态拼接的路径，该缺口由部署侧单写者约束承担」），但这会改动 M45.4 冻结入口的退出码语义 → **登记为候选，需独立里程碑评估**（§31.5）。
+- **备份演练只有 `--ticks > 0` 才覆盖日志**：真实运行会打开记忆存储并解析日志；`--ticks 0` 时日志损坏**不会**被发现。
+
+### 31.4 排障口径
+
+| 现象 | 读什么 | 怎么办 |
+| --- | --- | --- |
+| `journal=absent` | 源侧没有维护日志 | 正常：从未接受过维护批次。三个主文件仍已备份 |
+| `journal=present` 但 `files=3` | 脚本与本节不一致 | 停下核对 `OPTIONAL_STATE_FILES`；`m49_1_backup_alignment_tests.rs` 会先失败 |
+| `post-restore run N could not load the restored state: ... open memory store: Corrupted` | **恢复出来的日志损坏**（备份本身就坏了，或恢复时被截断） | 换更早的备份；不要手工「修」日志行——`A,` / `C,` 语义错乱比缺行更危险 |
+| 演练通过但真实运行报 `open memory store: Corrupted` | 用了 `--ticks 0`，或日志是在演练之后才损坏 | 用 `--ticks > 0` 重跑演练；恢复后先跑一次短运行再恢复服务（§19.3 第 5 步） |
+| 想确认日志是否被备份 | `backup/MANIFEST.txt` 里应有 `memory.fasti.tasks <sha256> <字节数> FASTI-MAINTENANCE-V1` 一行 | 缺这行说明日志没进备份 |
+
+### 31.5 边界与门槛
+
+- 端口仍 10、placeholder 仍 `["SelfSocialPort", "ModelPort"]`、`fasti-core` 依赖仍为空、事件种类最大仍 55；
+- `trace_hash` / `trace_hash_v2` / `trace_hash_outbound` / `trace_hash_semantic` 四条链未漂移，矩阵 131 行 / 12 卷不变；
+- 门槛口径不变：门槛 7 仍为**部分成立**，门槛 8 **无任何结论**；组件计数 3 ✅ / 6 🟡 / 0 ❌ / 1 🔌（口径不同，不得换算）；
+- M49.1 只证明「备份与迁移使用同一封闭白名单、日志存在时一并备份恢复并校验」可引用、可审计、可重放；**不**承诺任何 RPO / RTO，**不**证明日志可被当前 reader 解析，**不**证明任何模型能力、人格、自我意识或主观体验；
+- **遗留（未修）**：`status` 对维护日志不可见（§31.3）；`--ticks 0` 的演练不覆盖日志可加载性；日志撕裂尾行会被静默截断、演练不报告。
