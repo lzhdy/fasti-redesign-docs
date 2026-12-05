@@ -50,6 +50,10 @@ echo "SOAK: deterministic replay for ${SOAK_TICK_COUNT} ticks"
 ARTIFACT_DIR="$ARTIFACT_DIR" \
 SOAK_DURATION_SEC="$SOAK_DURATION_SEC" \
 SOAK_TICK_MS="$SOAK_TICK_MS" \
+SOAK_RESTART_SEC="$SOAK_RESTART_SEC" \
+SOAK_DECISION_MS="$SOAK_DECISION_MS" \
+SOAK_GOAL_COOLDOWN_SEC="$SOAK_GOAL_COOLDOWN_SEC" \
+SOAK_PROGRESS_SEC="$SOAK_PROGRESS_SEC" \
 SOAK_TICK_COUNT="$SOAK_TICK_COUNT" \
 REALTIME_JSON="$REALTIME_JSON" \
 DETERMINISTIC_JSON="$DETERMINISTIC_JSON" \
@@ -110,6 +114,23 @@ for name, report in (("realtime", realtime), ("deterministic", deterministic)):
         )
     assert report["max_compaction_failures"] == 0, (name, report)
     assert report["learning_at_hard_bound"] is False, (name, report)
+    # M45.3：报告自描述本次生效配置，脚本显式复核与 SOAK_* 环境一致。
+    config = report["config"]
+    assert config["tick_ms"] == int(os.environ["SOAK_TICK_MS"]), (name, config)
+    assert config["restart_ms"] == int(os.environ["SOAK_RESTART_SEC"]) * 1000, (name, config)
+    assert config["decision_ms"] == int(os.environ["SOAK_DECISION_MS"]), (name, config)
+    assert (
+        config["goal_cooldown_ms"] == int(os.environ["SOAK_GOAL_COOLDOWN_SEC"]) * 1000
+    ), (name, config)
+    assert config["progress_ms"] == int(os.environ["SOAK_PROGRESS_SEC"]) * 1000, (name, config)
+    assert config["seed"] == 42, (name, config)
+    assert config["bus_capacity"] == 256, (name, config)
+    assert config["audit_capacity"] == 8192, (name, config)
+    assert config["memory_capacity"] == 4096, (name, config)
+    assert config["require_completion"] is True, (name, config)
+    assert config["state_dir"].endswith("state-" + name), (name, config)
+    if name == "realtime":
+        assert config["duration_ms"] == int(os.environ["SOAK_DURATION_SEC"]) * 1000, (name, config)
 
 semantic_fields = [
     "ticks",

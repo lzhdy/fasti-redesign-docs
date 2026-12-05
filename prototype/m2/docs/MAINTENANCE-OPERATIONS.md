@@ -72,6 +72,29 @@ fasti-maintenancectl stop   --memory-file /var/lib/fasti/memory.txt
 
 `fasti-maintenancectl start` 暴露健康超时、退避上下限、崩溃循环阈值和重启窗口；完整参数可直接传给 `fasti-maintenance-supervisor`。
 
+### 4.1 Runtime 验收工位参数（M45.3）
+
+上表是 **L5 维护子系统监督器**的参数。`fasti-autonomy` 是 Runtime 的验收工位，参数面完全不同；下表是 `AutonomyConfig` 的全部 16 个字段。**未暴露为命令行的字段不可配置**，修改须改代码并按 M39.6 重新复核资源上界（`bound_*` 会随之变化）。
+
+| 字段 | CLI | 默认值 | 说明与影响 |
+| --- | --- | --- | --- |
+| `state_dir` | `--state-dir` | **必填，无默认值** | 三状态文件目录。缺省即报错退出：库内默认值 `fasti-autonomy-state` 是相对路径，会把持久状态写进当前工作目录并破坏单写者纪律 |
+| `duration` | `--duration-sec` | 1800 s | 墙钟/逻辑时长；与 `--ticks` 互斥（给 `--ticks` 时按精确 tick 跑、不睡眠） |
+| `tick_interval` | `--tick-ms` | 100 ms | 逻辑 tick 间隔；唯一校验是必须 > 0 |
+| `restart_interval` | `--restart-sec` / `--restart-ms` | 300 s | **进程内模拟重启**间隔（按 tick 折算），不是进程崩溃恢复；0 表示关闭 |
+| `decision_interval` | `--decision-ms` | 1000 ms | 决策节拍 |
+| `goal_cooldown` | `--goal-cooldown-sec` / `--goal-cooldown-ms` | 45 s | 目标最小间隔 |
+| `progress_interval` | `--progress-sec` | 60 s | 进展打印间隔 |
+| `seed` | 不可配置 | 42 | 确定性种子，参与 trace hash |
+| `bus_capacity` | 不可配置 | 256 | 总线与输出队列容量上界（`bound_queue_len` / `bound_output_len`） |
+| `audit_capacity` | 不可配置 | 8192 | 审计环容量上界（`bound_audit_len`） |
+| `memory_capacity` | 不可配置 | 4096 | 热记忆容量上界（`bound_memory_len`） |
+| `require_completion` | 不可配置 | true | 验收要求目标完成 |
+| `liveness_window_ticks` | 不可配置 | `DEFAULT_LIVENESS_WINDOW_TICKS` | 活性窗口 |
+| `max_allowed_progress_gap_ticks` | 不可配置 | `DEFAULT_MAX_PROGRESS_GAP_TICKS` | 最大允许无进展 gap（进 `passed`） |
+
+配置留痕：报告 JSON 末尾的 `config` 对象回显本次实际生效的全部字段；`scripts/ci-smoke.sh` 显式复核并打印 `CI_SMOKE_MANIFEST`（命令行 + 报告 SHA-256 + trace hash + config），`scripts/soak.sh` 复核 `config` 与 `SOAK_*` 环境一致并写入 manifest。精确 tick 数（`--ticks`）与 bench 的 `--iterations` 不属于 `AutonomyConfig`，由命令行留痕。
+
 ## 5. 状态与事件
 
 状态 JSON 主要字段：

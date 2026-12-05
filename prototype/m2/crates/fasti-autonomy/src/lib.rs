@@ -99,6 +99,62 @@ impl AutonomyConfig {
     }
 }
 
+/// M45.3：本次运行实际生效的配置快照，供报告与 manifest 直接核对。
+/// 不含 `--ticks`（精确 tick 模式由调用方命令行记录）与 bench 的 `--iterations`。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AutonomyConfigEcho {
+    pub state_dir: String,
+    pub duration_ms: u64,
+    pub tick_ms: u64,
+    pub restart_ms: u64,
+    pub decision_ms: u64,
+    pub goal_cooldown_ms: u64,
+    pub progress_ms: u64,
+    pub seed: u64,
+    pub bus_capacity: usize,
+    pub audit_capacity: usize,
+    pub memory_capacity: usize,
+    pub require_completion: bool,
+    pub liveness_window_ticks: u64,
+    pub max_allowed_progress_gap_ticks: u64,
+}
+
+impl AutonomyConfigEcho {
+    pub fn from_config(config: &AutonomyConfig) -> Self {
+        Self {
+            state_dir: config.state_dir.display().to_string(),
+            duration_ms: config.duration.as_millis() as u64,
+            tick_ms: config.tick_interval.as_millis() as u64,
+            restart_ms: config.restart_interval.as_millis() as u64,
+            decision_ms: config.decision_interval.as_millis() as u64,
+            goal_cooldown_ms: config.goal_cooldown.as_millis() as u64,
+            progress_ms: config.progress_interval.as_millis() as u64,
+            seed: config.seed,
+            bus_capacity: config.bus_capacity,
+            audit_capacity: config.audit_capacity,
+            memory_capacity: config.memory_capacity,
+            require_completion: config.require_completion,
+            liveness_window_ticks: config.liveness_window_ticks,
+            max_allowed_progress_gap_ticks: config.max_allowed_progress_gap_ticks,
+        }
+    }
+}
+
+fn json_escape(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '"' => escaped.push_str("\\\""),
+            '\\' => escaped.push_str("\\\\"),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AutonomyReport {
     pub ticks: u64,
@@ -180,6 +236,8 @@ pub struct AutonomyReport {
     pub identity_scope_reason_union: u32,
     pub final_zones: Option<[u16; 4]>,
     pub passed: bool,
+    /// M45.3：本次运行实际生效的配置快照。
+    pub config: AutonomyConfigEcho,
 }
 
 impl AutonomyReport {
@@ -212,7 +270,12 @@ impl AutonomyReport {
                 "\"other_recovery_reason_union\":{},",
                 "\"identity_scope_boundaries\":{},\"identity_scope_jumps\":{},",
                 "\"identity_scope_reason_union\":{},",
-                "\"final_zones\":{},\"passed\":{}}}"
+                "\"final_zones\":{},\"passed\":{},",
+                "\"config\":{{\"state_dir\":\"{}\",\"duration_ms\":{},\"tick_ms\":{},",
+                "\"restart_ms\":{},\"decision_ms\":{},\"goal_cooldown_ms\":{},\"progress_ms\":{},",
+                "\"seed\":{},\"bus_capacity\":{},\"audit_capacity\":{},\"memory_capacity\":{},",
+                "\"require_completion\":{},\"liveness_window_ticks\":{},",
+                "\"max_allowed_progress_gap_ticks\":{}}}}}"
             ),
             self.ticks,
             self.restarts,
@@ -283,6 +346,20 @@ impl AutonomyReport {
                 .map(|zones| format!("[{},{},{},{}]", zones[0], zones[1], zones[2], zones[3]))
                 .unwrap_or_else(|| "null".to_string()),
             self.passed,
+            json_escape(&self.config.state_dir),
+            self.config.duration_ms,
+            self.config.tick_ms,
+            self.config.restart_ms,
+            self.config.decision_ms,
+            self.config.goal_cooldown_ms,
+            self.config.progress_ms,
+            self.config.seed,
+            self.config.bus_capacity,
+            self.config.audit_capacity,
+            self.config.memory_capacity,
+            self.config.require_completion,
+            self.config.liveness_window_ticks,
+            self.config.max_allowed_progress_gap_ticks,
         )
     }
 }
@@ -893,6 +970,7 @@ impl AutonomyDriver {
                 .sandbox()
                 .map(|sandbox| sandbox.zones().map(|zone| zone.level_bp)),
             passed: false,
+            config: AutonomyConfigEcho::from_config(&self.config),
         };
         report.passed = report.lost_goals == 0
             && report.duplicate_completions == 0

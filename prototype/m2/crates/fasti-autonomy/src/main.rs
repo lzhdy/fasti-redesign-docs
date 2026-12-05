@@ -10,7 +10,7 @@ fn usage() {
         "fasti-autonomy\n\n\
          Usage:\n  fasti-autonomy [soak|bench] [options]\n\n\
          Soak options:\n\
-         --state-dir PATH          durable store directory\n         --duration-sec N         wall-clock/logical duration (default 1800)\n         --tick-ms N              logical tick interval (default 100)\n         --restart-sec N          restart interval; 0 disables (default 300)\n         --decision-ms N          decision cadence (default 1000)\n         --goal-cooldown-sec N    minimum goal spacing (default 45)\n         --progress-sec N         progress print interval (default 60)\n         --ticks N                exact deterministic tick count, no sleeping\n\n\
+         --state-dir PATH          durable store directory (required)\n         --duration-sec N         wall-clock/logical duration (default 1800)\n         --tick-ms N              logical tick interval (default 100)\n         --restart-sec N          restart interval; 0 disables (default 300)\n         --decision-ms N          decision cadence (default 1000)\n         --goal-cooldown-sec N    minimum goal spacing (default 45)\n         --progress-sec N         progress print interval (default 60)\n         --ticks N                exact deterministic tick count, no sleeping\n\n\
          Bench options:\n\
          --iterations N            samples per benchmark (default 20000)\n"
     );
@@ -46,12 +46,16 @@ fn real_main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
     let mut command = "soak".to_string();
     let mut config = AutonomyConfig::default();
+    let mut state_dir_set = false;
     let mut exact_ticks = None;
     let mut iterations = 20_000usize;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "soak" | "bench" => command = arg,
-            "--state-dir" => config.state_dir = PathBuf::from(value::<String>(&mut args, &arg)?),
+            "--state-dir" => {
+                config.state_dir = PathBuf::from(value::<String>(&mut args, &arg)?);
+                state_dir_set = true;
+            }
             "--duration-sec" => config.duration = Duration::from_secs(value(&mut args, &arg)?),
             "--tick-ms" => config.tick_interval = Duration::from_millis(value(&mut args, &arg)?),
             "--restart-sec" => {
@@ -84,6 +88,12 @@ fn real_main() -> Result<(), Box<dyn Error>> {
 
     if config.tick_interval.is_zero() {
         return Err("--tick-ms must be greater than zero".into());
+    }
+    if !state_dir_set {
+        return Err(
+            "--state-dir is required: the default relative path would write durable state into              the current working directory and break the single-writer deployment rule"
+                .into(),
+        );
     }
     match command.as_str() {
         "soak" => {
