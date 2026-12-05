@@ -226,3 +226,47 @@ M39 未成立事项的登记与口径（schema 版本号只检测不改格式、
 - Memory V1 无头 legacy 行会被判为 `unrecognized`（退出码 `2`）：无 header 时无法在只读前提下区分「V1 legacy」与「损坏」，按 fail-closed 交人工确认，不做自动判定。
 - 不做：不加网络端点、不修复、不迁移、不压缩、不做跨文件水位、不进 `ci-smoke`（ci-smoke 已有真实运行产物与 `CI_SMOKE_MANIFEST`）。
 - 落地：`crates/fasti-autonomy/src/status.rs`（纯函数 + 薄 IO，7 项单测）、`lib.rs`（`pub mod status` + `STATUS_STATE_FILES` + `json_escape` 提升为 `pub(crate)`）、`main.rs`（`status` 子命令、`--report`、`real_main` 返回 `u8` 并经 `ExitCode::from` 退出）、手册 §18。
+
+### 10.3 M45.5 备份与恢复 SOP + 恢复演练脚本
+
+**拍板（自主）**：SOP + 独立演练脚本，**只检测不修复**；演练只在临时副本上做，源状态目录只读。
+
+- 脚本 `scripts/backup-drill.sh`：备份 + `MANIFEST.txt`（sha256 / 字节数 / header 前 80 字符）→ 在副本上制造撕裂尾行 → `status` 必须退出 `1` 且报 `incomplete final line` → 从备份恢复 → `status` 必须退出 `0` → 逐文件 sha256 与 manifest 一致 →（`--ticks > 0`）连续两次真实运行都必须能加载。源目录只读；`--work-dir` 不得等于或位于源目录内（脚本拒绝）。不进 `ci-smoke` / `ci.yml`。
+- 演练**发现真实缺陷**（本轮最重要产出）：真实进程重启后逻辑时钟从 0 重新开始，同 key 的后续观测时间小于既有 `created_at_ns` 时，写路径产出 `created_at_ns > updated_at_ns` 的条目；下一次加载 `validate_entry` 判 `CorruptedSnapshot` → `restore_learning()` 返回 `Corrupted`，**状态不可恢复**。实测：180 秒 realtime 状态目录 + 一次 `--ticks 20` 运行后，第二次运行即 `autonomy I/O error: restore learning: Corrupted`（`--ticks 1` / 无重启时正常，证明是跨会话时间回退触发）。
+- **修复（自主拍板，纳入 M45.5）**：账本侧 `Entry::apply_with_rate` 与存储侧重放 `apply_update` 同口径，`updated_at_ns = max(既有高水位, 本次观测时间)`；行内 `time_ns` 保持原值（审计与跨文件水位仍按原始观测时间）。理由：与 M45.2「任何 `write()` 产出的记录 `restore()` 一定接受」同向——写路径不得产出自己的读路径拒绝的状态；且在单调场景下取值不变（无 trace hash 漂移、既有测试全绿），只在回退场景生效。
+- 新增两条回归测试：`learning::tests::regressed_feedback_time_keeps_entry_time_monotonic`、`learning_store::tests::regressed_clock_updates_stay_restorable`。演练脚本的「连续两次运行都必须能加载」即该修复的端到端守卫。
+- 遗留（只登记不修）：① 已被旧版本写坏的 E 行形态文件仍不可恢复，须用备份恢复；② 时间回退使 `cross_file` 按 `time_ns` 的水位比对出现偏差，跨进程重启后首次水位检测需人工复核；③ 逻辑时钟跨进程不连续本身未修（不引入持久时钟），M46 真实部署形态确定前再评估。
+- 落地：`scripts/backup-drill.sh`、手册 §19、`learning.rs` / `learning_store.rs` 修复与测试。
+
+### 10.4 M45.6 磁盘与权限故障注入 + 压缩失败路径实测
+
+**拍板（自主）**：独立脚本 `scripts/fault-injection.sh`，不进 `ci-smoke`、不进 `ci.yml`、不改既有断言；只在 `--work-dir` 内自建状态目录，不接受外部状态目录参数（不会写生产目录）。
+
+- 四个场景与本轮实测：
+  1. `readonly-dir-compaction`（目录 `chmod 500`）：`exit=1`、`max_compaction_failures=1`、`max_learning_journal_lines=2302`、`store_faults=8048`、`status exit=1` —— **压缩失败路径首次被真实触发**（此前 1800 秒 soak journal 峰值 866 < 1024，从未触发）。
+  2. `readonly-file`（`learning.fasti` `chmod 444`）：`exit=1`、`learning_store_failures=301`。
+  3. `state-dir-is-a-file`：`exit=1`、诊断 `autonomy I/O error: File exists (os error 17)`、不崩溃。
+  4. `torn-tail-status-only`（截断末字节）：`status exit=1` 且报 `incomplete final line`；**不跑 Runtime**，以免触发 `open()` 的截断修复路径，保持「只检测不修复」边界。
+- 口径确认：压缩失败不回滚本次追加、只累加计数并保留高水位；journal 达 4096 硬上界后拒绝追加（fail-closed）。故障注入只证明「故障被计数、进程不崩溃、状态可检测」，不构成任何门槛或人格判据。
+- 不做：真实磁盘写满、网络故障（零网络）、内存压力与 CPU 抖动（OS 限额归 M45.7）。
+- 落地：`scripts/fault-injection.sh`、手册 §20。
+
+### 10.5 M45.7 日志/产物保留与 OS 层资源限额
+
+**拍板（自主）**：轮转与限额全部交 OS，**不改代码**；OS 限额只做兜底，判据仍是报告自描述的 `bound_*` 与 `passed`。
+
+- systemd 两个样例（`deploy/systemd/fasti-maintenance-{internal,external}.service`）补 `StandardOutput=journal` / `StandardError=journal`（标准流交 journald）与 `MemoryMax=256M` / `CPUQuota=200%`。取值依据：M19 10 分钟 soak 实测峰值 supervisor RSS 640 KB、worker RSS 512 KB（手册 §8），256M 约 400 倍余量，只作「跑飞即杀」兜底，**不作为资源上界证明**。
+- 内置监督器日志文件 `<memory-file>.supervisor.log` 用 `deploy/logrotate/fasti-maintenance`（`daily` / `rotate 14` / `copytruncate`）。用 `copytruncate` 是因为监督器长期持有句柄且不支持 reopen；代价是复制与截断之间可能丢行，因此该文件**只用于运维留存，不是审计证据**（审计证据以报告 JSON、manifest 与 journal 为准）。
+- 产物保留：`release-gate.yml` 的 `retention-days: 30` 已核实；soak 产物目录的规则是**失败现场必须保留**（`passed=false` 或脚本非零退出时保留 `state-*` 与全部报告，直到人工复核），成功产物可按 30 天清理（给出 `find` 建议命令，标注为建议、非脚本、非判据）。
+- 不做：代码内轮转、日志远程上报、指标面板、cgroup v2 精细配额。保留期与限额取值都是样例，不构成判据。
+- 落地：两个 systemd unit、`deploy/logrotate/fasti-maintenance`、手册 §21。
+
+### 10.6 M45.8 M39 遗留登记、文档矩阵与 Git/CI 收口
+
+**拍板（自主）**：遗留只登记不修；手册与脚本口径按实读结果对齐，不扩 CI 门禁。
+
+- M39 遗留登记（手册 §22.1）：① schema 版本号字段只做只读检测（`status` 报 `ok` / `legacy` / `unrecognized`），不改格式、不做迁移；② 撕裂尾行构造方式统一为「截断末字节」（`open()` 会截断修复属写操作，`status` 只检测）；③ **静态扫描的动态拼接缺口**——`m39_boundary_tests.rs` 只统计引号内 `.fasti` 字面量，`format!` 占位符不计入具体名集合，故动态拼接出的第四个状态文件名不会被发现，登记为已知缺口、需人工审查；④ CI wall-clock 分层现状已核实（`ci.yml` 短门禁 / `release-gate.yml` 90 分钟全量），分层未最终拍板；⑤ 关系对照脚本不进任何 CI、入口无只读守卫。
+- 手册 §7 与 `scripts/verify.sh` 实读对齐：CI 内只跑 `maintenance_resilience.py self-test`，其余 6 条为按需运行；**不扩 `verify.sh`**（会改既有门禁口径与 wall-clock）。
+- 文档矩阵回写：总纲升 **v0.54**（新增本轮补注、门槛证据段追加 M45 句、变更记录新增 v0.54 行、条款索引标题同步）、组件注册表同步 v0.54、路线图 M45 段补收口状态、手册新增 §18–§22。
+- 门槛口径不变：门槛 7 仍为部分成立，门槛 8 仍无任何结论；组件计数维持 3 ✅ / 6 🟡 / 0 ❌ / 1 🔌。
+- Git/CI 收口：本轮剩余改动按「代码与脚本」「文档与部署样例」两次提交推送，远端 CI 全部核验 success 后写交接件。

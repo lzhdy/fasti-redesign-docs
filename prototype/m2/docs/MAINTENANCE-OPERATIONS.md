@@ -160,6 +160,8 @@ python3 scripts/maintenance_resilience.py log-growth --batches 3000 --batch-size
 python3 scripts/maintenance_resilience.py soak --seconds 600 --interval 0.05 --batch-size 8 --kill-every 30
 ```
 
+M45.8 口径对齐（已核实 `scripts/verify.sh`）：CI 内实际只执行 `python3 scripts/maintenance_resilience.py self-test`；上面其余 6 条（`sigkill` / `fault-drills` / `recovery-bench` / `ipc-bench` / `log-growth` / `soak`）为**按需运行**，不进任何 CI 工作流。本轮不扩 `verify.sh` 门禁（会改既有门禁口径与 wall-clock）。
+
 ## 8. 资源与日志
 
 M19 10 分钟 soak（80,104 个任务、17 次真实 SIGKILL）实测：
@@ -514,3 +516,164 @@ cargo run -q -p fasti-autonomy -- status \
 - status 不做跨文件事务一致性判定；不做水位漂移趋势；不产出历史基线对比。
 - status 的 `report` 回显只覆盖固定键子集，不是完整报告替代品；完整判据以报告 JSON 与 `bound_*` 为准（§16.1）。
 - status 不进 `ci-smoke`（ci-smoke 用真实运行产物，已由报告与 `CI_SMOKE_MANIFEST` 覆盖）；本轮只做本地实跑验证。
+
+## 19. M45.5 备份与恢复 SOP
+
+### 19.1 前置：单写者与只读体检
+
+1. 停止全部写者：`fasti-autonomy`、`fasti-maintenance`、对应 systemd unit。**任何写者存活时不得备份或恢复**（单写者纪律，§15.1）。
+2. 跑一次只读体检并留档：
+   ```bash
+   cargo run -q -p fasti-autonomy -- status --state-dir /var/lib/fasti/state \
+     --report /var/lib/fasti/last-report.json | tee status-before.json
+   ```
+3. `status` 退出码 `2`（损坏/不可读）时**不要备份**：先按 §19.3 用既有备份恢复，或按 §19.5 判定是否为已知的时间不变量破坏。
+
+### 19.2 备份步骤
+
+1. 确认无写者（`pgrep -f fasti-autonomy`、`systemctl status`）。
+2. 记录 `status-before.json` 与上一份报告的 `sha256sum`。
+3. 复制三个状态文件到 `<backup-root>/<UTC 时间戳>/`，逐文件写 `MANIFEST.txt`（文件名 / sha256 / 字节数 / 首行 header 前 80 字符）。备份目录**不得**位于状态目录内。
+4. 备份后复核：再跑一次 `status`，退出码与 `attention[]` 应与备份前一致。
+5. 保留期与产物留存见 §21。
+
+### 19.3 恢复步骤
+
+1. 停止写者；跑 `status` 记录当前（损坏）状态并留档，不要覆盖证据。
+2. 把现有三个文件 `mv` 到 `<state-dir>.broken-<UTC 时间戳>/`（**不要删除**）。
+3. 从备份复制三个文件回状态目录。
+4. `status` 复核：退出码应为 `0`。若仍为 `1` / `2`，说明备份本身有问题，换更早的备份。
+5. 连续跑两次短运行，两次都必须能加载状态：
+   ```bash
+   cargo run -q -p fasti-autonomy -- --ticks 200 --tick-ms 20 --restart-ms 140 \
+     --decision-ms 40 --goal-cooldown-ms 500 --progress-sec 3600 \
+     --state-dir /var/lib/fasti/state
+   ```
+   任一次出现 `restore memory|goals|learning` 或 `open ... store` 错误即视为恢复失败。
+6. 两次都通过后，才恢复服务。
+
+### 19.4 恢复演练脚本
+
+```bash
+bash scripts/backup-drill.sh \
+  --source-state-dir /var/lib/fasti/state \
+  --work-dir /tmp/fasti-drill \
+  --ticks 200
+```
+
+- 源目录**只读**；全部写入落在 `--work-dir` 内；`--work-dir` 不得等于或位于源目录内（脚本会拒绝）。
+- 流程：备份 + manifest → 在副本上制造撕裂尾行 → `status` 必须退出 `1` 且报 `incomplete final line` → 从备份恢复 → `status` 必须退出 `0` → 逐文件 sha256 与 manifest 一致 → （`--ticks > 0` 时）连续两次真实运行都必须能加载。
+- 输出 `BACKUP_DRILL: passed=true ...`；退出码 `0` 通过 / `1` 失败。
+- **只检测不修复**：脚本只做复制，不调用任何自动修复或迁移路径。
+- 按拍板不进 `ci-smoke` / `ci.yml`（§20.1）。
+
+### 19.5 M45.5 缺陷修复：条目时间单调（跨进程恢复）
+
+- **现象（已实测）**：真实进程重启后逻辑时钟从 0 重新开始；当同 key 的后续观测时间小于既有 `created_at_ns` 时，写路径会产出 `created_at_ns > updated_at_ns` 的条目；下一次加载时 `validate_entry` 判 `CorruptedSnapshot`，`restore_learning()` 返回 `Corrupted`，状态**不可恢复**。实测：180 秒 realtime 状态目录 + 一次 `--ticks 20` 运行后，第二次运行即 `autonomy I/O error: restore learning: Corrupted`。
+- **修复**：账本侧（`learning.rs` 的 `Entry::apply_with_rate`）与存储侧重放（`learning_store.rs` 的 `apply_update`）同口径，`updated_at_ns = max(既有高水位, 本次观测时间)`。行内 `time_ns` **保持原值**，审计与跨文件水位仍按原始观测时间比对。
+- **影响面**：单调场景下取值不变（无 trace hash 漂移、既有测试全绿）；仅时间回退场景改变。新增两条回归测试（账本侧、存储侧）。
+- **遗留（只登记不修）**：
+  - 已被旧版本写坏的**条目镜像（E 行）形态**文件仍不可恢复，须按 §19.3 用备份恢复。
+  - 时间回退会让 `cross_file` 按 `time_ns` 的水位比对出现偏差；跨进程重启后的首次水位检测结果需人工复核。
+  - 逻辑时钟跨进程不连续本身未修（不引入持久时钟）；M46 真实部署形态确定前需再评估。
+
+### 19.6 未成立项（不得在后续文档中升格）
+
+- 不做自动修复、自动迁移、增量备份、远程备份、备份加密与权限分级。
+- 不承诺任何 RPO / RTO 数值；本节只保证「有可执行步骤、可校验证据、明确退出码」。
+
+## 20. M45.6 磁盘与权限故障注入与压缩失败路径实测
+
+### 20.1 脚本与口径
+
+```bash
+bash scripts/fault-injection.sh [--work-dir PATH] [--ticks N] [--clean]
+```
+
+- **独立脚本**：不进 `ci-smoke`、不进 `ci.yml`、不改既有断言（工单 §3.7）。
+- 只在 `--work-dir` 内自建状态目录并注入故障；**不接受任何外部状态目录参数**，因此不会写生产状态目录。默认保留现场供审计，`--clean` 清理。
+- 输出 `FAULT_INJECTION_SCENARIO: ...` 逐场景行与 `FAULT_INJECTION: passed=true scenarios=4/4`；退出码 `0` / `1`。
+
+### 20.2 四个场景与本轮实测读数
+
+| 场景 | 注入方式 | 期望 | 本轮实测 |
+| --- | --- | --- | --- |
+| `readonly-dir-compaction` | 状态目录 `chmod 500`（append 仍可写，压缩的临时文件 + rename 不可用） | 不崩溃、`passed=false`、`max_compaction_failures > 0`、journal > 1024、至少一个 store fault | `exit=1`、`compaction_failures=1`、`journal_lines=2302`、`store_faults=8048`、`status exit=1` |
+| `readonly-file` | `learning.fasti` `chmod 444`（目录可写） | 不崩溃、`passed=false`、`learning_store_failures > 0` | `exit=1`、`learning_store_failures=301` |
+| `state-dir-is-a-file` | 状态目录路径是普通文件 | 明确错误退出（`exit 1`）、stderr 有诊断、不崩溃 | `exit=1`、`autonomy I/O error: File exists (os error 17)` |
+| `torn-tail-status-only` | 截断 `learning.fasti` 末字节 | `status` 退出 `1` 且报 `incomplete final line`；**不跑 Runtime**（避免触发 `open()` 的截断修复） | `status exit=1` |
+
+### 20.3 压缩失败路径口径
+
+- 压缩失败**不回滚本次追加**（回滚会让重试重复写 `U` 行导致回放 `Corrupted`），只累加失败计数、保留高水位、下次追加再试（§16）。
+- journal 达到 `4096` 硬上界后拒绝新追加（fail-closed，不静默丢弃）。
+- 本轮**首次真实触发**该路径：此前 1800 秒 soak 的 journal 峰值 866 < 1024，压缩失败路径从未被实测。
+
+### 20.4 未成立项（不得在后续文档中升格）
+
+- 不做真实磁盘写满、不注入网络故障（零网络）、不注入内存压力与 CPU 抖动（OS 限额见 §21）。
+- 故障注入结果只证明「故障被计数、进程不崩溃、状态可检测」，不构成任何门槛、人格或自我意识判据。
+
+## 21. M45.7 日志/产物保留与 OS 层资源限额
+
+### 21.1 日志来源与轮转口径
+
+| 来源 | 落地位置 | 轮转 / 保留 | 口径 |
+| --- | --- | --- | --- |
+| worker / 监督器标准流 | systemd journal（unit 已设 `StandardOutput=journal`、`StandardError=journal`） | journald 负责（建议 `SystemMaxUse=` / `MaxRetentionSec=`，样例值非判据） | 审计证据来源之一 |
+| 内置监督器日志文件 | `<memory-file>.supervisor.log` | `deploy/logrotate/fasti-maintenance`（`daily` / `rotate 14` / `copytruncate`） | 只用于运维留存，**不是审计证据**（`copytruncate` 可能丢行） |
+| autonomy 报告 / manifest | `SOAK_ARTIFACT_DIR`、`CI_SMOKE_MANIFEST` | 见 §21.2 | 审计证据来源 |
+
+- 本轮**不改代码**支持日志 reopen 或内部轮转（工单 §3.8）：轮转全部交 OS（journald / logrotate）。
+- 监督器长期持有日志句柄且不支持 reopen，因此只能用 `copytruncate`；复制与截断之间写入的行可能丢失，故该文件不作为审计证据。
+- 保留期数值（14 天等）是样例，不是判据。
+
+### 21.2 产物保留
+
+- Release Gate artifact：`.github/workflows/release-gate.yml` 已设 `retention-days: 30`（已核实）。
+- soak 产物目录（`SOAK_ARTIFACT_DIR`）：
+  - **失败现场必须保留**：`passed=false` 或脚本非零退出时，保留 `state-*` 与全部报告 JSON，直到人工复核完成。
+  - 成功产物可按 30 天清理，运维建议命令（**建议，非脚本、非判据**）：
+    ```bash
+    find /var/lib/fasti/soak -maxdepth 1 -type d -name 'soak-*' -mtime +30 -print
+    ```
+    清理前先确认目录内没有 `passed=false` 的报告。
+- 备份产物保留见 §19.2；备份目录不得位于状态目录内。
+
+### 21.3 OS 层资源限额（兜底，不是判据）
+
+- systemd 样例（`deploy/systemd/fasti-maintenance-{internal,external}.service`）已补：
+  ```ini
+  MemoryMax=256M
+  CPUQuota=200%
+  ```
+  依据：M19 10 分钟 soak 实测峰值 supervisor RSS 640 KB、worker RSS 512 KB（§8）；256M 约 400 倍余量，只作「跑飞即杀」兜底。
+- 脚本场景可用 `ulimit -v` / `ulimit -f` 做同类兜底。
+- **兜底不是判据**：判据仍是报告自描述的 `bound_*`（`bound_rss_kb=65536`、`bound_state_bytes=4194304`、`bound_learning_journal_lines=1024`）与 `passed`（§16.1）。触发 OS 限额属于事故，不算「通过」。
+
+### 21.4 未成立项（不得在后续文档中升格）
+
+- 不做代码内日志轮转、不做日志远程上报、不做指标面板、不做 cgroup v2 精细配额。
+- 保留期数值与 `MemoryMax` / `CPUQuota` 取值都是样例，不构成资源上界证明，也不构成任何门槛判据。
+
+## 22. M45.8 M39 遗留登记与文档矩阵
+
+### 22.1 M39 遗留（只登记，不在本轮修）
+
+| 项 | 现状（已核实） | 本轮处置 |
+| --- | --- | --- |
+| schema 版本号字段 | Memory header 形如 `FASTI-MEMORY-V4,{last_task_id},{schema_version},{next_provenance_seq}`；V2/V3 为 legacy，V1 无头 | **只读检测**：`status` 报 `ok` / `legacy` / `unrecognized`（§18.3）；不改格式、不做迁移 |
+| 撕裂尾行构造方式 | 演练与故障注入统一用「截断末字节」 | 记录在 §19.4、§20.2；`open()` 会截断修复（写操作），`status` 只检测不修复 |
+| 静态扫描的动态拼接缺口 | `m39_boundary_tests.rs` 只统计引号内 `.fasti` 字面量；`format!` 占位符（含 `{`）不计入具体名集合 | **登记为已知缺口**：动态拼接出的第四个状态文件名不会被该测试发现，需人工审查；本轮不修 |
+| CI wall-clock 分层 | `ci.yml`（push+PR）只跑确定性短门禁；`release-gate.yml`（`workflow_dispatch` + `cron 0 18 * * *`，timeout 90 min）跑 `verify.sh` + `soak.sh` | 分层现状已核实；wall-clock 门禁分层**未最终拍板**（M44.1 已做 p99 抖动硬化），登记 |
+| 关系对照脚本只读守卫 | 对照脚本不进任何 CI 工作流；入口无只读守卫（要求状态目录须已存在） | 登记，不修 |
+
+### 22.2 手册与脚本口径对齐
+
+- §7 已按 `scripts/verify.sh` 实读结果对齐：CI 内只跑 `maintenance_resilience.py self-test`，其余 6 条为按需运行。
+- 本轮新增脚本（`backup-drill.sh`、`fault-injection.sh`）与新子命令（`status`）**均不进 CI 主门禁**（工单 §3.7）。
+
+### 22.3 未成立项（不得在后续文档中升格）
+
+- M45 只证明运维侧「有可执行恢复步骤、可校验证据、明确退出码」，不证明可用性、SLA、持久性或任何门槛。
+- 门槛口径不变：门槛 7 仍为部分成立，门槛 8 仍无任何结论；组件计数不变。

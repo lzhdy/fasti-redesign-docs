@@ -1,0 +1,22 @@
+# M45.7：内置监督器日志轮转样例。
+#
+# 部署：sudo cp deploy/logrotate/fasti-maintenance /etc/logrotate.d/fasti-maintenance
+#
+# 口径（手册 §21.1）：
+# - 只覆盖内置监督器写出的 <memory-file>.supervisor.log；标准流已交 journald。
+# - 监督器长期持有该文件句柄且不支持 reopen，因此用 copytruncate；
+#   代价是「复制与截断之间写入的行可能丢失」，因此本样例只用于运维留存，
+#   不作为审计证据来源——审计证据以报告 JSON、manifest 与 journal 为准。
+# - 保留期 14 天是样例值，不是判据。
+# - 本轮不改代码支持 reopen / 内部轮转（工单 §3.8）。
+
+/var/lib/fasti/*.supervisor.log {
+    daily
+    rotate 14
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+    su fasti fasti
+}

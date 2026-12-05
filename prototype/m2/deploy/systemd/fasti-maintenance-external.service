@@ -16,6 +16,14 @@ RestartSec=1s
 KillMode=control-group
 TimeoutStopSec=15
 LimitNOFILE=65536
+# M45.7：标准流交 journald，由 journald 负责轮转与保留（手册 §21.1）。
+StandardOutput=journal
+StandardError=journal
+# M45.7：OS 层兜底限额——不是判据。判据仍是报告自描述的 bound_* 与 passed（手册 §16.1、§21.3）。
+# M19 10 分钟 soak 实测峰值：supervisor RSS 640 KB、worker RSS 512 KB（手册 §8）。
+# 此处取 256M（约 400 倍余量）作为「跑飞即杀」兜底，不作为资源上界证明。
+MemoryMax=256M
+CPUQuota=200%
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
