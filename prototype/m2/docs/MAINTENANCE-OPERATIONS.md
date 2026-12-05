@@ -987,3 +987,126 @@ bash scripts/adapter-drill.sh --release  # 发布构建
 - M48.5 只落地**两道闸**，不改变任何签发行为：**事件驱动签发、签发触发理由分布、窗口放宽均未落地**（依赖 `M48.4-PREMISES` §4.1 / §4.2 / §4.3）。
 - M48.5 **不解决**「L6 该问什么、该答什么」——请求侧全是计数器与 basis point、响应侧全是数字且 `content_token` 无语义空间约定，该问题登记于 `M48.4-PREMISES` §4.1。
 - 门槛口径不变：门槛 7 部分成立、门槛 8 无结论。M48.5 不证明任何模型能力、人格、自我意识或主观体验。
+
+## 30. M49 设备间迁移：导出 / 导入怎么用、为什么落脚本、拒绝码怎么读
+
+### 30.1 三条命令
+
+```bash
+cd prototype/m2
+
+# 导出：源目录只读，包目录必须已存在且完全为空
+python3 scripts/migrate.py export --state-dir <状态目录> --bundle-dir <包目录>
+
+# 导入：包目录已存在，目标目录必须已存在且目标侧 4 个白名单文件均不存在或零长度
+python3 scripts/migrate.py import --bundle-dir <包目录> --state-dir <目标目录>
+
+# 内部不变量自检（不需要文件系统）
+python3 scripts/migrate.py --self-test
+```
+
+| 退出码 | 含义 |
+| --- | --- |
+| 0 | 成功；stdout `MIGRATION: ok action=export files=N bytes=M absent=K` |
+| 1 | 被拒绝；stderr `MIGRATION: refused action=... code=<n> reason=<name>` |
+| 2 | 用法错误 |
+
+成功输出示例：`MIGRATION: ok action=export files=4 bytes=39 absent=0`
+被拒输出示例：`MIGRATION: refused action=import code=15 reason=target-not-empty`
+
+### 30.2 包里有 4 个文件，不是 3 个
+
+| 文件 | 为什么必须带 |
+| --- | --- |
+| `memory.fasti` | 记忆主存储（盘上版本当前写 4） |
+| `memory.fasti.tasks` | **记忆维护日志**，路径 = 记忆路径 + `.tasks`，存**已接受但尚未落盘**的维护任务。**它不在任何既有备份脚本或 SOP 里**（`scripts/backup-drill.sh` 的 `STATE_FILES` 只有三个 `.fasti`）——只导 `memory.fasti` 会**丢数据** |
+| `goals.fasti` | 目标账本。注意真实文件名是**复数**；单数 `goal.fasti` 只出现在测试夹具里 |
+| `learning.fasti` | 学习账本 |
+
+三个主存储都容忍文件缺失（缺了读成 `None`），所以缺文件不是错误：清单记 `0 0 cbf29ce484222325`（空串的 FNV-1a 64），导出报 `absent=K`，**导入时不会把空文件写出来**。
+
+### 30.3 为什么落 `scripts/` 而不是 Rust crate
+
+初版落在 `fasti-maintenance` crate，功能自测全绿、CLI 往返逐字节一致，但**全量门禁抓到 3 项 `m39_boundary_tests.rs` 失败**：
+
+- `state_file_names_appear_only_in_the_composition_root`：状态文件名**只能**被组合根 `crates/fasti-autonomy/src/lib.rs` 命名；
+- `no_concrete_fourth_state_file_name_exists_in_sources`：全仓 `crates/*/src` 的 `.fasti` 字面量集合必须**恰好**等于冻结集（`memory.fasti` / `goals.fasti` / `learning.fasti` + 三个 bench 同族名），`memory.fasti.tasks` 不在其中；
+- `file_writes_stay_inside_the_authorized_writers`：写文件 API 只允许出现在 7 个白名单文件里。
+
+迁移工具**必须**命名状态文件并写它们，因此不可能留在 `crates/*/src` 内而不削弱这条边界。该边界自己声明扫描范围是 `crates/*/src/**/*.rs`、其余交部署侧约束，且 `scripts/backup-drill.sh`（M45.5）已在这个层级复制状态文件。
+
+**改判落成 `scripts/migrate.py`。`m39_boundary_tests.rs` 一个字节未改——换落点是为了不侵蚀边界，不是绕过它。** 行为仍留在门禁内：`crates/fasti-maintenance/tests/m49_migration_tests.rs` 以子进程驱动脚本（tests 目录不在扫描范围内），12 项。
+
+### 30.4 为什么只做字节级、不解析行
+
+- 打开存储端口**可能写盘**（记忆存储会 `MaintenanceJournal::open` + `load()`，`resume_maintenance_batch` 会写）→ 导出必须只读；
+- 复制解析逻辑等于**第二套 parser**，必然与主实现漂移；
+- `status` 入口本就不可构造 Runtime / 不可打开存储端口（M45.4 冻结口径）。
+
+**诚实边界**：导入只保证「字节与清单一致 + 目标为空」，**不保证行可被当前 reader 解析**。后者由既有恢复 / 状态入口负责（M44.4 身份 scope 跳变检测、M44.5 恢复差异检测），不由迁移推出。
+
+### 30.5 清单长什么样
+
+纯文本、行序固定、无第三方依赖、**不记录任何时刻**（导出在进程外执行，没有逻辑 tick 可读；写墙钟会引入不可重放字段）→ 清单是内容的纯函数，同源导出两次**逐字节相同**。
+
+```
+fasti-migration-manifest 1
+file memory.fasti 16 2 e547de659c32917a
+file memory.fasti.tasks 8 2 9b130b0e0b2bf6b7
+file goals.fasti 4 1 56bbd370c45cdc49
+file learning.fasti 11 2 9b50e8620c44f453
+declare no-secrets
+declare no-audit-ring
+manifest-checksum b5b6c1c446321596
+```
+
+- 每行 `file <名> <字节数> <换行数> <fnv1a64>`；`lines` = `b"\n"` 计数；校验和 = 字节串的 FNV-1a 64（基 `0xCBF29CE484222325`、素数 `0x100000001B3`、掩码 `0xFFFFFFFFFFFFFFFF`）；
+- `manifest-checksum` 覆盖**它之前全部字节**；
+- 两条声明是固定字面量，导入时**必须存在**：密钥与审计环**不跨设备**（审计环易失、设备本地、非文件，其 id 与时间戳会与 M44.4 / M44.5 的检测打架；密钥只在宿主侧，到新设备重新注入）。
+
+### 30.6 导入纪律（先全量校验，全部通过才写）
+
+校验阶段**零写入**。任一步不过即拒绝并给出封闭原因码：
+
+| 码 | reason | 触发 |
+| --- | --- | --- |
+| 0 | `source-dir-missing` | 导出的源目录不存在 |
+| 1 | `bundle-dir-missing` | 包目录不存在 |
+| 2 | `bundle-not-empty` | 导出时包目录非空（**不覆盖**） |
+| 3 | `manifest-missing` | 包内无清单 |
+| 4 | `manifest-malformed` | 清单不可解析或行数不是恰好 8 |
+| 5 | `manifest-version-unsupported` | 版本不是 1 |
+| 6 | `manifest-checksum-mismatch` | 自校验和对不上 |
+| 7 | `declaration-missing` | 两条声明缺一或被改 |
+| 8 | `file-name-not-allowed` | 清单里的名字不在白名单 |
+| 9 | `file-missing` | 清单声明的文件在包内不存在 |
+| 10 | `file-bytes-mismatch` | 字节数对不上 |
+| 11 | `file-lines-mismatch` | 换行数对不上 |
+| 12 | `file-checksum-mismatch` | 内容校验和对不上 |
+| 13 | `unexpected-bundle-file` | 包内有清单与白名单之外的文件（防夹带） |
+| 14 | `target-dir-missing` | 目标目录不存在 |
+| 15 | `target-not-empty` | 目标侧白名单文件已存在且非零长度（**不覆盖**） |
+| 16 | `write-failed` | 写入阶段失败 |
+| 17 | `read-failed` | 读取阶段失败 |
+
+**原子性边界（诚实声明）**：写入顺序固定，但**跨文件不是事务**。中途失败返回 `write-failed` 并留下已写文件，**不回滚**——回滚等于静默修复。排障时按 `write-failed` 出现在哪个文件判断到哪一步，清空目标目录后重导即可。
+
+### 30.7 排障口径
+
+| 现象 | 读什么 | 怎么办 |
+| --- | --- | --- |
+| `code=2 bundle-not-empty` | 导出目标目录里已有东西 | 换空目录，或人工确认后清空 |
+| `code=6 manifest-checksum-mismatch` | 清单被改过（含**格式仍合法**的改，如改换行数） | 包已损坏，重新导出；不要手工「修」清单 |
+| `code=10/11/12` | 包内文件被改；`12` 是同长度篡改，只有校验和能抓 | 重新导出；不要用包内文件覆盖源 |
+| `code=13 unexpected-bundle-file` | 包被塞进了白名单外文件 | 删掉它；白名单封闭是有意的 |
+| `code=15 target-not-empty` | 目标已有状态文件 | **不要覆盖**：确认目标确实该被替换后，清空 4 个白名单文件再导（零长度文件可接受） |
+| `code=16 write-failed` | 权限 / 磁盘 | 目标可能留下**部分文件**（非事务、不回滚）；清空目标后重导 |
+| 导出报 `absent=K`（K>0） | 源侧缺文件 | 正常：三个主存储容忍缺失；但 `memory.fasti.tasks` 缺失意味着没有待落盘维护任务 |
+
+### 30.8 边界与门槛
+
+- 端口仍 10、placeholder 仍 `["SelfSocialPort", "ModelPort"]`、`fasti-core` 依赖仍为空、事件种类最大仍 55；
+- `trace_hash` / `trace_hash_v2` / `trace_hash_outbound` / `trace_hash_semantic` 四条链未漂移，矩阵 131 行 / 12 卷不变；
+- 门槛口径不变：门槛 7 仍为**部分成立**，门槛 8 **无任何结论**；组件计数 3 ✅ / 6 🟡 / 0 ❌ / 1 🔌（口径不同，不得换算）；
+- M49 只证明「导出 / 导入的字节一致性、清单自校验、拒绝路径零写入可判定」可引用、可审计、可重放、可回滚；**不**证明行可被当前 reader 解析，**不**证明跨设备后身份 / 关系 / 恢复检测不报差异，**不**证明任何模型能力、人格、自我意识或主观体验；
+- **遗留（未修）**：`scripts/backup-drill.sh` 的 `STATE_FILES` 仍漏 `memory.fasti.tasks`——本轮只新增迁移工具，不改既有脚本。

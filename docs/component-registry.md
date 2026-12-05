@@ -343,6 +343,20 @@ M44 长期关系可观测性收口：脑角色主计数仍为 3 ✅、6 🟡、0
 - **不变量**：`L6_OUTBOUND_PROTOCOL_VERSION` 仍为 1；请求帧 7 字段未增（无成本字段）；握手四判零改动；`l6_model.rs` 零改动；`L6ProposalEnvelope` 字段零改动；端口 10 / placeholder `["SelfSocialPort", "ModelPort"]`；`fasti-core` 依赖为空；默认 `tick()` 零改动。
 - **证据边界**：`m48_5_issuance_governance_tests.rs` 7 项只证明「并发声明只会收窄签发、上限拒绝的零副作用可判定、默认行为零漂移」；**不**证明任何签发节奏合理（事件驱动签发未落地），**不**解决「L6 该问什么、该答什么」（登记于 `M48.4-PREMISES-2026-12-05.md` §4.1），不证明真实宿主可用，不证明任何模型能力、人格、自我意识或主观体验。
 
+### 3.24 M49 设备间迁移：字节级导出导入与自校验清单（部署侧运维契约，不计入脑角色端口计数）
+
+- **性质**：部署侧运维契约，与 §3.20–§3.23 的跨切面协议契约同层但**不在 crate 内**；不新增端口（仍 10）、不新增 placeholder、不计入脑角色端口计数；**全部 crate 生产代码零改动**。
+- **落点**：`prototype/m2/scripts/migrate.py`（python3 标准库；导入白名单恰好 `__future__` / `argparse` / `os` / `sys`——无时钟、无网络、无子进程）。
+- **为什么不在 crate 里**：`m39_boundary_tests.rs` 冻结「状态文件名只能被组合根 `fasti-autonomy/src/lib.rs` 命名」「全仓 `.fasti` 字面量集合必须恰好等于冻结集」「写文件 API 只允许出现在 7 个白名单文件」。迁移必须命名并写状态文件，留在 `crates/*/src` 内必然削弱该边界；该边界自述扫描范围为 `crates/*/src/**/*.rs`、其余交部署侧约束，且 `scripts/backup-drill.sh`（M45.5）已有先例。**不改冻结测试**。
+- **封闭白名单（4 个文件）**：`memory.fasti` / `memory.fasti.tasks` / `goals.fasti` / `learning.fasti`。维护日志 `memory.fasti.tasks`（记忆路径 + `.tasks`）持有**已接受未落盘的维护任务**，且**不在任何既有备份脚本或 SOP 里**——只导 `memory.fasti` 会丢数据。
+- **只做字节级**：不打开存储端口（打开可能写盘，导出必须只读）、不构造运行时对象、不解析状态行（第二套 parser 必然漂移）。
+- **清单**（`migration-manifest.txt`）：纯文本、行序固定、无第三方依赖；1 行版本头 + 4 行 `file <名> <字节数> <换行数> <fnv1a64>` + 2 行声明（`declare no-secrets` / `declare no-audit-ring`）+ 1 行覆盖其前全部字节的自校验和。**不记录任何时刻** → 清单是内容的纯函数，同源导出两次逐字节相同。缺失文件记 `0 0 cbf29ce484222325` 且导入时不写。
+- **导入纪律**：先全量校验、全部通过才写，**校验阶段零写入**；不覆盖（目标任一白名单文件非空即 `target-not-empty`）、不合并、不静默修复、不回滚；包内除清单与白名单文件外不得有任何其它文件（防夹带）。
+- **18 个封闭拒绝原因码**：稠密、可 round-trip；`source-dir-missing`(0) / `bundle-dir-missing`(1) / `bundle-not-empty`(2) / `manifest-missing`(3) / `manifest-malformed`(4) / `manifest-version-unsupported`(5) / `manifest-checksum-mismatch`(6) / `declaration-missing`(7) / `file-name-not-allowed`(8) / `file-missing`(9) / `file-bytes-mismatch`(10) / `file-lines-mismatch`(11) / `file-checksum-mismatch`(12) / `unexpected-bundle-file`(13) / `target-dir-missing`(14) / `target-not-empty`(15) / `write-failed`(16) / `read-failed`(17)。
+- **密钥与审计环不带**：审计环易失、设备本地、非文件，其 id 与时间戳会与 M44.4 身份 scope 跳变检测、M44.5 恢复差异检测打架；密钥只在宿主侧，到新设备重新注入。两者以清单声明落盘，导入时必须存在。
+- **原子性边界（诚实声明）**：写入顺序固定，但**跨文件不是事务**；中途失败返回 `write-failed` 并留下已写文件，不做回滚。
+- **证据边界**：`m49_migration_tests.rs` 12 项只证明「字节一致性、清单自校验、拒绝路径零写入可判定」；**不**证明行可被当前 reader 解析，**不**证明跨设备后身份 / 关系 / 恢复检测不报差异，不证明任何模型能力、人格、自我意识或主观体验。
+
 ## 4. 第一版“最小个体”门槛状态
 
 正本门槛：`docs/architecture-design-spec.md:312-319`。本表只登记工程证据；门槛 8 是长期共处观察项，不由代码测试单独宣称完成。
