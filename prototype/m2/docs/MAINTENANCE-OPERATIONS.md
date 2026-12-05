@@ -778,16 +778,77 @@ bash scripts/adapter-drill.sh --release  # 发布构建
 
 ### 25.4 会话握手与请求 ID
 
-- `request_id = (session_nonce << 32) | 单调序号`；序号单调不复用。`session_nonce` 默认 0，**M48.2 必须由宿主握手提供**（`Runtime::set_l6_outbound_session_nonce`），否则两个宿主进程的请求 ID 会相撞。
+- `request_id = (session_nonce << 32) | 单调序号`；序号单调不复用。`session_nonce` 默认 0，**M48.2 已提供宿主握手**（`Runtime::begin_l6_outbound_session`，见 §26.2），裸 setter `Runtime::set_l6_outbound_session_nonce` 仅保留给测试与低层宿主；否则两个宿主进程的请求 ID 会相撞。
 - 排障时用 `Runtime::l6_outbound_terminal_disposition(request_id)` 查某个请求的结算处置（`Admitted` / `Expired`）；终态环只有 16 条，超出后旧记录被挤出，查不到即为「已被遗忘」，不是异常。
 
 ### 25.5 已知限制 `OPEN-M48-2A`（不要按故障处理）
 
 - 进程外响应必然比签发快照晚至少一个逻辑 tick，而快照指纹含 `captured_at_ns` 与 `RuntimeSnapshot.time_ns`，因此**任何进程外候选都无法通过 `promote_memory_proposal` 的快照新鲜度门**（实测 `SnapshotExpired`，状态文件零变化，信封保持 `Pending`）。
 - 这是 M48.1 的**已核实结论**，不是缺陷：M48.1 刻意不做「入场时刻重绑定」，因为那会把「模型看到的就是这个状态」降级为「入场时刻的状态」，并需要新增审计字段、触碰既有审计 payload 编码。
-- 「进程外候选如何获得可提升资格」是 M48.2 的前置设计决策（两个候选方案：入场时刻重绑定 + 双指纹审计，或把窗口收紧到同一逻辑处理窗口内的同步往返）。在 M48.2 拍板前，**不要**为了「让候选能提升」去改 `validate_memory_envelope` 或放宽快照门。
+- 「进程外候选如何获得可提升资格」是 M48.2 的前置设计决策（两个候选方案：入场时刻重绑定 + 双指纹审计，或把窗口收紧到同一逻辑处理窗口内的同步往返）。在 M48.2 拍板前，**不要**为了「让候选能提升」去改 `validate_memory_envelope` 或放宽快照门。**收口补记（2026-12-05）**：M48.2 已采纳「保留签发指纹 + 专用提升入口 + 双指纹审计」解掉本条，运维口径见 §26；同步入口对进程外信封仍一律拒绝，这是刻意的双入口隔离。
 
 ### 25.6 边界与门槛
 
 - 不新增端口（仍 10）、网络、异步、线程、SDK、第三方依赖、持久字段或第四个主状态文件；`.fasti` 行格式与既有审计 payload 编码未改；默认路径零改动，ci-smoke trace hash 不得漂移。
 - 门槛口径不变：门槛 7 仍为部分成立，门槛 8 仍无任何结论；M48.1 只证明进程外协议可引用、可审计、可重放、可回滚，不证明任何模型能力。
+
+## 26. M48.2 进程外候选可提升资格、会话握手与宿主健康运维口径
+
+### 26.1 当前状态：可提升资格已落地，真实模型仍未接入
+
+- M48.2 只补齐**协议面的三件事**：进程外候选的可提升资格、宿主会话握手、只读健康视图。**仍没有任何真实模型、HTTP、账号或密钥**；`fasti-autonomy` 的 driver 与 `status` 入口仍不接线进程外端口，默认 `tick()` 不触碰出站账本。
+- 因此本节运维动作只有两类：**确认默认路径出站计数全零**（同 §25.1），以及在确有调用方驱动 `tick_with_outbound_model` 时按 §26.2–§26.4 判读握手、健康与提升拒绝。
+
+### 26.2 会话握手（宿主必须走这条路）
+
+`Runtime::begin_l6_outbound_session(protocol_version, model_version, session_nonce) -> L6OutboundSessionOutcome`，判定顺序固定：
+
+| 码 | 结果 | 含义 | 运维动作 |
+| --- | --- | --- | --- |
+| 0 | `Accepted` | 已绑定 nonce 与期望模型版本 | 正常；此后签发请求 ID 高 32 位 = nonce，期望模型版本取握手值 |
+| 1 | `ProtocolUnsupported` | 帧协议版本与核心不一致 | 宿主与核心版本不匹配，必须对齐后再握 |
+| 2 | `NonceRejected` | nonce 为 0 | 宿主未提供会话标识，会导致跨进程 ID 相撞，必须修 |
+| 3 | `ModelVersionRejected` | 模型版本为 0 | 宿主未声明模型版本，无法做版本一致性判定 |
+| 4 | `SessionBusy` | 仍有未结算请求 | 等 pending 结清（过期或被回答）后再握，不要并发握手 |
+
+- 拒绝**只**加 `session_rejections`，不改 nonce、序号、待结算集合与终态环；`session_accepts` 与 `session_rejections` 是新增的两个只读计数。
+- **序号不重置**：请求 ID 永不复用，跨会话也不会相撞。
+- M48.1 的裸 setter `set_l6_outbound_session_nonce` 仍然保留（不破坏已交付 API），但它绕过全部握手规则；真实宿主（M48.3）**只能**走握手。
+
+### 26.3 宿主健康视图（只读派生，不要当成自动兜底）
+
+`Runtime::l6_outbound_host_health() -> L6OutboundHostHealth`，固定优先级六态：
+
+| 码 | 值 | 条件 | 判读 |
+| --- | --- | --- | --- |
+| 0 | `NeverIssued` | `issued_requests == 0 && submit_faults == 0` | 从未向任何宿主签发，也从未尝试提交 |
+| 1 | `Refusing` | `submit_faults > 0 && admitted_responses == 0` | 宿主拒绝接收请求；**可归因**，会驱动熔断 |
+| 2 | `Unresponsive` | `expired_requests > 0 && admitted_responses == 0` | 宿主过慢或已死；**不会**打开熔断器，必须靠告警 |
+| 3 | `Awaiting` | `pending_len() > 0 && admitted_responses == 0` | 有请求在途、尚无任何准入响应 |
+| 4 | `Degraded` | `content_faults > 0 \|\| expired_requests > 0 \|\| submit_faults > 0` | 有成功也有失败 |
+| 5 | `Healthy` | 其余 | 全部已签发请求都被正常回答 |
+
+- 健康视图**只读派生**：调用前后账本、统计与待结算集合零变化，**不驱动熔断、不改判定、不改签发**。它是判读工具，不是自动兜底，也不构成任何授权依据。
+- 实跑修正（2026-12-05）：`NeverIssued` 必须同时要求 `submit_faults == 0`，否则「拒绝一切提交的宿主」永远停在 `NeverIssued`，`Refusing` 不可达。
+
+### 26.4 提升拒绝码（多数是预期行为，不要按故障处理）
+
+`Runtime::promote_outbound_memory_proposal(envelope_id, now_ns)` 的拒绝码与处置：
+
+| 错误码 | 含义 | 处置 |
+| --- | --- | --- |
+| `NotOutboundEnvelope` | 该信封不是进程外来源 | 用错入口；同步信封必须走 `promote_memory_proposal` |
+| `OutboundLinkMissing` | 信封→请求链接已被挤出（有界 32） | **预期**：链接表与账本都是易失有界结构；需要复核时必须尽快在同进程内完成 |
+| `OutboundRecordUnavailable` | 账本终态环已无该请求记录（有界 16） | 同上，**预期**；不是数据损坏 |
+| `OutboundRecordNotAdmitted` / `OutboundFingerprintMismatch` | 记录处置非 `Admitted` 或签发指纹与信封不一致 | 公开路径下不可达的 fail-closed 防御出口；一旦出现说明有非预期写入，需人工核查 |
+| `SnapshotExpired` | **同步入口**对进程外信封的固定拒绝 | 刻意设计：两条入口不可互换，进程外信封只能走专用入口 |
+| `AlreadyTerminal` / `DuplicateExperience` / `TtlExpired` | 与同步路径同口径 | 与 §25 口径一致，不因出站通道而放松 |
+
+- 成功提升时必须能在审计环里读到 `KIND_OUTBOUND_PROMOTION_DUAL_FINGERPRINT = 54`，载荷 =（信封 ID、请求 ID、签发指纹、提升时刻状态指纹）。提升时刻指纹在**任何写入之前**捕获，可用公开快照访问器独立重算；若重算不一致，说明审计证据链被破坏，属于必须上报的事件。
+- 任何拒绝都**不得**改变稳定状态、信封处置、账本与审计；出现「拒绝却改了状态」即为契约违反。
+
+### 26.5 边界与门槛
+
+- 不新增端口（仍 10）、网络、异步、线程、SDK、第三方依赖、持久字段或第四个主状态文件；`L6ProposalEnvelope` 结构零改动；`.fasti` 行格式与既有审计 payload 编码未改；`l6_model.rs` 一个字节未改；默认路径零改动，ci-smoke trace hash 不得漂移。
+- 真实模型进程外适配器与双轨确定性门禁改立 **M48.3**（需外部宿主进程、密钥、成本与隐私边界），本轮只冻结前置契约：可重放侧含 kind 54；不可重放侧（真实模型响应内容）不得进入 `trace_hash` / `trace_hash_v2` 链；M48.3 需新增独立 trace hash；宿主只能经握手建立会话。
+- 门槛口径不变：门槛 7 仍为部分成立，门槛 8 仍无任何结论；M48.2 只证明「进程外候选凭什么可以被提升、凭什么不可以」可引用、可审计、可重放、可回滚，不证明任何模型能力、人格、自我意识或主观体验。

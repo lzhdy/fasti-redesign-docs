@@ -292,6 +292,20 @@ M44 长期关系可观测性收口：脑角色主计数仍为 3 ✅、6 🟡、0
 - 未实现边界：M48.1 不接真实模型、不接 HTTP、不接账号或密钥、不新增进程外宿主进程；M48.2（真实适配器 + 双轨确定性门禁）不在本轮。
 - 脑事实禁区：协议、计数、熔断与验收只证明进程外通道可引用、可审计、可重放、可回滚；不证明模型能力、语言理解、感知、行动、人格、自我意识、门槛 7 成立或门槛 8。
 
+### 3.20 M48.2 L6 进程外候选可提升资格、会话握手与宿主健康（跨切面协议契约，不计入脑角色端口计数）
+
+- 正本契约：`docs/architecture-design-spec.md` 的 `SPEC-L6-08`（可提升资格与双指纹证据）与 `SPEC-L6-09`（宿主握手与只读健康视图），均为新增；继续受 `SPEC-L6-01` 至 `SPEC-L6-07` 全部约束；工单 `prototype/m2/docs/M48.2-WORK-ORDERS.md`。
+- 当前承载：`prototype/m2/crates/fasti-core/src/runtime.rs`（`promote_outbound_memory_proposal` + 共享内部实现 `promote_memory_envelope` + `MemoryPromotionOrigin` + 5 个新错误变体 + `begin_l6_outbound_session` / `l6_outbound_session_model_version` / `l6_outbound_host_health` + `current_l6_snapshot_fingerprint` + `record_outbound_promotion_audit`）；`l6_outbound.rs`（`L6OutboundTerminalRecord` / `terminal_record_of` / `begin_session` / `host_health` / `L6OutboundSessionOutcome` / `L6OutboundHostHealth` / `L6_MAX_ENVELOPE_LINKS` / 2 个新计数）；`l6_coordinator.rs`（信封→请求链接侧表 + 5 个转发/查询方法）；`event.rs`（`KIND_OUTBOUND_PROMOTION_DUAL_FINGERPRINT = 54`）；`lib.rs`（导出）。
+- 可提升资格（硬规则，顺序固定）：信封存在 → 来源必须是 `OutOfProcessAdapter` → 链接表给出 `request_id` → 账本终态环仍有该记录 → 处置必须是 `Admitted` → 记录签发指纹 == 信封指纹 → 其余判据与同步路径完全同序。**唯一被替换的判据是「当前状态必须等于签发快照」**；信封指纹口径不降级（仍是模型当时看到的状态）。同步入口对进程外信封一律拒绝（`SnapshotExpired`，状态零变化）。
+- 双指纹审计：成功后追加 kind 54，载荷固定 `(envelope_id, request_id, 签发指纹, 提升时刻状态指纹)`；提升时刻指纹在**任何写入之前**捕获，可由公开快照访问器独立重算（验收测试逐位比对）。任何拒绝都不改稳定状态、信封处置、账本与审计。
+- 有界与易失：链接表 ≤ `L6_MAX_ENVELOPE_LINKS = 32`（超出丢最旧）、终态环 ≤ `L6_MAX_TERMINAL_RECORDS = 16`；被挤出后的拒绝（`OutboundLinkMissing` / `OutboundRecordUnavailable`）是**预期行为**而非故障，运维需知晓。`L6ProposalEnvelope` 结构零改动（无 `request_id` 字段）。
+- 会话握手：四判固定顺序（协议版本 → nonce 非零 → 模型版本非零 → 无未结算请求）；只有 `Accepted` 绑定 nonce 与期望模型版本，**序号不重置**；拒绝只加 `session_rejections`；签发时 `expected_model_version` 优先取握手值（为 0 回落 `port.model_version()`，M48.1 行为不变）。M48.1 的裸 setter 保留，但 M48.3 宿主只能走握手。
+- 健康视图（只读派生六态，固定优先级）：`NeverIssued(0)`（`issued_requests == 0 && submit_faults == 0`）→ `Refusing(1)` → `Unresponsive(2)` → `Awaiting(3)` → `Degraded(4)` → `Healthy(5)`；调用前后账本/统计/待结算集合零变化，不驱动熔断、不改判定、不改签发。实跑修正：`NeverIssued` 必须同时要求 `submit_faults == 0`，否则拒绝提交的宿主永远停在 `NeverIssued`、`Refusing` 不可达。
+- 测试口径：`crates/fasti-core/tests/m48_2_promotion_tests.rs` **10 项** + `l6_outbound.rs` 模块单测 14 项（+4）；静态边界（`l6_outbound.rs` / `l6_coordinator.rs` 禁用清单、`l6_model.rs` 同步签名与 `tick` 签名冻结、端口仍 10、placeholder 集合不变、`fasti-core` 依赖为空、`L6ProposalEnvelope` 无 `request_id`）由测试断言。
+- `OPEN-M48-2A` 已收口：采纳「保留签发指纹 + 专用入口 + 双指纹审计」，未做入场时刻重绑定。
+- 未实现边界：M48.2 仍不接真实模型、不接 HTTP、不接账号或密钥、不新增进程外宿主进程；真实模型进程外适配器与双轨确定性门禁改立 **M48.3**（前置契约见工单 §8：可重放侧含 kind 54；不可重放侧不得进入 `trace_hash` / `trace_hash_v2` 链；M48.3 需新增独立 trace hash）。
+- 脑事实禁区：可提升资格、双指纹、握手与健康视图只证明「凭什么可以被提升、凭什么不可以」可引用、可审计、可重放、可回滚；不证明模型能力、语言理解、感知、行动、人格、自我意识、主观体验、门槛 7 成立或门槛 8。
+
 ## 4. 第一版“最小个体”门槛状态
 
 正本门槛：`docs/architecture-design-spec.md:312-319`。本表只登记工程证据；门槛 8 是长期共处观察项，不由代码测试单独宣称完成。
