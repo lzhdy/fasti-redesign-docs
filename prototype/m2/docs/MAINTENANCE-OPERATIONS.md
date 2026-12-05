@@ -677,3 +677,43 @@ bash scripts/fault-injection.sh [--work-dir PATH] [--ticks N] [--clean]
 
 - M45 只证明运维侧「有可执行恢复步骤、可校验证据、明确退出码」，不证明可用性、SLA、持久性或任何门槛。
 - 门槛口径不变：门槛 7 仍为部分成立，门槛 8 仍无任何结论；组件计数不变。
+
+## 23. M46 外部适配器接入与失败隔离运维口径
+
+### 23.1 边界
+
+- M46 只交付**接入契约 + 失败隔离 + 动作三闸**，不接真实硬件、外部驱动、网络端点、异步、线程或第三方依赖；所有演练使用确定性脚本化适配器。
+- 端口总数仍为 10；`WorldPort` / `ActionPort` 语义扩展而非新增端口；`.fasti` 行格式、持久字段、第四个主状态文件均未新增。
+- 适配器输出只能经 `WorldBoundary::inject` 进入内部；`AdapterPercept` **没有任何生理字段**，无真实传感器来源时不得虚构体温、心跳、呼吸，`Thermal` 继续 `Unavailable`。
+
+### 23.2 动作三闸与权限
+
+- 权限是**部署授权**，不是决策输入：决策层不动、不新增 `DeniedReason`；权限在 Runtime 授权步与适配器闸门裁决。
+- `authorize_with` 顺序：权限 → 风险合法性（非有限或越出 [0,1] 拒绝）→ 风险/可逆性（超 `MAX_AUTHORIZED_RISK = 0.8` 且不可逆拒绝）。
+- 动作事件 `word(0)` = `candidate_id | permission << 32`；`Internal`（默认 0）时与 M45 逐位相同。
+- 声明 `External` 但无适配器、或种类未在 `ActionGrant` 中授权 ⇒ 拒绝 + 计数 + `KIND_ADAPTER_FAULT` 审计（伪造外部动作必须拒绝）。
+
+### 23.3 失败隔离口径
+
+- 感知：`pump_adapter()` 取一帧 → `validate_percept` → `WorldBoundary::inject`；协议版本 / observer_id / role / threat 非法或适配器报错 ⇒ 只计数 + 故障审计，**不创建任何世界输入事件**。
+- 行动：有适配器且动作被授权为 `External` 时，先过三闸 + 种类授权 + 转发，**成功才执行沙箱、写学习样本、推进目标**；外部失败 ⇒ 内部零变化（只计数 + 审计）。
+- 外部时间戳 `AdapterPercept.observed_ns` 只写审计 payload，不进 `.fasti`、不参与内部水位。
+- 内部边界拒绝码：队列容量满 101，其他 102。
+
+### 23.4 演练与门禁
+
+- 契约断言在 CI 主门禁：`crates/fasti-core/tests/m46_adapter_tests.rs`（10 项）随 `cargo test` 运行。
+- 独立演练入口（不进 ci-smoke、不进 ci.yml）：
+
+```bash
+bash scripts/adapter-drill.sh            # 调试构建
+bash scripts/adapter-drill.sh --release  # 发布构建
+```
+
+  期望末行：`ADAPTER_DRILL: passed=true scenarios=10/10`；退出码 0 全部符合预期，1 任一场景不符合预期或构建失败。
+- 演练不写任何状态目录、不需要 `--state-dir`，可在任意工作副本直接跑。
+
+### 23.5 未成立项（不得在后续文档中升格）
+
+- M46 只证明「外部效果必须先过闸、失败不污染内部状态、外部时间不入内部账本」这三条工程契约可引用、可审计、可重放、可回滚；不证明感知能力、行动能力、真实硬件可靠性、实时性或任何门槛。
+- 门槛口径不变：门槛 7 仍为部分成立，门槛 8 仍无任何结论；组件计数维持 3 ✅ / 6 🟡 / 0 ❌ / 1 🔌。
