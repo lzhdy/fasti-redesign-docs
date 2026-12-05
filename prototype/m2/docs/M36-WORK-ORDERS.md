@@ -358,6 +358,7 @@ Runtime 在处理已通过 WorldBoundary 校验的 Other 世界事件后：
 - `DecisionContext` 采用完整有界 `OtherRelationshipRef`；当前未收敛为更窄裸数值引用。理由：候选生成只需要关系键、权重、置信度、证据/反例计数和最后证据链，复制面仍有界；若后续基准证明上下文复制成为热点，再单独做窄引用收敛。
 - Belief/Desire/Intention/Emotion 在 M36 保留枚举槽位，不从单条 world content 推断内心事实；显式编码事件留后续动作结果/语言协议阶段复核。
 - 时间衰减步长 `OTHER_DECAY_STEP_BP=500` 与陈旧阈值 `OTHER_STALE_AFTER_NS=100_000` 保持确定性、有界、可重放；后续如微调必须沿用逻辑时钟刻度。
+  - **M44.2 口径指针（不改本条历史结论）**：衰减节奏已由「每次 `advance` 调用减一步」改为「按完整陈旧周期计次」，新增 `OTHER_DECAY_PERIOD_NS = 60_000_000_000`（60 s，拍板值）与 per-identity `decay_periods_applied` 幂等计数；`OTHER_DECAY_STEP_BP = 500` 与 `OTHER_STALE_AFTER_NS = 100_000` 未变，同一段时长不重复扣减，不足一个完整周期只置 `Stale`、不动数值，衰减不跨会话。见 `M44-WORK-ORDERS.md` §10.1、`M44-CLOSURE-2026-12-05.md`、总纲 `SPEC-REL-01` 与运维手册 §17.1。
 
 ### 7.2 仍未落地的开放点
 

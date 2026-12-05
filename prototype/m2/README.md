@@ -64,7 +64,7 @@ prototype/m2/
 │   │   │   ├── goal_store.rs  目标存储端口、文件 journal 与快照
 │   │   │   ├── memory.rs      有界内存四类记忆、证据/父事件/关系键索引
 │   │   │   ├── self_model.rs  M35 最小自我快照引用、版本/原因/证据/父事件与重建
-│   │   │   ├── other_model.rs M36 他者身份引用、行为证据、有界假设/反例/关系权重与重建
+│   │   │   ├── other_model.rs M36 他者身份引用、行为证据、有界假设/反例/关系权重与重建；M44.2 衰减按完整陈旧周期计次（`OTHER_DECAY_PERIOD_NS` 拍板值 + per-identity 幂等计数）
 │   │   │   ├── social_mirror.rs M37 社会镜映候选、来源分级、冲突/回滚与进程内修订层
 │   │   │   ├── l6_model.rs     M40 L6 ModelPort、版本化只读快照、Placeholder/脚本适配器与稳定指纹
 │   │   │   ├── l6_proposal.rs  M40 有界内存 ProposalEnvelope 候选区、TTL、处置与回滚
@@ -77,6 +77,8 @@ prototype/m2/
 │   │   │   ├── identity_ownership.rs M43 身份价值注册表、认领/冲突/异议/复审/退出状态机与稳定认领硬门控
 │   │   │   ├── identity_narrative.rs M43 自传数值版本链、换模型迁移重检账本与 live 引用校验
 │   │   │   ├── identity_acceptance_tests.rs M43 卷 12 十二问 in-crate 验收脚本（#[cfg(test)]，不进生产构建）
+│   │   │   ├── other_recovery.rs M44.3 跨会话关系恢复差异只读报告（六个封闭原因码 + 恢复值，零 IO、不修复）
+│   │   │   ├── identity_scope_jump.rs M44.4 重启前后身份 scope 跳变只读检测（五个封闭原因码，零 IO、不修复）
 │   │   │   ├── ports.rs       内存/文件/故障注入端口适配、Memory V1-V4 迁移、R/G/S 成长流水、IV/IE/IC/IN/IT 身份行与原子备份
 │   │   │   ├── port_contracts.rs  十类端口元数据、trait、测试适配器与现有状态适配器
 │   │   │   ├── action.rs      行动候选与门控
@@ -87,10 +89,11 @@ prototype/m2/
 │   │   │   ├── learning_store.rs  学习存储端口、内存/文件假实现、有界压缩、M39.2 候选处置行与 M39.3 压缩健康/硬上界
 │   │   │   ├── cross_file.rs   M39.4 跨文件水位只读检测（纯函数，不写状态、不发事件）
 │   │   │   ├── audit.rs       有界只读审计环
-│   │   │   └── runtime.rs     最小闭环组合根（记忆/目标/学习三存储泛型、成长注册表启动重建与权威持久窄门、身份账本七个 crate 私有窄门与只读决策提示，L6 ModelPort 泛型默认 Placeholder）
-│   │   └── tests/             跨模块契约测试（含 M40 双 Runtime 重放、M41 语言控制八问、M42a 持久 provenance、M42b 成长矫正边界、M42c R/G/S 持久重放/故障回滚、M43 身份持久/决策投影/静态边界、M39 候选处置/压缩健康/崩溃 drill/静态边界、过载/断连/有界输出/真实进程崩溃）
+│   │   │   └── runtime.rs     最小闭环组合根（记忆/目标/学习三存储泛型、成长注册表启动重建与权威持久窄门、身份账本七个 crate 私有窄门与只读决策提示，M44 只读 `other_recovery_report()` 与身份 scope 跳变计数，L6 ModelPort 泛型默认 Placeholder）
+│   │   └── tests/             跨模块契约测试（含 M40 双 Runtime 重放、M41 语言控制八问、M42a 持久 provenance、M42b 成长矫正边界、M42c R/G/S 持久重放/故障回滚、M43 身份持久/决策投影/静态边界、M39 候选处置/压缩健康/崩溃 drill/静态边界、M44 关系恢复差异/身份 scope 跳变/四关系条件对照与无泄漏、过载/断连/有界输出/真实进程崩溃）
 │   └── fasti-bench/
-│       └── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal/maintenance-journal-compact/goals/attention/decision/sandbox 十七种基准模式
+│       ├── src/main.rs        micro/burst/soak/ipc-echo/concurrent/concurrent-soak/scheduled/ports/memory/maintenance/maintenance-batch/maintenance-journal/maintenance-journal-compact/goals/attention/decision/sandbox 十七种基准模式
+│       └── src/bin/relationship-contrast.rs M44.5 四关系条件对照入口（只读；零 `.fasti` 文件名字面量、零写文件 API，状态目录由脚本创建、状态文件路径由 `--state-file` 传入）
 │   └── fasti-maintenance/
 │       ├── src/main.rs             L5 独立维护进程入口（支持 --detached）
 │       ├── src/lib.rs              accept/resume/compact/status/health/quit 行协议
@@ -107,8 +110,8 @@ prototype/m2/
 │       └── tests/autonomy_tests.rs 确定性重放、恢复、故障注入、学习有效性与预算测试
 ├── benchmarks/                实机基准报告与原始输出
 ├── deploy/systemd/            内置监督器与 systemd 外部监督部署样例
-├── docs/                      运维手册、M26 起路线图、M26–M43（含 M39）工单与阶段收口记录
-└── scripts/                   Linux 分层门禁/soak、Windows 验证、Python IPC、维护进程基准与 M19 故障演练脚本
+├── docs/                      运维手册、M26 起路线图、M26–M44（含 M39）工单与阶段收口记录、M44 外部长期观察协议立项
+└── scripts/                   Linux 分层门禁/soak、Windows 验证、Python IPC、维护进程基准、M19 故障演练与 M44.5 关系条件对照脚本（不进 CI）
 ```
 
 ## 运行验证
@@ -629,7 +632,7 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 【实读】M36 工单见 [`docs/M36-WORK-ORDERS.md`](docs/M36-WORK-ORDERS.md)。新增 `other_model.rs`：`OtherModel` 为 Runtime 内部写持有结构，外部只能拿到只读 `OtherModelSnapshot` 克隆；快照保存身份引用、行为证据引用、Observation 假设、支持/反例计数、置信度、关系权重和最近证据引用。身份键沿用 M34 公式 `(observer_id as u64) << 16 | role.code() as u64`，只接受 `WorldObserverRole::Other`；Observer/Environment 不建账。
 
-【实读】Runtime 在有效 Other 世界事件后归并行为证据并刷新关系引用；`DecisionContext` 携带有界 `OtherRelationshipRef`，关系权重只进入 `Observe` / `RequestConfirmation` 澄清或信息类候选。反例入口记录 `counter_count` 和 `counter_evidence_id`，保留原始支持证据；长期未互动按固定步长衰减并可置 `Stale`，已 `Countered` 的假设不被覆盖成 `Stale`。重启后不读取他者磁盘文件，而是从 Relational 记忆重建身份、证据引用和 Observation 假设；零证据、零父事件、零关系键或非法 role 计 fault。
+【实读】Runtime 在有效 Other 世界事件后归并行为证据并刷新关系引用；`DecisionContext` 携带有界 `OtherRelationshipRef`，关系权重只进入 `Observe` / `RequestConfirmation` 澄清或信息类候选。反例入口记录 `counter_count` 和 `counter_evidence_id`，保留原始支持证据；长期未互动按固定步长衰减并可置 `Stale`，已 `Countered` 的假设不被覆盖成 `Stale`（**M44.2 起衰减口径已更新**：由「每次 `advance` 调用减一步」改为按完整陈旧周期计次，周期 `OTHER_DECAY_PERIOD_NS = 60_000_000_000`（60 s，拍板值），步长 `OTHER_DECAY_STEP_BP = 500` 与陈旧阈值 `OTHER_STALE_AFTER_NS = 100_000` 不变；同一段时长不重复扣减（per-identity `decay_periods_applied` 幂等），不足一个完整周期只置 `Stale`、不动数值，新证据清零已应用周期计数，溢出饱和；衰减不跨会话，重启按持久证据重算并把已应用周期计数归零。详见 [`docs/M44-WORK-ORDERS.md`](docs/M44-WORK-ORDERS.md) §10.1 与 [`docs/M44-CLOSURE-2026-12-05.md`](docs/M44-CLOSURE-2026-12-05.md)）。重启后不读取他者磁盘文件，而是从 Relational 记忆重建身份、证据引用和 Observation 假设；零证据、零父事件、零关系键或非法 role 计 fault。
 
 【实读】新增 6 项 `other_model.rs` 单元测试和 10 项 `tests/m36_other_model_tests.rs` 集成测试，覆盖同键归并、反例保留、非法输入拒绝、Stale/衰减、文件重启重建、只读查询不改事实账本、双 Runtime 重放、叶子模块静态写者隔离、Observer/Environment 排除和标签词静态检查。全量验证通过：362 项测试（187 fasti-core unit + 160 fasti-core integration + 6 autonomy + 9 maintenance）、0 失败、0 跳过；M36.2 提交 `b92aaaa982eec2386b6e3f9a817a99c362f503fc`，CI run `47211569168` success；M36.3 提交 `37a5fbea1a69c4af017a462832374f3a8555840e`，CI run `47221891028` success。
 
@@ -760,6 +763,20 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 【工程约束】三状态文件仍由 Runtime 组合根单写者持有，只经三个存储端口写；不新增第四个主状态文件、端口、网络、异步、线程、SDK 或第三方依赖；端口总数仍为 10，Event Payload 仍为 `[u64;4]`，`fasti-core` 依赖仍为空，Goal/Learning 保持 V1。跨文件不一致只读检测加显式处置，不自动修复、不静默丢弃；压缩达硬上界即拒绝追加并记 fault；沙箱与躯体热状态不持久化，重启固定重建。
 
 【脑事实禁区】持久化边界、崩溃 drill、水位检测、压缩健康与资源上界只证明工程状态可引用、可审计、可重放、可回滚；不证明记忆可靠性、断电级持久化、真实记忆、人格、自我意识、灵魂、人格权、主观体验、真实自我、身份形而上学连续性、生物机制或门槛 8。跨文件检测只检测不修复；三个状态文件仍无 schema 版本号字段；压缩失败计数不跨重启且仍无外部告警通道；1800 秒 soak 未触发压缩路径（journal 峰值 866 < 1 024）；资源上界余量是拍板值不是推导值。
+
+## M44 长期关系可观测性冻结（2026-12-05）
+
+【实读】M44 工单见 [`docs/M44-WORK-ORDERS.md`](docs/M44-WORK-ORDERS.md)，收口记录见 [`docs/M44-CLOSURE-2026-12-05.md`](docs/M44-CLOSURE-2026-12-05.md)，外部长期观察协议立项见 [`docs/M44-EXTERNAL-OBSERVATION-PROTOCOL-2026-12-05.md`](docs/M44-EXTERNAL-OBSERVATION-PROTOCOL-2026-12-05.md)。本里程碑不新增状态文件、端口、持久字段或脑角色，只把「关系衰减节奏、跨会话恢复差异、关系引用归属、身份 scope 跳变」四件事变成可判定、可归档、可回滚的工程契约；总纲版本号由 v0.51 升为 v0.52，新增 `SPEC-REL-01` 至 `SPEC-REL-04` 与 `SPEC-OBS-01` 五条稳定条款。
+
+【实读】M44.2 把 `other_model.rs` 的 `advance` 改为按完整陈旧周期计次（新增 `OTHER_DECAY_PERIOD_NS = 60_000_000_000`，60 s 拍板值；per-identity `decay_periods_applied` 幂等，`delta = age / PERIOD − applied` 饱和减法），`OTHER_DECAY_STEP_BP = 500` 与 `OTHER_STALE_AFTER_NS = 100_000` 不变。M44.3 新增只读模块 `other_recovery.rs`：对每个持久 `relation_key` 给出六个封闭原因码（结构性恒置 `SUPPORT_ONLY`、`DECAY_NOT_PERSISTED`、`THREAT_NOT_PERSISTED`；条件性 `IDENTITY_EVICTED_BY_CAP`、`EVIDENCE_ABOVE_CAP`、`COUNTER_IN_MEMORY_ONLY`）与恢复值，经 `rebuild_other_model` 接线并进 `RuntimeStats` / `AutonomyReport`（不改 `passed` 判定）。M44.4 把决策侧关系引用改为 `scoped_other_relationship(current_other_relation_key)`、删除 `OtherModel::latest_relationship()`，并新增只读模块 `identity_scope_jump.rs`（五个封闭原因码：结构性 `MIRROR_NOT_PERSISTED`、`SANDBOX_NOT_PERSISTED`；条件性 `MIRROR_REBUILD_CLEARED`、`SANDBOX_CONFIG_CHANGED`、`VALUES_SUPPRESSED`）与 `runtime.rs` 内的稳定认领/被抑制计数。
+
+【实读】M44.5 新增 `tests/m44_contrast_tests.rs`（6 项）、独立对照二进制 `crates/fasti-bench/src/bin/relationship-contrast.rs`、独立脚本 `scripts/m44-relationship-contrast.sh`，并在 `crates/fasti-bench/Cargo.toml` 加 `default-run = "fasti-bench"`（否则 `cargo run -p fasti-bench` 二进制歧义、ci-smoke `exit=101`）。对照用「同一固定 `DecisionContext` + runtime 作用域化关系引用」，四条件（observer 23/24/25/26，支持/反证 3/0、3/2、2/2、1/0）实测谨慎类候选 `total_benefit` `[4800, 3800, 3300, 3800]`、关系账本 `[1500, 500, 0, 500]`、非谨慎类关系账本恒 0、所选计划关系账本逐条等于该 key 权重、跨会话恢复权重 `[1500, 1500, 1000, 500]`、`reason_union=7`。
+
+【实读】M44.5 后 workspace 共 742 项测试通过、0 失败、0 忽略（52 个 `test result` 块，fasti-core lib 431）；`cargo fmt --all -- --check`、`cargo check --workspace --all-targets`（0 warning）、`git diff --check` 全部通过；ci-smoke `passed=true`、trace hash 保持 `10618009838705198424`（`identity_scope_boundaries=143 / jumps=0 / reason_union=3`）；独立对照脚本两次运行 `contrast_trace_hash=3837772919514919279` 逐位一致、`audit_events=117`、`final_action_kind_differs=false`。M44.1–M44.5 与两个 CI wall-clock 插入工单共 15 个远端 CI run 全部 success。本机缺少 `cargo-clippy` 组件，不声明本地 clippy 通过。
+
+【工程约束】关系状态仍只由 `OtherModel` 经 Runtime 既有窄门写入、仍只落在既有记忆账本内，不新增第四主状态文件、不扩记忆 schema、不新增持久字段；`other_recovery` 与 `identity_scope_jump` 只读、零 IO、不发审计事件、不自动修复；`IdentityOwnershipRegistry` 字样只允许出现在 M43 白名单模块内；对照二进制内零 `.fasti` 文件名字面量、零写文件 API（状态目录由脚本 `mkdir -p`，状态文件路径由 `--state-file` 传入，以满足 M39.5 冻结边界）；关系对照不进 `ci-smoke.sh`、不进任何 CI 工作流，`ci-smoke.sh` 与 `ci.yml` 本轮未改；关系权重只进谨慎类候选（`Observe` / `RequestConfirmation`）账本，其余动作保持基线；跨会话只交付封闭归因 + 恢复值，不做跨进程数值 diff。Goal/Learning 保持 V1，端口总数仍为 10，Event Payload 仍为 `[u64;4]`，`fasti-core` 依赖仍为空。
+
+【脑事实禁区】关系权重、关系账本、封闭原因码、scope 跳变计数与对照 trace hash 只证明工程关系状态可引用、可审计、可重放、可回滚；不证明关系能力、信任、依恋、亲密关系、好感、声誉、读心、情感、人格、自我意识、门槛 7 成立或门槛 8。关系权重不是信任或亲密度的度量，跨会话恢复值不是「关系记忆」或「关系传记」。M44 实测最终行动种类在四个关系条件下未变（关系账本只进入谨慎类候选的 `total_benefit`，在给定基线下不足以翻转 disposition），本轮不声称「关系权重永远不影响行动种类」；关系对照不在 tick 端到端层面；`decide_with_options()` 仍不应用关系权重；`EVIDENCE_ABOVE_CAP` / `IDENTITY_EVICTED_BY_CAP` 只报不修；社会镜映持久化未做；外部长期观察协议只立项不实现、无任何观察数据，门槛 8 仍无任何结论。
 
 ## Rust 工具链策略（2026-12-03）
 

@@ -409,3 +409,34 @@ GitHub Release Gate 使用 `actions/upload-artifact@v7.0.2` 上传证据，`if-n
 - 1800 秒口径 soak 未触发压缩路径（journal 峰值 866 < 1 024），压缩成功/失败/硬上界路径仍只由 M39.3 单测与 `crates/fasti-core/tests/m39_compaction_tests.rs` 覆盖。
 - `max_compaction_failures` 不跨重启；1800 秒是单次采样不是长稳结论；wall-clock 量（`tick_overruns`、`max_tick_us`、`wall_duration_ms`）不进语义一致性比对。
 - 压缩失败仍无外部监控/告警通道；本节只证明工程上可引用、可审计、可重放、可回滚。
+
+## 17. M44 长期关系可观测性运维口径
+
+本节是 M44.6 冻结的运维口径，与正本 `SPEC-REL-01` 至 `SPEC-REL-04`、`SPEC-OBS-01`、工单 `M44-WORK-ORDERS.md` §10.5 与收口记录 `M44-CLOSURE-2026-12-05.md` 一致。**不改任何行为**，只把既有只读报告与独立对照脚本写成可复核条款。
+
+### 17.1 只读报告入口（随 autonomy 报告产出）
+
+- `Runtime::other_recovery_report()`：对每个持久 `relation_key` 给出六个封闭原因码（结构性恒置 `SUPPORT_ONLY`、`DECAY_NOT_PERSISTED`、`THREAT_NOT_PERSISTED`；条件性 `IDENTITY_EVICTED_BY_CAP`、`EVIDENCE_ABOVE_CAP`、`COUNTER_IN_MEMORY_ONLY`）与恢复值。**只读**：零 IO、不改输入、不发审计事件、不扩记忆 schema、不新增持久字段、不自动修复。已进 `RuntimeStats` / `AutonomyReport`，但**不改 `passed` 判定**。
+- 身份 scope 跳变：只读模块 `identity_scope_jump.rs` 给五个封闭原因码（结构性 `MIRROR_NOT_PERSISTED`、`SANDBOX_NOT_PERSISTED`；条件性 `MIRROR_REBUILD_CLEARED`、`SANDBOX_CONFIG_CHANGED`、`VALUES_SUPPRESSED`），计数在 `runtime.rs`（M43 静态边界禁止白名单外模块出现 `IdentityOwnershipRegistry` 字样）。ci-smoke 报告里的对应字段为 `identity_scope_boundaries` / `jumps` / `reason_union`。
+- 关系衰减节奏：`OTHER_DECAY_PERIOD_NS = 60_000_000_000`（60 s，**拍板值不是推导值**）、`OTHER_DECAY_STEP_BP = 500`、`OTHER_STALE_AFTER_NS = 100_000`。同一段时长不重复扣减（per-identity `decay_periods_applied` 幂等，`delta = age / PERIOD − applied` 饱和减法），不足一个完整周期只置 `Stale`、不动数值，新证据清零已应用周期计数，溢出饱和；衰减不跨会话，重启按持久证据重算并把已应用周期计数归零。调参必须沿用逻辑时钟刻度，并回写 `M36-WORK-ORDERS.md` §7.1 的口径指针。
+
+### 17.2 关系条件对照脚本（按需运行，不在 CI 内）
+
+- 入口：在 `prototype/m2` 下执行 `bash scripts/m44-relationship-contrast.sh`。脚本 `mkdir -p` 状态目录，并把状态文件路径用 `--state-file` 传给 `cargo run -p fasti-bench --bin relationship-contrast`；因此对照二进制内零 `.fasti` 文件名字面量、零写文件 API，这是 M39.5 冻结边界 8 项全绿的前提。
+- **不在任何 CI 工作流内**：`ci-smoke.sh`、`ci.yml`、`release-gate.yml` 均未引用该脚本，`ci-smoke.sh` 与 `ci.yml` 在 M44 未改。不要把它加进 §7 的必跑验证命令清单，也不要把它的哈希与 ci-smoke 的 trace hash 混用或互相比较（两者口径不同）。
+- 断言口径：两次运行 `contrast_trace_hash` 必须逐位一致（M44.5 实测 `3837772919514919279`，`audit_events=117`）；四条件（observer 23/24/25/26，支持/反证 3/0、3/2、2/2、1/0）谨慎类候选 `total_benefit` `[4800, 3800, 3300, 3800]`、关系账本 `[1500, 500, 0, 500]`、非谨慎类关系账本恒 0、所选计划关系账本逐条等于该 key 权重、跨会话恢复权重 `[1500, 1500, 1000, 500]`、`reason_union=7`。
+- `final_action_kind_differs=false` 是**实测事实而非失败**：关系账本只进入谨慎类候选的 `total_benefit`，在给定基线下不足以翻转 disposition。对照只要求「差异与归因可审计」，不要求「行动必然不同」；若某次运行出现行动种类差异，必须给出可复现证据与原因，不得只写「未观察到」。
+
+### 17.3 排查顺序
+
+- 对照脚本失败（exit≠0 或哈希不一致）：先确认同机没有并发运行、状态目录没有被两个写者共享，再确认 `crates/fasti-bench/Cargo.toml` 的 `default-run = "fasti-bench"` 未被改动（缺失会让 `cargo run -p fasti-bench` 二进制歧义、ci-smoke `exit=101`），最后才看代码。
+- 哈希漂移但 exit=0：按 `reason_union` 与各条件的关系账本定位是哪一条读数变了；不要用手工改写 `memory.fasti` 的方式「对齐」哈希。
+- `other_recovery_report()` 出现 `EVIDENCE_ABOVE_CAP` 或 `IDENTITY_EVICTED_BY_CAP`：**只报不修**（M44 不实施修复，归 M45）。不要为了消掉原因码而调大容量或改 schema。
+- 出现 `SUPPORT_ONLY` / `DECAY_NOT_PERSISTED` / `THREAT_NOT_PERSISTED`：这是结构性设计口径（支持证据、反证、威胁值与衰减结果不跨会话），不是故障；不要试图把它们持久化。
+
+### 17.4 未成立项（不得在后续文档中升格）
+
+- 关系对照不在 tick 端到端层面；`decide_with_options()` 仍不应用关系权重；`growth_view()` 的 `GROWTH_VIEW_OTHER_REF` 证据指针口径待定；`EVIDENCE_ABOVE_CAP` / `IDENTITY_EVICTED_BY_CAP` 未修。
+- 社会镜映持久化未做；对照脚本的入口前置条件（状态目录须已存在）无只读守卫；对照脚本不进任何 CI 工作流。
+- 外部长期观察协议**只立项不实现**（`M44-EXTERNAL-OBSERVATION-PROTOCOL-2026-12-05.md`）：不接外部平台、不自动上报、无真实人类观察数据、无任何观察记录；门槛 8 仍无任何结论。
+- 关系权重、关系账本、封闭原因码、scope 跳变计数与对照 trace hash 只证明工程上可引用、可审计、可重放、可回滚；不证明关系能力、信任、依恋、亲密关系、好感、声誉、人格、情感、门槛 7 或门槛 8。
