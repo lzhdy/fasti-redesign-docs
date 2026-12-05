@@ -203,4 +203,15 @@ M48.1 要做的不是接模型，而是**先把"问出去"和"收回来"之间�
 
 ### 9.6 Git/CI 收口
 
-（收口时填写：分提交、push、远端 CI run 与 headSha。）
+提交（分三次，源码 / 验收 / 文档分离，便于单独回滚）：
+
+| SHA | 内容 |
+| --- | --- |
+| `5fc910f` | M48.1.2/M48.1.3 协议模块、有界账本与 Runtime 接线 |
+| `520e82c` | M48.1.4 验收与静态边界测试（16 项） |
+| `4ba73ab` | M48.1.1/M48.1.5 工单冻结与实施回写、总纲 v0.57、注册表 §3.19、路线图、手册 §25 |
+
+远端：`origin/main == HEAD == 4ba73ab`，工作树干净。
+
+远端 CI：`4ba73ab` → run `47509828464`（`CI` / job `Linux PR deterministic gate`）**success**，
+其中 `Check traceability matrix is up to date` 步骤通过。上一站：M47 收口 `8d809d7` → run `47506483617` success。
