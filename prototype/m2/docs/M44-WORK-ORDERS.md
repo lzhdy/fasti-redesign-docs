@@ -294,3 +294,78 @@ M36 做了「记住某个他者做过什么」，M37 做了「别人对我的评
 三次独立重试在共享 runner 整体变慢时仍可能全部越界（本次 p99 为预算的 1.6–2.0×）。已实施（提交 `2abfa68`）：尝试次数 3 → 5、未达标尝试后插入 2 s 冷却；预算数值、断言语义与 `count == BENCH_ITERATIONS` 防截断断言全部未动，生产代码 / `run_benchmarks` / workflow 未改。**未实施**（需另立工单）：把 wall-clock 预算用例从 PR 确定性门禁移到 `Linux full verify gate`——`ci.yml` 只有 `linux-pr-gate` 一个 job，而 `release-gate.yml` 是 `workflow_dispatch` + `schedule`，不在 push/PR 上跑，等于把 wall-clock 回归发现延迟到每日一次，属门禁覆盖面实质收缩。
 
 **回滚**：单提交 revert（`8f6d062`）；报告字段与只读模块可整体移除，不影响任何写入路径与持久化格式。
+
+### 10.3 M44.4 决策关系引用作用域化与身份 scope 跳变检测
+
+**改动**
+
+| 文件 | 内容 |
+| --- | --- |
+| `crates/fasti-core/src/identity_scope_jump.rs`（新） | 纯函数只读模块：5 个封闭原因码、`IdentityScopeJump` 报告、`evaluate_identity_scope_jump(before, after, stable_values, suppressed_values)`、6 项模块单测 |
+| `crates/fasti-core/src/runtime.rs` | `decision_context` 增 `current_other_relation_key` 参数并改用 `scoped_other_relationship`；新增只读访问器 `scoped_other_relationship` / `identity_scope_jump_report` 与私有计数 `identity_scope_value_counts`；`rebuild_social_mirror` 边界加跳变评估；`RuntimeStats` 增 3 字段；`world_meta` 加 `.as_ref()`（逻辑未改）；新增 4 项单测 |
+| `crates/fasti-core/src/other_model.rs` | 删除 `latest_relationship()`（全局最近他者投影），留注释说明按 §4.3 删除 |
+| `crates/fasti-core/src/lib.rs` | `pub mod identity_scope_jump;` + 再导出 |
+| `crates/fasti-autonomy/src/lib.rs` | `AutonomyReport` 增 3 字段 + `to_json` + `Totals`（前两项 `+=`、原因码 `\|=`）+ 报告构造；**`passed` 判定未动** |
+| `crates/fasti-core/tests/m44_scope_tests.rs`（新） | 4 项集成测试 |
+
+**核心口径（必须与结论一起引用）**
+
+决策身份 scope 是**派生量**：沙箱已配置 → `SandboxDomain`；社会镜映存在 Accepted / PartialAccepted 命题 → `SocialContext`；否则 `Unspecified`。这两个事实**都不落盘**（社会镜映 `rebuild` 清空全部命题；沙箱按 M39.5 冻结口径不持久化），因此**重启前的 scope 本身不可得**。本轮交付的不是跨进程数值 diff，而是三件可核验物：① 重建边界处 before/after 的真实跳变观测（两端同进程可得）；② 封闭原因码；③ 跳变后果的可核验计数。检测**只读**：纯函数、零 I/O、不改任何输入、不新增写门、不发审计事件、不改写任何状态文件、不扩记忆 schema、**不修复**、不改 `passed` 判定。
+
+**封闭原因码（5 个，位掩码）**
+
+| 码 | 类型 | 含义 |
+| --- | --- | --- |
+| `IDENTITY_SCOPE_MIRROR_NOT_PERSISTED` | 结构性（恒置） | 社会镜映不落盘，重建即清空全部命题，跨进程边界的重启前 scope 不可得 |
+| `IDENTITY_SCOPE_SANDBOX_NOT_PERSISTED` | 结构性（恒置） | 沙箱配置不持久化（M39.5 冻结口径），跨进程的 `SandboxDomain` 不可得 |
+| `IDENTITY_SCOPE_MIRROR_REBUILD_CLEARED` | 条件性 | before == `SocialContext` 且 after != `SocialContext`：本次跳变由镜映重建清空造成 |
+| `IDENTITY_SCOPE_SANDBOX_CONFIG_CHANGED` | 条件性 | 边界前后「是否处于 `SandboxDomain`」不同：沙箱配置在边界两侧不同 |
+| `IDENTITY_SCOPE_VALUES_SUPPRESSED` | 条件性 | 存在稳定认领价值因 `current_scope != after` 而必然中性 |
+
+**拍板项**
+
+1. **只做边界观测 + 封闭归因 + 后果计数，不做跨进程 scope 数值 diff**。理由同 M44.3：重启前值不可得，强行比对只能是伪精确。利：结论可核验、不越界。弊：无法回答「重启前 scope 是什么」；跨进程边界只能报结构性原因码（集成测试固定 `jumps == 0`）。
+2. **计数放在 `runtime.rs`，模块只做纯分类**。M43 静态边界测试 `identity_write_gates_stay_crate_private_and_appear_in_no_other_module` 禁止白名单以外的任何模块**出现** `IdentityOwnershipRegistry` 字样（即使只读借用）。本轮实测：首版模块直接借用注册表 → 该测试红（`identity_scope_jump.rs must not hold an identity write handle: IdentityOwnershipRegistry`）。改为 `Runtime::identity_scope_value_counts` 只读统计后传入 `stable_values` / `suppressed_values`，模块不持有任何身份注册表句柄。利：M43 冻结边界零改动（未放宽任何断言）。弊：计数逻辑的单元覆盖从模块移到 runtime 单测（`rebuild_boundary_counts_stable_values_suppressed_by_the_new_scope`，用真实 `StablyClaimed` 记录）。
+3. **报告落 `RuntimeStats` + `AutonomyReport`，不改 `passed` 判定、不动 ci-smoke 轨迹**。理由与 M44.3 相同：门禁基线零风险。实测 ci-smoke 新字段 `identity_scope_boundaries=143` / `jumps=0` / `reason_union=3`（= 两个结构性码），trace hash `10618009838705198424` 未漂移。
+4. **删除 `OtherModel::latest_relationship()` 而不是留空实现**。它是无使用者的「全局最近他者」投影，正是 §4.3 要禁止的路径；留着等于留一个可被误接回的口子。历史全量视图仍用既有 `relationship_refs()`。利：结构上不可回归。弊：任何未来想「取最近他者」的代码必须显式选择作用域。
+5. **未知 / 缺省 `relation_key` 一律中性**（`None`），不做「找不到就退回全局最近他者」。利：符合 §4.3「不得因存在某个历史他者而改变估值」。弊：跨他者的历史关系在决策中完全不可见，只能靠 M44.5 的对照脚本观察。
+6. **不做社会镜映持久化**（§3.5 已冻结，另立工单）。利：不扩持久化底座。弊：社会镜映跨会话仍为空，门槛 7 的「关系历史」只能靠他者模型一侧承载。
+
+**门禁实跑**（提交 `eade751` 之前，本地全绿）
+
+- `cargo fmt --all -- --check` 通过；`cargo check --workspace --all-targets` 通过、0 warning。
+- `cargo test --workspace --no-fail-fast -- --test-threads=1`：**736 passed / 0 failed / 0 ignored**（50 个 `test result: ok` 块），fasti-core lib **431 passed**（M44.3 基线 722 / 421，净增 6 项模块单测 + 4 项 runtime 单测 + 4 项集成测试）。
+- `bash scripts/ci-smoke.sh`：`passed=true`、trace hash `10618009838705198424` **未漂移**；新字段实读 `identity_scope_boundaries=143`、`identity_scope_jumps=0`、`identity_scope_reason_union=3`（smoke 配置了沙箱且不注入他者事件，边界前后 scope 均为 `SandboxDomain`，符合预期）。
+- `git diff --check` 通过。日志：`/tmp/m444b_test_full.log`、`/tmp/m444b_smoke.log`（首轮含失败的全量日志 `/tmp/m444_test_full.log` 保留作 M43 边界冲突证据）。
+
+**新增测试**
+
+| 位置 | 用例 | 断言要点 |
+| --- | --- | --- |
+| `identity_scope_jump.rs` | `reason_codes_are_distinct_single_bits_and_slots_match` | 5 码单比特、互不重叠、槽位数一致 |
+| `identity_scope_jump.rs` | `unchanged_scope_reports_structural_reasons_only` | 无跳变只报两个结构性码 |
+| `identity_scope_jump.rs` | `mirror_rebuild_clearing_social_context_is_attributed` | SocialContext→非 SocialContext 归因镜映清空 |
+| `identity_scope_jump.rs` | `sandbox_configuration_change_is_attributed_in_both_directions` | 沙箱配置变化双向归因 |
+| `identity_scope_jump.rs` | `suppressed_counts_drive_the_suppression_reason` | 抑制计数驱动 `VALUES_SUPPRESSED`；0 抑制不置位 |
+| `identity_scope_jump.rs` | `evaluation_is_pure_and_repeatable` | 幂等 |
+| `runtime.rs` | `decision_context_is_neutral_without_a_current_other_event` | 无当前他者事件 → 关系中性 |
+| `runtime.rs` | `decision_context_scopes_the_relationship_to_the_current_other` | 按当前他者作用域化；未知 key 中性 |
+| `runtime.rs` | `mirror_rebuild_boundary_reports_the_identity_scope_jump` | 重建边界报 SocialContext→Unspecified 跳变 |
+| `runtime.rs` | `rebuild_boundary_counts_stable_values_suppressed_by_the_new_scope` | 真实 `StablyClaimed` 记录的稳定/抑制计数 |
+| `m44_scope_tests.rs` | `relationship_reference_is_neutral_without_a_current_other_event` | 集成：无当前他者事件中性 |
+| `m44_scope_tests.rs` | `relationship_reference_never_leaks_across_others` | 集成：跨他者不串用 |
+| `m44_scope_tests.rs` | `rebuild_boundary_reports_identity_scope_jump_from_social_context` | 活会话 `restore_memory()` 边界报跳变 |
+| `m44_scope_tests.rs` | `fresh_process_boundary_reports_structural_reasons_without_claiming_a_jump` | 新进程边界只报结构性码、`jumps == 0`、状态文件字节不变 |
+
+**远端 CI 证据**
+
+- 代码提交 `eade75128e199ca1622c50137287d78cf584396c` → CI run `47488346863`（`CI`，`.github/workflows/ci.yml`），结论见 M44.4 handoff（`/home/user/Doubao/chats/3845398006262272/M44-HANDOFF-2026-12-05-M44.4.md`）。本轮未触发 Release Gate。
+
+**遗留**
+
+- 社会镜映持久化未做（§3.5 冻结，另立工单）。
+- 跨进程 scope 数值 diff 不可得，只给封闭原因码 + 抑制计数（拍板 1）。
+- M44.3 检出的 `EVIDENCE_ABOVE_CAP` / `IDENTITY_EVICTED_BY_CAP` 差异仍未修（是否修需另立工单）。
+- `decide_with_options()` 路径仍不应用关系权重（只有 `decide()` → `generate()` 会），本轮未改。
+
+**回滚**：单提交 revert（`eade751`）；`latest_relationship()` 需随 revert 一并恢复（无其他使用者，恢复无副作用）；报告字段与只读模块可整体移除，不影响任何写入路径与持久化格式。
