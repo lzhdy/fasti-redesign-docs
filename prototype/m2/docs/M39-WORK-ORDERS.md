@@ -328,3 +328,49 @@ M39.3 先加失败计数、统计/审计透出与运维可见性；再设硬上�
    生产改动，与 M39.4 一致）；ci-smoke `passed=true`，trace hash `10618009838705198424` 未漂移；
    `cargo fmt --all -- --check`、`cargo check --workspace --all-targets`、`git diff --check` 全 clean。
    本机无 `cargo-clippy` 组件，任何文档不得写「本地 clippy 通过」。
+
+### 10.5 M39.6 资源上界复核与压缩健康接入拍板（§5 M39.6、§6.3 要求）
+
+开工前核实（均读源码，不是推测）：
+
+1. `AutonomyDriver::finish` 的 `passed` 已对队列、输出、审计环、目标、记忆、学习条目设容量上界，
+   但 `max_rss_kb` 与 `max_state_bytes` **只采样上报、无任何上界**。
+2. `scripts/soak.sh` 的 python 段只断言 `passed` 与 realtime/deterministic 语义字段一致，
+   **未显式复核任何资源上界**；RSS 与状态字节仅写进 manifest 的 `realtime_summary`。
+3. M39.3 的 `LearningCompactionHealth` **完全未进 autonomy 报告**；§10.2 第 6 条已把
+   「压缩失败告警接入 autonomy 报告」留给 M39.6/M39.7。
+4. `FileLearningStore::attempt_compaction` 在每次追加后、`journal_lines >= COMPACT_JOURNAL_LINES`
+   （1 024）时压缩并清零，因此采样点 journal 水位正常应 ≤ 1 024，超过即压缩失败。
+5. `Runtime::learning_compaction_health(&self)` 只读；`fasti-autonomy` 仅依赖 `fasti-core`，
+   接入不需要新依赖、新端口或新写门。
+
+据此拍板：
+
+1. **上界由报告自描述（`bound_*` 字段），脚本只做显式复核**。利：避免 Rust 常量与 shell 脚本
+   双份数值漂移，归档 manifest 直接引用同一组数。弊：报告 JSON 增加 12 个字段。
+2. **上界取值**：`MAX_RSS_KB = 64 MiB`（实测 4 820 KiB，≈13.6×）、`MAX_STATE_BYTES = 4 MiB`
+   （实测 250 460 B，≈16.7×）；学习 journal 上界取 `COMPACT_JOURNAL_LINES = 1 024` 而非硬上界
+   4 096——采样水位超过 1 024 就等于压缩失败，属必须暴露的故障。利：把「无界增长」变成可判定的红。
+   弊：余量是拍板值不是推导值，容量配置调整后需同步复核。
+3. **上界进 `passed`**，不只写进 soak 脚本：任何 autonomy 运行（含 ci-smoke 与全部 autonomy 测试）
+   受同一组上界约束。弊：`passed` 变严格；实测 705 项测试与 ci-smoke 全绿。
+4. **压缩健康进报告**：`max_learning_journal_lines`（跨重启取最大）、`max_compaction_failures`
+   （各会话最大值，不跨重启）、`learning_at_hard_bound`（任一会话达界），并进 soak 的语义一致性比对。
+5. **零生产语义改动**：只调只读方法，不写状态、不发审计事件、不改提交顺序。实证：ci-smoke
+   trace hash 仍为 `10618009838705198424`；1800 秒口径 trace hash 仍为 `2679075127728463834`
+   （与 M38.6 soak 同口径），改动前后一致。
+6. **本轮明确未成立项（不得在后续文档中升格）**：1800 秒口径 soak 未触发压缩路径（journal 峰值
+   866 < 1 024），压缩成功/失败/硬上界路径仍只由 M39.3 单测与 `m39_compaction_tests` 覆盖；
+   上界余量为拍板值；`max_compaction_failures` 不跨重启；1800 秒是单次采样而非长稳结论；
+   压缩失败仍无外部告警通道；三个状态文件仍无 schema 版本号字段。
+7. **门禁数值（权威记录）**：workspace **705 passed / 0 failed / 0 ignored**（48 个
+   `test result: ok` 块，较 M39.5 的 704 增 1 = 新增
+   `resource_bounds_are_self_describing_and_respected`）；ci-smoke `passed=true`，trace hash
+   `10618009838705198424` 未漂移；`cargo fmt --all -- --check`、
+   `cargo check --workspace --all-targets`、`git diff --check` 全 clean。远端 CI run
+   `47473525302`（headSha `abbb534`）conclusion=success。本机无 `cargo-clippy` 组件，
+   任何文档不得写「本地 clippy 通过」。
+8. **证据位置**：`prototype/m2/benchmarks/2026-12-05-m39.6-soak-bounds.md`（上界表、实测、
+   未成立项）、`benchmarks/2026-12-05-m39.6-soak-18000-ticks.json`（全量报告）、
+   `benchmarks/2026-12-05-m39.6-short-soak-manifest.json`（120 秒 manifest，含
+   `resource_bounds` / `compaction_health` / 逐文件 SHA-256）。

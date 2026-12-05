@@ -1,0 +1,117 @@
+{
+  "commands": {
+    "deterministic": "cargo run --release -p fasti-autonomy -- --state-dir /tmp/m396-soak-short/state-deterministic --ticks 1200 --tick-ms 100 --restart-sec 300 --decision-ms 1000 --goal-cooldown-sec 45 --progress-sec 60",
+    "realtime": "cargo run --release -p fasti-autonomy -- --state-dir /tmp/m396-soak-short/state-realtime --duration-sec 120 --tick-ms 100 --restart-sec 300 --decision-ms 1000 --goal-cooldown-sec 45 --progress-sec 60"
+  },
+  "compaction_health": {
+    "learning_at_hard_bound": false,
+    "max_compaction_failures": 0
+  },
+  "created_at_utc": "2026-12-05T03:29:09.077803+00:00",
+  "duration_sec": 120,
+  "environment": {
+    "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+    "machine": "x86_64",
+    "platform": "Linux-6.6.95.bck.4-rc5-amd64-x86_64-with-glibc2.35",
+    "python": "3.12.11",
+    "runner_os": "local",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "uname": "Linux vefaas-i5x0vxom-bbt3by2lr8-dc9o60o1fa13sfu98ts0-sandbox 6.6.95.bck.4-rc5-amd64 #rc5 SMP Debian 6.6.95.bck.4-rc5 Tue Nov  3 08:37:47 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux"
+  },
+  "files": {
+    "soak-deterministic.json": {
+      "bytes": 1381,
+      "sha256": "ebd2b5f660de2cb04661975365e10b48b1da67c0e9105172602dc243b5e60500"
+    },
+    "soak-deterministic.stderr.log": {
+      "bytes": 568,
+      "sha256": "1d4c67ed4d2edc204fb526986eda2fc37d692812726d4567cab1f7428bf7735a"
+    },
+    "soak-realtime.json": {
+      "bytes": 1386,
+      "sha256": "a4aadb17974d0e1e7fd4633548901c2a5766b7bbb102efe158e61792d3031b99"
+    },
+    "soak-realtime.stderr.log": {
+      "bytes": 569,
+      "sha256": "6faa80412fe0a1051497adf5a4e81531bc63cb43279541cce1d71c5610e892b9"
+    },
+    "state-deterministic/goals.fasti": {
+      "bytes": 1020,
+      "sha256": "f336c9c06a50b052a7aa8d7345f1b53910b8a86933e1a02121c98a4a7dc99322"
+    },
+    "state-deterministic/learning.fasti": {
+      "bytes": 3804,
+      "sha256": "f57f24146648a50ff6e9fb83c9689568daa0ccd065082f482e75967f08b02fac"
+    },
+    "state-deterministic/memory.fasti": {
+      "bytes": 10582,
+      "sha256": "6d8b58e130e06ca2eee3ea53687169ff2547878c8356d469bba44b5f3346b55c"
+    },
+    "state-realtime/goals.fasti": {
+      "bytes": 1020,
+      "sha256": "f336c9c06a50b052a7aa8d7345f1b53910b8a86933e1a02121c98a4a7dc99322"
+    },
+    "state-realtime/learning.fasti": {
+      "bytes": 3804,
+      "sha256": "f57f24146648a50ff6e9fb83c9689568daa0ccd065082f482e75967f08b02fac"
+    },
+    "state-realtime/memory.fasti": {
+      "bytes": 10582,
+      "sha256": "6d8b58e130e06ca2eee3ea53687169ff2547878c8356d469bba44b5f3346b55c"
+    }
+  },
+  "git_commit": "bc8e5f202a228130d3c1a1e76e595d350e90a7b5",
+  "realtime_summary": {
+    "last_progress_tick": 1190,
+    "max_progress_gap_ticks": 69,
+    "max_rss_kb": 1792,
+    "max_state_bytes": 15406,
+    "max_tick_us": 156043,
+    "progress_windows": 20,
+    "restarts": 0,
+    "stalled_windows": 4,
+    "tick_overruns": 2,
+    "trace_hash": 6884312448410804724,
+    "wall_duration_ms": 120000
+  },
+  "resource_bounds": {
+    "max_audit_len": {
+      "bound": 8192,
+      "measured": 8181
+    },
+    "max_goal_len": {
+      "bound": 64,
+      "measured": 3
+    },
+    "max_learning_entries": {
+      "bound": 256,
+      "measured": 20
+    },
+    "max_learning_journal_lines": {
+      "bound": 1024,
+      "measured": 56
+    },
+    "max_memory_len": {
+      "bound": 4096,
+      "measured": 79
+    },
+    "max_output_len": {
+      "bound": 256,
+      "measured": 0
+    },
+    "max_queue_len": {
+      "bound": 256,
+      "measured": 0
+    },
+    "max_rss_kb": {
+      "bound": 65536,
+      "measured": 1792
+    },
+    "max_state_bytes": {
+      "bound": 4194304,
+      "measured": 15406
+    }
+  },
+  "tick_count": 1200,
+  "tick_ms": 100
+}
