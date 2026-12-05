@@ -1,0 +1,182 @@
+# M45 工单：运维与部署加固
+
+- 冻结时间：2026-12-05
+- 开工 HEAD：`02bc939`（第五轮外部评审吸收回写；远端 CI run `47497252999` success）
+- 主线位置：阶段 F 第二站；M44 长期关系可观测性已收口；M46 真实感知/行动适配器的前置；M39 遗留缺口归本里程碑
+- 主要范围：配置、健康检查、备份恢复、资源限额、日志保留、监督器、观测面板
+- 范围纪律：保持单写者部署模型；不接网络、认证、多租户、多写者锁或 fencing；不新增第四个主状态文件；不把 Runtime 变成常驻守护进程；只交付可引用、可审计、可重放、可回滚的**运维契约**，不推进任何门槛
+
+## 1. 大白话目标
+
+现在这套系统「能跑、能测、能重放」，但**不能被运维**。具体说：
+
+1. 出事的时候没有可执行的恢复步骤——手册里有排查顺序，没有「先停什么、再校验什么、怎么确认恢复成功」的 SOP。
+2. 没有备份。唯一的备份是记忆文件 V1–V3 升 V4 时的一次性迁移备份，运维侧一份都没有。
+3. 配置一半是隐形的：`AutonomyConfig` 有 16 个字段，命令行只暴露 9 类；容量类参数（总线、审计环、记忆容量、活性阈值）**根本没有入口**，而 M39.6 的手册却写着「容量配置调整后必须重新复核上界」。
+4. `--state-dir` 默认是相对路径 `fasti-autonomy-state`，门禁全部显式传参，所以这个默认值从来没在门禁里露过脸——但生产部署忘传参数就会把状态写在当前目录，直接踩单写者纪律。
+5. 「健康检查」和「监督器」确实存在，但它们属于 L5 维护子系统（`fasti-maintenance` worker + supervisor），**不监督 Runtime**。Runtime 本身是一次性验收 harness，没有健康检查、没有状态入口、没有进程级监督。
+6. 手册 §7 的验证命令和 `verify.sh` 实际跑的不一致：手册列了 7 条 `maintenance_resilience.py` 命令，release gate 只跑其中 1 条（`self-test`）。
+
+一句话：**M45 不做「把它部署成常驻服务」，只做「让它在失败、崩溃、磁盘异常、配置错误时，有可执行的恢复步骤、可校验的证据和明确的退出码」。** 常驻部署形态留到 M46/M48 之后另议。
+
+## 2. 现状实读（M45.1）
+
+### 2.1 路线图与正本要求
+
+1. 路线图 `M26-ROADMAP-2026-12-03.md:395-398` 定义 M45：「配置、健康检查、备份恢复、资源限额、日志保留、监督器、观测面板；保持单写者模型，除非另行设计多写者协议」，验收为「崩溃、磁盘/端口故障、长稳 soak 有运维手册和恢复步骤」。
+2. 路线图 §10 依赖段写「M45 依赖 M39」。
+3. `M39-CLOSURE-2026-12-05.md` §6 明确十项未成立事项，其中与 M45 直接相关的有六项：三状态文件无 schema 版本号字段（第 2 条）、压缩失败无外部告警通道（第 3 条）、1800 秒 soak 未触发压缩路径（第 4 条）、资源上界余量是拍板值且容量调整后必须复核（第 5 条）、撕裂尾行由写半行 + SIGKILL 构造（第 6 条）、静态扫描不覆盖运行时动态拼接路径（第 7 条）、1800 秒是单次采样不是长稳结论（第 8 条）。
+4. 路线图 §12 要求每个里程碑回写：契约卡或端口定义、实现与测试、故障注入/边界/soak 证据、基准数值与资源上界、总纲段落与 changelog、README/运维手册必要段落、Git 提交与交接件、未实现边界清单。
+5. 总纲 §6「明确不做」与 `SPEC-PERSIST-01`/`SPEC-PERSIST-02` 约束：不新增第四个主状态文件、不接网络、不做多写者；`SPEC-SINGLE-WRITER-01` 要求每份状态只有一个权威写者。
+
+### 2.2 当前代码与文档证据（已核实）
+
+1. **Runtime 是验收 harness，不是服务**：`crates/fasti-autonomy/src/lib.rs:5` 注释写明 "It is an acceptance harness, not a ..."；`crates/fasti-autonomy/src/main.rs:13-25` 的 usage 只有 `soak` 与 `bench` 两个子命令，**没有 `health`、`status` 或守护模式**。
+2. **`restarts` 是进程内模拟重启，不是崩溃恢复**：`AutonomyConfig::restart_ticks()`（`lib.rs:89-94`）按 `restart_interval / tick_interval` 折算 tick 数，到点后在同一进程内重建 Runtime。真实进程崩溃恢复只有 M39.4 的子进程 SIGKILL drill（`crates/fasti-core/tests/m39_crash_drill_tests.rs`，6 项）。
+3. **配置面一半不可见**：`AutonomyConfig` 共 16 个字段（`lib.rs:41-57`）；`main.rs:52-77` 只暴露 `--state-dir`、`--duration-sec`、`--tick-ms`、`--restart-sec`/`--restart-ms`、`--decision-ms`、`--goal-cooldown-sec`/`--goal-cooldown-ms`、`--progress-sec`、`--ticks`（bench 另有 `--iterations`）。**未暴露**：`seed=42`、`bus_capacity=256`、`audit_capacity=8_192`、`memory_capacity=4_096`、`require_completion=true`、`liveness_window_ticks`、`max_allowed_progress_gap_ticks`。
+4. **参数校验几乎为零**：`main.rs:86` 只校验 `--tick-ms > 0`；其余参数无范围校验、无互斥校验、无配置文件、无配置版本。
+5. **`--state-dir` 默认值是相对路径**：`lib.rs:70` 为 `PathBuf::from("fasti-autonomy-state")`。`scripts/ci-smoke.sh` 用 `mktemp -d`、`scripts/soak.sh` 用 `$ARTIFACT_DIR/state-realtime` 与 `state-deterministic`，**门禁全部显式传参，默认值风险从未被门禁覆盖**。
+6. **无运维备份**：全仓唯一备份是记忆文件 V1–V3 升 V4 的一次性迁移备份 `MEMORY_V4_BACKUP_SUFFIX = ".v4-migration-backup"`（`crates/fasti-core/src/ports.rs:106`，实现在 `:1536-1566`，先写临时文件再 `rename`，已存在则不覆盖）。运维手册全文 grep「备份」**零命中**。
+7. **无恢复 SOP**：手册 §14.4 有重启与恢复**排查**顺序，§15.2 有跨文件不一致的显式处置口径（`cross_file_watermark_report()` 只读检测、只检测不修复、孤儿行永久可见），但**没有**「停写 → 校验 → 替换 → 重启 → 复核」的可执行恢复步骤与成功判据。
+8. **健康检查与监督器只覆盖 L5 维护子系统**：手册 §1–§5 描述 `fasti-maintenance`（行协议 `accept/resume/compact/status/health/quit`）、`fasti-maintenance-supervisor`（健康探测、重启退避、崩溃循环熔断、状态文件）、`fasti-maintenance-status`（只读 JSON）、`fasti-maintenancectl`（`start/stop/status`）。手册 §1 明确 `GoalStorePort`/`LearningStorePort`「当前由 Runtime API 使用，**未接入 `fasti-maintenancectl` 命令**」。systemd 样例 `deploy/systemd/fasti-maintenance-internal.service` 的 `ExecStart` 指向 `--memory-file /var/lib/fasti/memory.txt`，即 L5 维护协议文件，**不是三状态文件目录**。
+9. **资源限额只有报告自描述，没有 OS 层兜底**：报告自带 9 个 `bound_*` 字段并进 `passed`（`MAX_RSS_KB = 64 MiB`、`MAX_STATE_BYTES = 4 MiB`、`bound_learning_journal_lines = 1_024`），`scripts/soak.sh` 有 9 组 `max_* <= bound_*` 断言、压缩健康断言与 manifest 的 `resource_bounds`/`compaction_health`/`files`（逐文件字节数 + SHA-256）。systemd 样例只有 `LimitNOFILE=65536`、`ProtectSystem=strict`、`ReadWritePaths`、`NoNewPrivileges`、`PrivateTmp`，**没有 `MemoryMax` 或 `CPUQuota`**；脚本层无 `ulimit`。
+10. **日志无轮转**：监督器 stderr 日志 `<memory-file>.supervisor.log`（手册 §3 派生物表）无大小上界、无轮转；soak artifact 保留 30 天（`.github/workflows/release-gate.yml` 的 `retention-days: 30`）；审计环 8 192 与学习 journal 1 024/4 096 是内存/文件内有界，不是保留策略。
+11. **无观测面板**：`grep -rln "prometheus|metrics|exporter|dashboard|/healthz" crates/ scripts/ deploy/` 只命中 `crates/fasti-core/src/growth_registry.rs` 的内部字段名。现有可观测产物只有 JSON 报告与 soak manifest。
+12. **手册验证命令与门禁不一致**：手册 §7 列 `cargo test --workspace` 加 7 条 `maintenance_resilience.py` 命令（`self-test`、`sigkill --rounds 3`、`fault-drills`、`recovery-bench`、`ipc-bench`、`log-growth`、`soak`）；`scripts/verify.sh` 只跑 `maintenance_resilience.py self-test`，其余 6 条不在任何工作流里。CI（`.github/workflows/ci.yml`）只跑 fmt、`cargo check --workspace`、`cargo test --workspace --no-fail-fast -- --test-threads=1`、`cargo build --workspace --all-targets` 与 `./scripts/ci-smoke.sh`，**不跑 verify.sh、soak.sh 或任何 maintenance 脚本**；release gate 每日 18:00 UTC 与手动触发，跑 `verify.sh` + `soak.sh` + artifact 上传。
+13. **零网络**：M39/M40/M41/M44 均声明不接网络、异步、线程、SDK，`fasti-core` 零第三方依赖（`fasti-maintenance` 另依赖 `signal-hook` 与 `libc`）。因此路线图验收条里的「端口故障」在当前架构下**没有对应物**。
+14. **磁盘/权限故障无实测**：手册 §16.4 只在排查顺序里提到「按 `last_failure_code` 查磁盘只读挂载、空间不足或权限抖动」，没有故障注入证据；且 `soak.sh` 断言 `max_compaction_failures == 0`、`learning_at_hard_bound is False`，而 1800 秒实测 journal 峰值 866 < 1 024，**压缩成功/失败/硬上界路径在长跑里从未被真实触发**。
+15. **长稳口径未定**：M39.6 明确「1800 秒是单次采样不是长稳结论」，wall-clock 量（`tick_overruns`、`max_tick_us`、`wall_duration_ms`）不进语义一致性比对。
+
+### 2.3 按七项范围逐项核对
+
+| 范围项 | 现状 | 缺口 |
+| --- | --- | --- |
+| 配置 | 16 字段、9 类 CLI、仅 1 条校验、默认值相对路径 | 容量与活性参数无入口、无参数表、无留痕（除 soak manifest 记命令行）、默认值有单写者风险 |
+| 健康检查 | L5 worker 有 `health` 行协议与 supervisor 探测 | Runtime 无健康检查、无只读状态入口、无退出码语义文档 |
+| 备份恢复 | 仅 V4 迁移一次性备份 | 无运维备份流程、无保留份数、无恢复 SOP、无恢复演练 |
+| 资源限额 | 报告自描述 9 个 `bound_*` 并进 `passed`，soak 有断言与 manifest | 无 OS 层兜底（无 `MemoryMax`/`CPUQuota`/`ulimit`）；容量不可调导致「调整后复核上界」无法执行 |
+| 日志保留 | 审计环与 journal 有界；artifact 保留 30 天 | 监督器日志无轮转；失败现场保留规则未成文；无保留策略表 |
+| 监督器 | `fasti-maintenance-supervisor` 完整（退避、熔断、状态文件、审计） | **不监督 Runtime**；Runtime 无进程级监督与自动重启；两种部署方案都只覆盖 L5 worker |
+| 观测面板 | JSON 报告 + soak manifest | 无面板、无指标导出、无只读汇总入口 |
+
+### 2.4 按三类验收逐项核对
+
+| 验收条 | 现状 | 缺口 |
+| --- | --- | --- |
+| 崩溃 | M39.4 子进程 SIGKILL drill 6 项覆盖三状态文件的撕裂恢复与 fail-closed | 无「Runtime 进程崩溃后如何重启、如何确认恢复正确」的运维步骤与校验清单；`restarts` 是进程内模拟，不能当崩溃恢复证据 |
+| 磁盘/端口故障 | 端口：零网络，**不适用**；磁盘：只有排查顺序 | 无只读挂载/空间不足/权限抖动的故障注入证据；压缩失败与硬上界路径从未在长跑触发 |
+| 长稳 soak | 1800 秒 realtime + 18 000 tick deterministic replay，含 manifest 与 artifact | 「长稳」判定口径未定；1800 秒被明确标为单次采样；无更长口径或显式声明 |
+
+## 3. 自主拍板
+
+### 3.1 部署形态：不做常驻守护进程
+
+M45 **不**把 Runtime 变成常驻服务。理由：常驻化会引入进程生命周期管理、并发写者风险、健康端点（需要网络或本地 socket）、以及与「验收 harness」定位的冲突，而当前单写者纪律要求「同一状态目录不得同时运行两个 Runtime」。M45 的「部署加固」定义为：**让一次性验收运行在失败、崩溃、磁盘异常、配置错误时有可执行的恢复步骤、可校验的证据与明确的退出码**。常驻部署形态留 M46/M48 之后另议。
+
+### 3.2 「端口故障」不适用，改为磁盘与权限故障
+
+系统零网络，端口故障没有对应物。M45 验收条改为「**崩溃 / 磁盘与权限故障 / 长稳 soak** 三类」，并在手册里显式写明「本系统不提供网络端口，因此不存在端口故障场景；不得为了凑验收条引入网络监听」。
+
+### 3.3 记忆写入/恢复判据统一排在第一个实现子工单
+
+第五轮外部评审的 A1（`memory.rs` 写入用 `wrapping_add` 且不校验、恢复用 `checked_add` 且严格校验）已核验为**判据不对称**；可达性方面，L6 提升路径有 `validate_memory_envelope` + `validate_evidence_refs`（拒空、拒超过 8 条、拒 0、拒重复）+ `parent_event_id != 0` 守卫，事件与沙箱路径用非零 `event.id` / `outcome.outcome_id`，因此**当前生产路径不可达**，属防御性加固。但它正好是 M45 备份恢复 SOP 的判据基础：**先修判据，再写手册**，否则手册会把假不变式固化进运维契约。工单第一步必须先出 `write()` 签名变更的影响面清单。
+
+### 3.4 配置面：先成表与留痕，再谈可配
+
+不新增配置文件（避免第二份配置源与漂移）。做三件事：① 手册新增 Runtime 参数表（全部 16 个字段的默认值、取值范围、影响、上界复核要求），未暴露字段明确标注「不可配置，修改须改代码并复核上界」；② `--state-dir` 改为**必填**，缺省即报错退出（消除相对路径默认值）；③ 配置留痕扩展到 ci-smoke（当前只有 soak manifest 记命令行）。
+
+### 3.5 健康检查：只读状态入口，不加网络端点
+
+给 `fasti-autonomy` 增加只读 `status` 子命令（或等价只读入口）：读状态目录的三状态文件水位、`cross_file_watermark_report()`、`learning_compaction_health()` 与最近一次报告，零写入、零审计事件、零网络；并把退出码语义写进手册（0=可继续、1=需要人工处置、2=状态损坏 fail-closed）。**不加** HTTP/socket 健康端点。
+
+### 3.6 备份恢复：SOP + 演练脚本，严禁自动修复
+
+定义三状态文件的备份方式（停写 → 原子复制 → SHA-256 清单 → 保留份数）、恢复步骤（停写 → 校验清单 → 替换 → 重启 → 跑跨文件水位报告与压缩健康 → 一次 ci-smoke 级校验）与成功判据。恢复演练只在临时目录的副本上做，**不动生产状态**。沿用 M39 口径：**只检测不修复**，禁止自动回滚、自动补写、静默丢弃。
+
+### 3.7 故障注入走独立脚本，不进 CI 主门禁
+
+磁盘只读挂载、空间不足、权限抖动与压缩失败/硬上界路径会让 `passed` 变红或需要特殊环境，因此沿用 M44.5 的独立脚本范式：**独立脚本 + 独立报告 + 独立 trace hash**，不进 `ci-smoke.sh`、不进 `ci.yml`、不改现有断言。
+
+### 3.8 日志保留与 OS 限额：兜底不是判据
+
+监督器日志给轮转方案（优先交给 systemd journal 并给配置建议）；soak artifact 保留天数与失败现场保留规则成文。OS 层补 `MemoryMax`/`CPUQuota`/`ulimit`，但必须写明：**OS 限额是兜底，判据仍是报告自描述的 `bound_*` 与 `passed`**，两者不得互相替代。
+
+### 3.9 M39 遗留：schema 版本号只做检测，不改格式
+
+三状态文件的 schema 版本号字段会改文件格式并需要迁移方案，**超出 M45 范围**。M45 只做只读检测与文档声明（把「版本即 header 字符串」写成显式已知缺口与检测口径），不改格式、不做迁移。撕裂尾行构造方式、静态扫描动态拼接缺口、CI wall-clock 分层同样只做登记与口径，不在本里程碑硬修。
+
+## 4. 冻结的 M45 契约方向
+
+1. **配置**：参数表 + `--state-dir` 必填 + 配置留痕；不新增配置文件、不新增配置源。
+2. **健康检查**：只读状态入口 + 退出码语义；不加网络端点、不加守护进程。
+3. **备份恢复**：SOP + 保留份数 + 恢复演练脚本；只检测不修复。
+4. **资源限额**：报告自描述上界仍是唯一判据；OS 限额只做兜底并显式声明。
+5. **日志保留**：轮转方案 + 保留策略表 + 失败现场保留规则。
+6. **监督器**：M45 不给 Runtime 加监督器；显式记录「现有 supervisor 只覆盖 L5 维护 worker」。
+7. **观测面板**：M45 只做只读汇总入口，不做指标导出与面板。
+8. **故障注入**：独立脚本、独立报告、独立 trace hash，不进 CI 主门禁。
+
+## 5. 拆分工单
+
+### M45.1 现状复核与工单冻结
+
+本工单。产出本文件与路线图 M45 段更新；零代码改动。
+
+### M45.2 记忆写入/恢复判据统一（外部评审 A1）
+
+第一步出 `MemoryLedger::write()` 签名变更的影响面清单（调用点、测试、错误传播）；单一校验函数供写入与恢复共用；`checked_add` 取代 `wrapping_add`；补「写入即合法」不变式测试与 ID 回绕拒绝测试。不改磁盘格式、不改 `.fasti` 行格式。
+
+### M45.3 配置面固化与留痕
+
+手册新增 Runtime 参数表（16 字段全覆盖）；`--state-dir` 改必填；配置留痕扩展到 ci-smoke；不新增配置文件。
+
+### M45.4 只读健康/状态入口与退出码语义
+
+`fasti-autonomy` 只读 `status` 入口（跨文件水位报告 + 压缩健康 + 三文件水位 + 最近报告），零写入零审计零网络；退出码语义写进手册。
+
+### M45.5 备份与恢复 SOP + 恢复演练脚本
+
+备份方式、保留份数、恢复步骤、成功判据；演练脚本只在临时副本上执行并出报告。
+
+### M45.6 磁盘与权限故障注入 + 压缩失败路径实测
+
+只读挂载、空间不足、权限抖动三类注入；让压缩失败与硬上界路径真实触发一次并留证据；独立脚本，不进 CI 主门禁。
+
+### M45.7 日志/产物保留与 OS 层资源限额
+
+监督器日志轮转方案、artifact 与失败现场保留规则、systemd `MemoryMax`/`CPUQuota` 与脚本 `ulimit` 兜底；Runtime 部署形态按 §3.1 显式声明。
+
+### M45.8 M39 遗留登记、文档矩阵与 Git/CI 收口
+
+M39 未成立事项的登记与口径（schema 版本号只检测不改格式、撕裂构造方式、静态扫描缺口、CI wall-clock 分层、关系对照脚本只读守卫）；运维手册新增 M45 章节；总纲、注册表、路线图、README 回写；Git/CI 收口与交接件。
+
+## 6. 全局验收口径
+
+1. 三类场景（崩溃 / 磁盘与权限故障 / 长稳 soak）各有一条**可执行的恢复步骤**与**成功判据**，且能指出对应脚本、报告字段与退出码。
+2. 配置可核对：任一次运行都能从报告或 manifest 还原全部生效参数；`--state-dir` 缺省必须失败。
+3. 单写者不被破坏：新增入口全部只读或只在临时副本上写；不新增第四个主状态文件、不新增写者。
+4. 故障注入证据不进 CI 主门禁、不改 `ci-smoke.sh` 与 `ci.yml` 的既有断言。
+5. 门槛口径不变：门槛 7 仍为部分成立，门槛 8 仍无任何结论；M45 不推进任何门槛。
+
+## 7. 明确不做
+
+- 不把 Runtime 变成常驻守护进程，不加网络监听、健康端点、认证或多租户；
+- 不新增多写者锁、fencing 或跨文件事务；
+- 不新增第四个主状态文件，不改 `.fasti` 行格式，不做 schema 版本号迁移；
+- 不做指标导出与观测面板；
+- 不自动修复跨文件不一致，不静默丢弃孤儿行；
+- 不宣称人格、人格权、灵魂、主观体验、自由意志、真实自我、真实文化理解、门槛 7 完整成立或门槛 8 成立。
+
+## 8. 风险与回滚
+
+1. **M45.2 改 `write()` 签名**是本里程碑最大风险：可能触及多处调用点与测试。缓解：先出影响面清单再改；保留旧行为语义（除 ID 分配与校验）；失败即回滚该子工单提交。
+2. **`--state-dir` 改必填**会破坏现有调用（ci-smoke、soak、bench、文档示例、手册 §14.1 命令行）。缓解：同一子工单内一次性更新全部调用点与文档，CI 实跑验证。
+3. **故障注入可能污染状态目录**：缓解：只在临时目录/副本上注入，脚本默认拒绝在生产状态目录运行。
+4. **OS 限额可能让长跑提前失败**：缓解：限额取报告上界的整数倍并写明是兜底；先在本地与 release gate 观察一轮再固化。
+5. 每个子工单独立提交、独立可回滚；文档轮与代码轮分开提交。
+
+## 9. M45.1 基线证据
+
+- 开工 HEAD `02bc939`，工作区干净；本轮零代码改动。
+- 本地门禁实跑：`cargo fmt --all -- --check`、`cargo check --workspace --all-targets`（0 warning）、`cargo test --workspace --no-fail-fast -- --test-threads=1`（742 passed / 0 failed / 0 ignored，52 个 `test result` 块，fasti-core lib 431）、`bash scripts/ci-smoke.sh`（`passed=true`、trace hash `10618009838705198424` 未漂移、`identity_scope_boundaries=143 / jumps=0 / reason_union=3`）、`git diff --check`。本机无 `cargo-clippy` 组件，不声明本地 clippy 通过。
+- 组件计数维持 3 ✅、6 🟡、0 ❌、1 🔌；门槛 7 仍为部分成立，门槛 8 仍无任何结论。
