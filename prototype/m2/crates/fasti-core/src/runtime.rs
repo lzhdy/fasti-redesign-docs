@@ -1480,6 +1480,47 @@ impl<S: MemoryStorePort, G: GoalStorePort, L: LearningStorePort, M: L6ModelPort>
         self.l6.outbound_host_health()
     }
 
+    /// M48.5 declare how many requests the out-of-process host can serve at
+    /// once. The value is clamped to `[1, L6_MAX_PENDING_REQUESTS]` and is
+    /// returned clamped, so a declaration can only narrow issuance and can
+    /// never widen it past the frozen M48.1 bound.
+    ///
+    /// A host that serves one request at a time — the usual case for a local
+    /// model — must declare `1`. Leaving it undeclared keeps the frozen M48.1
+    /// behaviour and is reported as undeclared, which is not a safe state for
+    /// a real host.
+    pub fn set_l6_outbound_host_concurrency(&mut self, concurrency: usize) -> usize {
+        self.l6.outbound_set_host_concurrency(concurrency)
+    }
+
+    /// M48.5 what the host declared, or `None` when nothing was declared.
+    pub fn l6_outbound_host_concurrency(&self) -> Option<usize> {
+        self.l6.outbound_host_concurrency()
+    }
+
+    /// M48.5 effective pending bound: the frozen constant unless the host
+    /// declared a smaller concurrency.
+    pub fn l6_outbound_pending_cap(&self) -> usize {
+        self.l6.outbound_pending_cap()
+    }
+
+    /// M48.5 declare a ceiling on cumulative issued requests for this volatile
+    /// ledger. Once the ceiling is reached, issuance stops and only the
+    /// `budget_rejections` counter moves: no request is created, `submit` is
+    /// not called, no decision changes and nothing is retried.
+    ///
+    /// The ledger is volatile, so this is a per-process session budget. Token
+    /// level cost control belongs to the host, which is the only side that
+    /// knows what a request costs.
+    pub fn set_l6_outbound_max_issued_requests(&mut self, ceiling: u64) -> u64 {
+        self.l6.outbound_set_max_issued_requests(ceiling)
+    }
+
+    /// M48.5 the declared ceiling, or `None` when nothing was declared.
+    pub fn l6_outbound_max_issued_requests(&self) -> Option<u64> {
+        self.l6.outbound_max_issued_requests()
+    }
+
     /// M48.4.0 active host probe. The port is injected by the caller, exactly
     /// like a lane invocation: the runtime never owns an out-of-process handle.
     ///

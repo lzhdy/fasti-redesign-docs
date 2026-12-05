@@ -265,6 +265,29 @@ impl L6RuntimeCoordinator {
         outcome
     }
 
+    /// M48.5 declare the host concurrency. Clamped to
+    /// `[1, L6_MAX_PENDING_REQUESTS]`, so it can only narrow issuance.
+    pub(crate) fn outbound_set_host_concurrency(&mut self, concurrency: usize) -> usize {
+        self.outbound.set_host_concurrency(concurrency)
+    }
+
+    pub(crate) fn outbound_host_concurrency(&self) -> Option<usize> {
+        self.outbound.host_concurrency()
+    }
+
+    pub(crate) fn outbound_pending_cap(&self) -> usize {
+        self.outbound.pending_cap()
+    }
+
+    /// M48.5 declare the cumulative issuance ceiling for this volatile ledger.
+    pub(crate) fn outbound_set_max_issued_requests(&mut self, ceiling: u64) -> u64 {
+        self.outbound.set_max_issued_requests(ceiling)
+    }
+
+    pub(crate) fn outbound_max_issued_requests(&self) -> Option<u64> {
+        self.outbound.max_issued_requests()
+    }
+
     pub(crate) fn outbound_host_health(&self) -> L6OutboundHostHealth {
         self.outbound.host_health()
     }

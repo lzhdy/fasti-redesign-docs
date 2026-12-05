@@ -117,6 +117,10 @@ pub struct L6OutboundStats {
     pub pings_unsupported: u64,
     /// M48.4.0 probe attempts refused locally because no session is bound.
     pub pings_not_bound: u64,
+    /// M48.5 issuances refused because the declared request ceiling was
+    /// reached. Observation only: nothing was created and nothing was
+    /// submitted, so no decision changed and nothing was retried.
+    pub budget_rejections: u64,
 }
 
 /// M48.2 outcome of one session handshake. Only `Accepted` binds anything.
@@ -499,6 +503,14 @@ pub struct L6OutboundLedger {
     session_nonce: u64,
     /// M48.2 expected model version bound by a handshake; `0` means unbound.
     session_model_version: u64,
+    /// M48.5 concurrency the host declared, clamped to
+    /// `[1, L6_MAX_PENDING_REQUESTS]`. `None` means undeclared, which keeps
+    /// the frozen M48.1 behaviour. A declaration can only narrow issuance,
+    /// never widen it.
+    host_concurrency: Option<usize>,
+    /// M48.5 ceiling on cumulative issued requests for this volatile ledger.
+    /// `None` means undeclared, which keeps the frozen M48.1 behaviour.
+    max_issued_requests: Option<u64>,
     next_sequence: u64,
     lane_tick: u64,
     pending: Vec<PendingRequest>,
@@ -521,12 +533,53 @@ impl L6OutboundLedger {
         Self {
             session_nonce,
             session_model_version: 0,
+            host_concurrency: None,
+            max_issued_requests: None,
             next_sequence: 0,
             lane_tick: 0,
             pending: Vec::new(),
             terminal: VecDeque::new(),
             stats: L6OutboundStats::default(),
         }
+    }
+
+    /// M48.5 declare how many requests the host can serve at once. The value
+    /// is clamped to `[1, L6_MAX_PENDING_REQUESTS]`, so a declaration can only
+    /// narrow issuance and can never widen it past the frozen M48.1 bound.
+    /// A host that serves one request at a time must declare `1`.
+    pub fn set_host_concurrency(&mut self, concurrency: usize) -> usize {
+        let clamped = concurrency.clamp(1, L6_MAX_PENDING_REQUESTS);
+        self.host_concurrency = Some(clamped);
+        clamped
+    }
+
+    /// M48.5 what the host declared, or `None` when nothing was declared.
+    pub fn host_concurrency(&self) -> Option<usize> {
+        self.host_concurrency
+    }
+
+    /// M48.5 effective pending bound: the frozen constant unless the host
+    /// declared a smaller concurrency.
+    pub fn pending_cap(&self) -> usize {
+        match self.host_concurrency {
+            Some(declared) => declared.min(L6_MAX_PENDING_REQUESTS),
+            None => L6_MAX_PENDING_REQUESTS,
+        }
+    }
+
+    /// M48.5 declare a ceiling on cumulative issued requests for this volatile
+    /// ledger. `0` is a valid ceiling and stops issuance immediately. Because
+    /// the ledger is volatile, this is a per-process session budget; a long
+    /// range budget belongs to the host, which is the only side that knows
+    /// what a request costs.
+    pub fn set_max_issued_requests(&mut self, ceiling: u64) -> u64 {
+        self.max_issued_requests = Some(ceiling);
+        ceiling
+    }
+
+    /// M48.5 the declared ceiling, or `None` when nothing was declared.
+    pub fn max_issued_requests(&self) -> Option<u64> {
+        self.max_issued_requests
     }
 
     pub fn session_nonce(&self) -> u64 {
@@ -694,7 +747,13 @@ impl L6OutboundLedger {
         snapshot: L6ReadOnlySnapshot,
         expected_model_version: u64,
     ) -> Result<L6OutboundRequest, L6OutboundDisposition> {
-        if self.pending.len() >= L6_MAX_PENDING_REQUESTS {
+        if let Some(ceiling) = self.max_issued_requests {
+            if self.stats.issued_requests >= ceiling {
+                self.stats.budget_rejections = self.stats.budget_rejections.saturating_add(1);
+                return Err(L6OutboundDisposition::CapacityRejected);
+            }
+        }
+        if self.pending.len() >= self.pending_cap() {
             self.stats.capacity_rejections = self.stats.capacity_rejections.saturating_add(1);
             return Err(L6OutboundDisposition::CapacityRejected);
         }

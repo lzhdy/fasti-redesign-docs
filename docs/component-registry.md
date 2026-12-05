@@ -330,6 +330,19 @@ M44 长期关系可观测性收口：脑角色主计数仍为 3 ✅、6 🟡、0
 - **不变量**：`L6_OUTBOUND_PROTOCOL_VERSION` 仍为 1（探测走 trait 默认方法，不升协议版本、不改帧 schema、不改握手四判顺序）；`l6_model.rs` 一个字节未改；`L6ProposalEnvelope` 字段零改动；默认 `tick()` 与 `tick_with_outbound_model` 零改动（探测不被任何既有路径调用）。
 - **证据边界**：`m48_4_0_pre_tests.rs` 5 项 + `fasti-autonomy` 单测 4 项 + `autonomy_tests.rs` 1 项只证明「结构差异下语义序列是否相同可判定、探测的零副作用可判定、默认路径零漂移」；不证明跨结构完全可重放已实现、不证明真实宿主可用、不证明探测在真实 IPC 下的超时与重试行为，不证明任何模型能力、人格、自我意识、主观体验、门槛 7 或门槛 8。
 
+### 3.23 M48.5 出站签发治理：并发声明与签发上限（跨切面协议契约，不计入脑角色端口计数）
+
+- **性质**：跨切面协议契约，与 §3.20–§3.22 同层；不新增端口（仍 10）、不新增 placeholder、不计入脑角色端口计数；**默认行为零改动**。
+- **宿主并发声明**：`L6OutboundLedger::host_concurrency: Option<usize>` + `set_host_concurrency(n) -> usize`；夹取 `[1, L6_MAX_PENDING_REQUESTS]`；有效上界 `pending_cap() = min(声明值, 2)`；未声明 = 2（与 M48.1 一致）。
+- **安全性质**：**只收窄、不放宽**——声明 0 夹到 1，声明 3 / 8 / `usize::MAX` 夹到 2；任何越界声明都不能使有效上界超过冻结常量。落地为**独立显式 setter**，不改握手签名（握手四判已冻结，改签名要动 26 项既有测试）。
+- **未声明不是安全状态**：真实宿主必须显式声明；本地单并发宿主必须声明 `1`，否则第二个请求会在宿主内排队、错过窗口、被白白烧掉。
+- **累计签发上限**：`L6OutboundLedger::max_issued_requests: Option<u64>` + `set_max_issued_requests(n) -> u64`；判定在 `prepare_request` **最前**（早于 pending 上界判定、早于序号自增）；超限只记 `L6OutboundStats::budget_rejections` 并返回 `Err(CapacityRejected)`；`0` 是合法上限。
+- **拒绝的零副作用**：不创建请求、不烧序号、不调宿主 `submit`、不改判定、不静默重试、不发审计事件（事件种类最大仍 55）、不驱动熔断。
+- **核心不按 token 设闸**：按 token 设闸需宿主在响应帧回传 token 数 → 改帧 schema → 升 `L6_OUTBOUND_PROTOCOL_VERSION` → 违反 M48.4.0 §7 范围纪律。因此**核心只数请求数，token 归宿主**（与「密钥只在宿主侧」同一原则）。账本易失 → 上限是**单进程会话预算**。
+- **实跑发现的代码事实**：宿主**永不响应时签发不会停**——请求过期（`L6_OUTBOUND_WINDOW_TICKS = 2`）后离开 pending 腾出槽位，继续签发；`capacity_rejections` 只记录「槽位满了」不是闸门，熔断也不会打开（熔断只由 `submit` 被拒与内容不合法驱动）。
+- **不变量**：`L6_OUTBOUND_PROTOCOL_VERSION` 仍为 1；请求帧 7 字段未增（无成本字段）；握手四判零改动；`l6_model.rs` 零改动；`L6ProposalEnvelope` 字段零改动；端口 10 / placeholder `["SelfSocialPort", "ModelPort"]`；`fasti-core` 依赖为空；默认 `tick()` 零改动。
+- **证据边界**：`m48_5_issuance_governance_tests.rs` 7 项只证明「并发声明只会收窄签发、上限拒绝的零副作用可判定、默认行为零漂移」；**不**证明任何签发节奏合理（事件驱动签发未落地），**不**解决「L6 该问什么、该答什么」（登记于 `M48.4-PREMISES-2026-12-05.md` §4.1），不证明真实宿主可用，不证明任何模型能力、人格、自我意识或主观体验。
+
 ## 4. 第一版“最小个体”门槛状态
 
 正本门槛：`docs/architecture-design-spec.md:312-319`。本表只登记工程证据；门槛 8 是长期共处观察项，不由代码测试单独宣称完成。
