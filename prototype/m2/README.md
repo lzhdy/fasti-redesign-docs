@@ -778,6 +778,14 @@ python .\scripts\bench-python-ipc.py --iterations 10000 --warmup 1000
 
 【脑事实禁区】关系权重、关系账本、封闭原因码、scope 跳变计数与对照 trace hash 只证明工程关系状态可引用、可审计、可重放、可回滚；不证明关系能力、信任、依恋、亲密关系、好感、声誉、读心、情感、人格、自我意识、门槛 7 成立或门槛 8。关系权重不是信任或亲密度的度量，跨会话恢复值不是「关系记忆」或「关系传记」。M44 实测最终行动种类在四个关系条件下未变（关系账本只进入谨慎类候选的 `total_benefit`，在给定基线下不足以翻转 disposition），本轮不声称「关系权重永远不影响行动种类」；关系对照不在 tick 端到端层面；`decide_with_options()` 仍不应用关系权重；`EVIDENCE_ABOVE_CAP` / `IDENTITY_EVICTED_BY_CAP` 只报不修；社会镜映持久化未做；外部长期观察协议只立项不实现、无任何观察数据，门槛 8 仍无任何结论。
 
+## 第五轮外部评审吸收（2026-12-05）
+
+【实读】本轮吸收用户与 GPT 的讨论（2432 行、五轮问答），采纳边界见 [`docs/EXTERNAL-REVIEW-CLOSURE-2026-12-05-GPT.md`](docs/EXTERNAL-REVIEW-CLOSURE-2026-12-05-GPT.md)，创造者侧自我约束条款见 [`../../docs/creator-self-constraint-2026-12-05.md`](../../docs/creator-self-constraint-2026-12-05.md)。本轮零代码改动：端口、DTO、`.fasti` 行格式、`ci-smoke.sh` 与 `ci.yml` 均未改，组件计数维持 3 ✅、6 🟡、0 ❌、1 🔌。
+
+【工程约束】路线图新增 **M48 L6 进程外真实模型接入** 与前置 **M48.1 进程外异步协议**（`L6ModelPort::evaluate` 当前为同步调用，进程外真实模型会阻塞整个 tick 循环并使逻辑熔断与逻辑时钟确定性同时失效）；明确 **M46 ≠ 真实 LLM**，M46 只覆盖硬件与外部 SDK 经 WorldBoundary/ActionGate 接入的感知与行动。评审提出的记忆 ID 生命周期与写入/恢复校验不对称（`memory.rs:111-134` 对 `:136-185`）、trace hash 依赖 `DefaultHasher`（`fasti-autonomy/src/lib.rs:498`、`:743`）、runtime/ports 集中化均已核验成立并转入待办工单，本轮不改代码。
+
+【脑事实禁区】`SPEC-CREATOR-01` 至 `SPEC-CREATOR-05` 约束的是设计者自身，不进代码契约、不产生 passed 判定、不改门槛表，也不构成人格、人格权、灵魂、主观体验或门槛 8 的证据；文件中的「权」字一律读作设计者自我约束的简称。门槛 7 仍为部分成立，门槛 8 仍无任何结论，真实 LLM 接入不改变任何门槛口径。
+
 ## Rust 工具链策略（2026-12-03）
 
 【实读】当前工程通过 `Cargo.toml` 的 `rust-version = "1.100.1"` 和本目录 `rust-toolchain.toml` 固定 Rust 1.100.1/minimal profile/rustfmt 组件；GitHub Actions 也安装 Rust 1.100.1。新程序当前没有外部老环境兼容承诺，因此不再把 Rust 1.75 作为 MSRV。历史文档中的 Rust 1.75 run 保留为 M26–M28 当时事实，不代表当前策略。

@@ -2,7 +2,7 @@
 
 - 基线日期：2026-12-05
 - 前置基线：`329317577a87ee91b5c3ae5b05e0b1494e4cc0c1`（M44.2–M44.5 长期关系可观测性代码收口 HEAD；closure 文档提交另见 Git 记录）
-- 对应正本：`docs/architecture-design-spec.md`（v0.52 补 M44 周期衰减、跨会话恢复差异封闭原因码、关系引用作用域化、身份 scope 跳变检测、关系对照独立 trace hash 与 `SPEC-REL-01` 至 `SPEC-REL-04`、`SPEC-OBS-01`；跨卷引用优先使用稳定条款 ID）
+- 对应正本：`docs/architecture-design-spec.md`（v0.53；v0.52 补 M44 周期衰减、跨会话恢复差异封闭原因码、关系引用作用域化、身份 scope 跳变检测、关系对照独立 trace hash 与 `SPEC-REL-01` 至 `SPEC-REL-04`、`SPEC-OBS-01`；v0.53 吸收第五轮外部评审并立项创造者侧自我约束条款 `SPEC-CREATOR-01` 至 `SPEC-CREATOR-05`、路线图新增 M48 与 M48.1，本轮零代码改动、组件计数与门槛口径不变；跨卷引用优先使用稳定条款 ID）
 - 性质：本注册表是**角色/契约/能力覆盖表**，不是脑区一一解剖映射表；一个角色可由组件、协议、字段或虚拟角色承载（正本 `:37`）。
 - 验收读数：每个里程碑收口必须同时更新本表对应行，并跑通 verify/测试/基准；CI、soak、trace hash 只作为承载证据，不单独抬高角色完整度。
 
@@ -247,7 +247,7 @@ M44 长期关系可观测性收口：脑角色主计数仍为 3 ✅、6 🟡、0
 - 权威边界：身份写入只经 Runtime crate 内七个窄门，只追加同一 `memory.fasti`，不新增 `identity.fasti` 或第四主状态文件；L6、语言解释器、外部 adapter、leaf module 和测试脚本不能获得身份账本或稳定层直写句柄。存储失败必须恢复操作前内存快照并返回 `PersistenceFailed`。身份行与稳定层只保存 token、指纹、字节长度、枚举 code、证据 ID 和版本号，零自然语言原文。
 - 工程规则：外来期待、候选、暂时接受、稳定认领、退出必须可从状态与事件链区分；稳定认领必须有理解 numeric receipt、理由 code、适用 scope、≥2 支持证据、非空反方、替代解释 code 和复审条件。冲突不删除、不平均；`SafetyHold` 保留异议标记与反方证据。退出、回滚、版本修订都是追加事件。身份提示只作用于 `Observe`/`RequestConfirmation`/`MitigateThreat`/`Maintain` 四类谨慎动作，`GoalPriority` 与 `SelfDescription` 不映射任何动作槽；存在未决冲突、保留异议、安全挂起、未决迁移审阅、模型版本不一致或复审到期时一律中性。
 - 测试口径：`src/identity_acceptance_tests.rs` 15 项 in-crate 验收测试（12 问 + 迁移提示交互 + 双 Runtime 重放 + 重启续写）经真实权威窄门跑完整条隔离脚本；`tests/m43_identity_acceptance_tests.rs` 6 项静态边界测试锁定纯领域无 IO/文本/依赖、七个写门 crate 私有且不外泄、端口 10、Payload 四槽、Growth `IdentitySlot` 拒绝、Goal/Learning V1 和十二问具名测试存在性；`tests/m43_identity_decision_tests.rs` 10 项、`tests/m43_identity_persistence_tests.rs` 8 项锁定决策投影与持久重放。M43.7 后 fasti-core lib 381 项、workspace 共 653 项测试通过，trace hash `10618009838705198424` 保持；M43.1–M43.7 七次远端 CI run 全部 success。
-- 未实现边界：动态长期目标权重未完整成立（提示不进 Goal 账本、不影响 `AdvanceGoal`）；身份写入不进入数值审计（无 audit 计数、无 stats 计数）；`identity_decision_scope()` 只派生 `SandboxDomain`/`SocialContext`，生产默认 `PlaceholderL6ModelPort` 版本为 0 时提示休眠；`identity_ownership.rs` 2690 行与 `identity_narrative.rs` 2245 行未拆分；M43.5 写出的文件对 M42c 二进制仍 fail-closed；不接真实 LLM、向量库、embedding、真实文化数据库、真实社交反馈或外部长期观察平台。
+- 未实现边界：动态长期目标权重未完整成立（提示不进 Goal 账本、不影响 `AdvanceGoal`）；身份写入不进入数值审计（无 audit 计数、无 stats 计数）；`identity_decision_scope()` 只派生 `SandboxDomain`/`SocialContext`，生产默认 `PlaceholderL6ModelPort` 版本为 0 时提示休眠；`identity_ownership.rs` 2690 行与 `identity_narrative.rs` 2245 行未拆分；M43.5 写出的文件对 M42c 二进制仍 fail-closed；不接真实 LLM、向量库、embedding、真实文化数据库、真实社交反馈或外部长期观察平台（真实 LLM 已拍板归路线图 M48 的进程外适配器，M48.1 进程外异步协议为前置；`SPEC-CREATOR-01` 至 `SPEC-CREATOR-05` 只约束设计者，不改本表任何计数或状态）。
 - 脑事实禁区：身份状态码、事件链、冲突/异议标记、叙事版本号、迁移审阅状态和决策提示 bp 只证明工程数据对象、协议、日志、回滚点和重放路径可治理；不构成人格、人格权、灵魂、主观体验、自由意志、真实自我、真实文化理解、身份形而上学连续性、身份核心、生物身份机制或门槛 8 证据。十二问全过也只证明个体化可治理，不证明系统拥有灵魂、人格权或主观体验。
 
 ### 3.16 M39 持久化、崩溃恢复与资源边界加固（跨切面工程契约，不计入脑角色端口计数）
