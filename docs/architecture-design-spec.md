@@ -377,6 +377,12 @@ M2 冻结“Rust 核心运行时 + Python 适配/工具层”的方向。Rust �
 
 【条款 ID：SPEC-ID-03｜身份提示只读有上限】稳定认领价值对决策只能提供固定槽、`Copy`、零自然语言的只读提示，且必须有上限、只作用于谨慎类动作。身份提示不得创建目标或动作，不得降低 Safety/Maintenance，不得绕过 ActionGate、WorldBoundary 或沙箱二次门，也不得在存在未决冲突、保留异议、安全挂起、未决迁移审阅、模型版本不一致或复审到期时继续生效。Goal/Learning DTO 保持 V1，身份所有权不得与 Growth 能力矫正混用。
 
+### 5.13 单写者持久化边界与沙箱不持久化口径（M39.5 冻结）
+
+【条款 ID：SPEC-PERSIST-01｜沙箱与躯体热状态不持久化】`DeterministicSandbox` 四区水位与 `SomaticState` 的能量、完整性、疲劳、睡眠压力都是纯内存热状态，不写入任何状态文件，也不进入任何磁盘 DTO；重启由组合根固定重建，沙箱回到初始水位、躯体回到初始值、沙箱本地 `outcome_id` 从 1 开始。重启前后行为不连续是设计选择，不是缺陷：沙箱是环境代理而不是个体记忆，持久化它会把环境状态误当内部状态，并让「重启不双学、不双完成」的验证复杂化。跨会话连续性只由 `memory.fasti`、`goals.fasti`、`learning.fasti` 三个账本的水位承担。外部 `inject_sandbox_event` 与 `Runtime::restore_energy` 只是环境适配器或运维慢路径，不构成持久化。证据：`crates/fasti-core/tests/m24_runtime_tests.rs` 的 `learning_restores_across_sessions_while_sandbox_restarts_from_one`、M39.4 真实子进程 SIGKILL drill，以及 M39.5 静态边界测试 `crates/fasti-core/tests/m39_boundary_tests.rs`（沙箱与躯体模块不含任何写文件 API、状态文件名字面量或存储端口实现）。
+
+【条款 ID：SPEC-PERSIST-02｜三状态文件单写者、无跨文件事务、不一致显式处置】`memory.fasti`、`goals.fasti`、`learning.fasti` 由 Runtime 组合根单写者持有；状态文件名只在组合根出现，文件内容只经 `FileMemoryStore`、`FileGoalStore`、`FileLearningStore` 三个存储端口实现写入，Runtime 自身不直写文件。L6、语言解释器、外部 adapter、leaf module、测试脚本与基准夹具都不得直写状态文件，也不得新增第四个主状态文件。三个文件之间没有跨文件事务、WAL 或两阶段提交：崩溃可能停在「学习候选行已落盘、目标未提交」的窗口里。跨文件不一致只做只读检测（`Runtime::cross_file_watermark_report`）与显式处置（重写快照或人工处置），不自动修复、不静默丢弃；被检出的孤儿行在显式处置前永久可见。三个文件都没有 schema 版本号字段（版本即 header 字符串），该缺口尚未补齐。以上只证明工程上可引用、可审计、可重放、可回滚，不证明记忆可靠性、断电级持久化、人格、自我意识、灵魂、人格权、主观体验、真实自我、身份形而上学连续性、生物机制或门槛 8。
+
 ## 6. 明确不做
 
 - 不做 860 亿神经元级全脑生物物理复刻；
@@ -437,6 +443,8 @@ M27 的 WorldBoundary 只给门槛 1 提供工程信封证据：外部角色被�
 | SPEC-ID-01 | §5.12 | 身份账本只经 Runtime crate 内窄门写入、只追加同一 `memory.fasti`、零自然语言原文。 |
 | SPEC-ID-02 | §5.12 | 借来/候选/暂受/稳定认领/退出必须可从状态与事件链区分；稳定认领有硬门控；冲突与异议不得删除或平均。 |
 | SPEC-ID-03 | §5.12 | 稳定认领价值对决策只能是有上限的只读提示，不得建目标/动作、不得降安全门、不得绕过 ActionGate/WorldBoundary/沙箱二次门。 |
+| SPEC-PERSIST-01 | §5.13 | 沙箱四区与躯体热状态不持久化，重启由组合根固定重建；重启不连续是设计选择，跨会话连续性只由三账本水位承担。 |
+| SPEC-PERSIST-02 | §5.13 | 三状态文件由 Runtime 组合根单写者持有，只经三个存储端口写；无跨文件事务，跨文件不一致只读检测加显式处置，不自动修复、不静默丢弃；不新增第四个主状态文件。 |
 | SPEC-GATE-01 | §5.2、卷 8 第三篇 | 自然语言意图不是执行授权，工具调用、记忆写入和身份修订必须可引用、可校验、可回滚。 |
 | SPEC-THRESHOLD-08 | §7 第一版验收门槛第 8 条 | 长期共处中被当作“一个谁”属于外部纵向观察，不可由代码评审宣称。 |
 

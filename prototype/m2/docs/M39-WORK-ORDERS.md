@@ -268,3 +268,63 @@ M39.3 先加失败计数、统计/审计透出与运维可见性；再设硬上�
    fasti-core lib **407 passed**（396 + 11）；ci-smoke `passed=true`，trace hash `10618009838705198424`
    未漂移；`cargo fmt --all -- --check`、`cargo check --workspace --all-targets`、`git diff --check`
    全 clean。本机无 `cargo-clippy` 组件，任何文档不得写「本地 clippy 通过」。
+
+### 10.4 M39.5 口径冻结与静态边界测试拍板（§3.4、§4.4、§5 M39.5 要求）
+
+开工前核实（均读源码，不是推测）：
+
+1. 状态文件名字面量只出现在组合根 `crates/fasti-autonomy/src/lib.rs:301-303`（三个主状态文件）
+   与 `:914-916`（`bench-*` 同族名）；核心库与维护进程不命名状态文件。
+   `learning_store.rs:50` 与 `language_control.rs:5` 的 `.fasti` 提及是注释行。
+2. 生产区写文件 API 只出现在 7 个文件：三个存储模块（`ports.rs`、`goal_store.rs`、
+   `learning_store.rs`）、`fasti-autonomy/src/lib.rs`（只有 `create_dir_all` 与
+   `remove_dir_all`，不写任何文件内容）、`fasti-bench/src/main.rs`（只在
+   `std::env::temp_dir()` 写 `.txt` / `.tasks` 合成夹具）、`fasti-maintenance/src/supervisor.rs`
+   与 `bin/fasti-maintenancectl.rs`（只写 PID、状态与日志文件）。
+3. 六个 `impl … StorePort for` 全部落在三个存储模块内（`ports.rs:338/1739/1965`、
+   `goal_store.rs:57/204`、`learning_store.rs:249/501`）。
+4. `runtime.rs` 生产区没有任何写文件 API、也不命名状态文件；`sandbox.rs` 与 `somatic.rs` 同样为零。
+5. `cross_file_watermark_report` 签名为 `(&mut self) -> Result<CrossFileWatermarkReport, PortError>`，
+   实现只读缓存快照、journal 行、处置记录与目标快照，不写状态、不发审计事件、不改统计。
+
+据此拍板：
+
+1. **用静态扫描而不是行为测试锁边界**。M39.5 的目标是「口径冻结 + 可复核」，行为面已由 M39.4
+   drill 与 m24 跨会话测试覆盖；静态测试能在不构造 Runtime、不写状态文件、不发事件的前提下复核
+   「谁被允许命名状态文件、谁被允许写文件」，因此 ci-smoke trace hash 不变。弊：只覆盖
+   「字面量命名 × 写文件 API」的交叉，**不覆盖运行时动态拼接的路径**（例如从配置读入的状态文件名）；
+   该缺口在工单、注册表与运维手册三处显式写明，由部署侧单写者约束承担。
+2. **扫描口径写死在测试文件头，并附自检测试**。口径：只扫 `crates/*/src/**/*.rs`；跳过整行注释、
+   文件名以 `_tests.rs` 结尾的测试模块、`#[cfg(test)]` 区域（按花括号深度跟踪，含无花括号的单条
+   item）。`scanner_separates_production_from_cfg_test_regions` 用三个已知锚点反向验证扫描器
+   （`runtime.rs` 的 `m42c-runtime-growth-{}.fasti` 夹具、`ports.rs` 的
+   `impl MemoryStorePort for FileMemoryStore` 与 `FaultingStore`、`ports.rs` 的
+   `register_synthetic_prior_for_test` 不得进生产区）。弊：扫描器是启发式（字符串与花括号跟踪），
+   将来若出现跨行块注释或字符字面量花括号需同步维护；自检测试让这类漂移立刻变红。
+3. **白名单而不是黑名单**。写文件 API 的允许文件是 7 个具名文件（出处见上）；组合根进一步收紧为
+   「只允许 `create_dir` 与 `fs::remove_dir`」。任何新文件出现写文件 API 都会红，必须先在工单给出处
+   再放行。弊：新增合规写者（例如未来的运维 CLI）需要显式改白名单并说明边界，这是有意的摩擦。
+4. **禁止名单覆盖 14 个具体第四状态文件名**（`identity.fasti`、`prepared.fasti`、`sandbox.fasti`、
+   `somatic.fasti`、`body.fasti`、`growth.fasti`、`self.fasti`、`other.fasti`、`stable.fasti`、
+   `narrative.fasti`、`provenance.fasti`、`journal.fasti`、`wal.fasti`、`shadow.fasti`），并额外断言
+   「全仓具体 `.fasti` 文件名恰为冻结的 6 个（3 主 + 3 bench）」——测试夹具必须用 `format!` 占位符
+   命名（含 `{`），因此不会掩盖真实文件名。
+5. **文档三处口径 + 两条稳定条款**。总纲新增 §5.13 与 `SPEC-PERSIST-01`（沙箱/躯体不持久化、重启
+   固定重建是设计选择）、`SPEC-PERSIST-02`（三文件单写者、无跨文件事务、不一致只读检测加显式处置），
+   并登记进 §9 稳定条款索引；`docs/component-registry.md` 在 §3.2 SomaticState 与 §3.8 Maintenance
+   各加一条「持久化口径（M39.5 冻结）」；`prototype/m2/docs/MAINTENANCE-OPERATIONS.md` 新增 §15
+   （单写者边界、无跨文件事务与显式处置、沙箱不持久化、未成立项）。
+6. **本轮不动总纲版本号与变更记录**。总纲当前 v0.50（M43 收口）；M39.7 的文档矩阵负责版本号、
+   changelog、路线图 M39 收口状态与 closure record，本轮只加条款与索引行，避免跨子工单混改同一区块。
+   `docs/MAINTENANCE-OPERATIONS.md` 原 `:235` 仍写 `FASTI-MEMORY-V3` 检查点头（与 Memory V4 不符），
+   属 M39.7 文档矩阵范围，本轮不改。
+7. **零生产代码改动**。本轮只新增一个测试文件与三处文档；`fasti-core` 依赖、端口总数、Payload、
+   Goal/Learning DTO、文件格式与写门全部未动。
+8. **本轮明确未成立项（不得在后续文档中升格）**：静态扫描不覆盖动态拼接路径；扫描器为启发式；
+   `fasti-bench` 仍在 temp 目录写合成夹具（不命名状态文件，属白名单内的有意例外）；三个文件仍无
+   schema 版本号字段；无跨文件事务；跨文件检测只检测不修复；压缩失败告警仍未接入 autonomy 报告。
+9. **门禁数值（权威记录）**：workspace **704 passed / 0 failed / 0 ignored**（48 个 `test result: ok`
+   块，较 M39.4 的 696 增 8 = 新增 `m39_boundary_tests` 8 项）；fasti-core lib **407 passed**（零
+   生产改动，与 M39.4 一致）；ci-smoke `passed=true`，trace hash `10618009838705198424` 未漂移；
+   `cargo fmt --all -- --check`、`cargo check --workspace --all-targets`、`git diff --check` 全 clean。
+   本机无 `cargo-clippy` 组件，任何文档不得写「本地 clippy 通过」。

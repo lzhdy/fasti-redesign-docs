@@ -341,3 +341,37 @@ GitHub Release Gate 使用 `actions/upload-artifact@v7.0.2` 上传证据，`if-n
 `Runtime::restore_energy` 只用于真实环境适配器、维护或运维脚本，不进入 L0/L1。它拒绝负数和非有限值，按 100% 饱和恢复，并写 `KIND_SOMATIC_CHANGED` 审计。M33 后默认 autonomy soak 不再每 5 秒回补 5,000 bp Resource 与 40.0 躯体能量，而是由 Sleep 在 Runtime 内部有界恢复：躯体每次最多 25 个百分点 energy，Sandbox Resource 每次最多 1,500 bp。不要把定时器直接当内生动机，也不要把外部慢路径塞进认知 tick；外部注入只能代表经环境边界接入的真实资源或运维动作。
 
 【工程约束】`fasti-autonomy` 的文件读写发生在慢速验收/运维路径，不进入 L0/L1。该工位不提供网络服务、认证、多租户、多写者或断电级持久化承诺；30 分钟 soak 只代表当前脚本、云主机/GitHub Runner Linux 环境和本次基准。活性、fault、RSS、stalled window、tick overrun、trace hash 与 manifest 都是工程遥测或证据链字段，不是心理标签、生物机制、自我意识宣称或门槛 8 的替代证据。
+
+## 15. M39 单写者持久化边界与沙箱不持久化口径
+
+本节是 M39.5 冻结的运维口径，与正本 `SPEC-PERSIST-01`、`SPEC-PERSIST-02` 和 `docs/component-registry.md` §3.2、§3.8 一致。**不改任何行为**，只把既有边界写成可复核条款。
+
+### 15.1 三状态文件与单写者边界
+
+- 状态目录只包含 `memory.fasti`、`goals.fasti`、`learning.fasti` 三个主状态文件；**不新增第四个主状态文件**（`identity.fasti`、`prepared.fasti`、`sandbox.fasti` 等一律禁止）。
+- 状态文件名只在组合根（`crates/fasti-autonomy/src/lib.rs`）出现；文件内容只经 `FileMemoryStore`、`FileGoalStore`、`FileLearningStore` 三个存储端口实现写入。Runtime 组合根自身不直写文件；L6、语言解释器、外部 adapter、leaf module、测试脚本与基准夹具都不得直写状态文件。
+- 组合根只允许创建/删除自己创建的目录（state 目录与 `autonomy-bench-<pid>` 夹具目录），不写任何文件内容；`fasti-bench` 只在 `std::env::temp_dir()` 写合成夹具（`.txt` / `.tasks`），不命名任何 `.fasti` 状态文件；`fasti-maintenance` 监督器与 `fasti-maintenancectl` 只写 PID、状态与日志文件。
+- 部署侧仍必须维持单写者：同一状态目录不得同时运行两个 soak、两个 Runtime 或一个 Runtime 加一个维护进程。本系统不提供多写者锁、fencing、网络服务、认证、加密或多租户隔离。
+- 静态复核入口：`cargo test -p fasti-core --test m39_boundary_tests`（8 项）。它按「字面量命名 × 写文件 API」交叉判定，**不覆盖运行时动态拼接的路径**（例如从配置读入的状态文件名）；该缺口由上面的部署约束承担。
+
+### 15.2 无跨文件事务与跨文件不一致的显式处置
+
+- 三个文件之间**没有跨文件事务、WAL 或两阶段提交**。一次沙箱动作的落盘顺序是：预览 → 追加学习更新（`learning.fasti` 的 `U` 行）→ 提交结果账本（原子替换 `goals.fasti`）→ 学习 apply（纯内存）→ 回写沙箱（纯内存）。崩溃可能停在「学习候选行已落盘、目标未提交」的窗口里。
+- 跨文件不一致只做**只读检测**：`Runtime::cross_file_watermark_report()` 返回 `Result<CrossFileWatermarkReport, PortError>`，只读缓存快照、journal 行、处置记录与目标快照，**不写状态、不发审计事件、不改统计**。关键字段：`checked_rows`（纳入校验的学习更新行数）、`unverifiable_rows`（目标迁移历史窗口未覆盖、无法判定的行数）、`aborted_rows`（已有 `Aborted` 处置记录而排除的行数）、`learning_ahead_of_goals`（是否检出「学习侧已应用、目标侧无对应迁移」）、`orphaned_outcome_id`（首个孤儿更新编号，0 表示无）。
+- **只检测不修复**：本系统不自动回滚、不自动补写、不静默丢弃。`learning_ahead_of_goals=true` 或 `orphaned_outcome_id != 0` 时，处置方式是显式重写快照或人工处置；在此之前孤儿行永久可见。
+- 判定范围有限：只校验「成功且必然产生进度迁移」的组合（`expects_goal_transition`）；`Observe` 作用于非 Exploration 目标等合法零进度组合不校验，宁可少查几行也不误报。journal 压缩后 `U` 行消失 → `checked_rows` 减少；目标迁移历史截断窗口外的行计入 `unverifiable_rows`。
+- 学习侧另有只读健康度 `Runtime::learning_compaction_health()`（`journal_lines`、`compaction_failures`、`consecutive_compaction_failures`、`last_failure_code`、`at_hard_bound`）；硬上界 `MAX_LEARNING_JOURNAL_LINES = 4_096` 触发即拒绝追加并记 fault，不静默丢弃。压缩失败告警尚未接入 autonomy 报告。
+
+### 15.3 沙箱与躯体不持久化
+
+- 沙箱四区与躯体能量、完整性、疲劳、睡眠压力是**纯内存热状态**，不写任何状态文件、不进任何磁盘 DTO；重启由组合根固定重建（沙箱回初始水位、躯体回初始值、沙箱本地 `outcome_id` 从 1 开始）。
+- **重启前后行为不连续是设计选择，不是缺陷**：沙箱是环境代理而不是个体记忆，持久化它会把环境状态误当内部状态，并让「重启不双学、不双完成」的验证复杂化。跨会话连续性只由三个账本的水位承担。
+- 排查时不要把 `final_zones` 当作整个 soak 的沙箱历史（它只代表最后一个会话段），也不要把重启后的水位回落当作恢复失败。外部 `inject_sandbox_event` 与 `Runtime::restore_energy` 只是环境适配器或运维慢路径，不构成持久化。
+- 证据：`crates/fasti-core/tests/m24_runtime_tests.rs` 的 `learning_restores_across_sessions_while_sandbox_restarts_from_one`、M39.4 真实子进程 SIGKILL drill（`crates/fasti-core/tests/m39_crash_drill_tests.rs`）与 M39.5 静态边界测试。
+
+### 15.4 未成立项（不得在后续文档中升格）
+
+- 三个文件都没有 schema 版本号字段（版本即 header 字符串），该缺口未补齐。
+- 无跨文件事务；跨文件检测只检测不修复；内存端口不保留 journal 明细。
+- M39.4 的撕裂尾行由子进程写半行后 SIGKILL 构造，磁盘状态与真实撕裂一致，但不是中断真实 write 系统调用所得；`goals.fasti` 生产写入走原子替换，撕裂尾行只可能来自外部损坏。
+- 本节只证明工程上可引用、可审计、可重放、可回滚；不证明记忆可靠性、断电级持久化、人格、自我意识、灵魂、人格权、主观体验、真实自我、身份形而上学连续性、生物机制或门槛 8。

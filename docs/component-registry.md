@@ -69,6 +69,7 @@ M43 身份与价值所有权收口：脑角色主计数仍为 3 ✅、6 🟡、0
   4. Sleep Pressure 来源是空 ProgressWitness 和高维护债 tick；达到 8000 bp 打开 Attention 睡眠窗并触发 Runtime 睡眠调节。M33 后，Attention/Decision Sleep 统一在 Runtime 内清零压力、恢复疲劳和最多 25 个百分点 energy，并联动 Sandbox Resource 有界恢复，证据见 `prototype/m2/crates/fasti-core/src/runtime.rs`、`somatic.rs` 和 `tests/m33_resource_recovery_tests.rs`。
 - Thermal 降级：`SomaticField::Thermal` 仅保留未来适配器枚举位；活动状态面不存伪温度，`request_change` 返回 `SomaticError::UnsupportedField`，SomaticPort 映射为 `PortError::Unavailable`：`somatic.rs:104-115`、`port_contracts.rs:247-251`。
 - M33 自持边界：Sleep 恢复是确定性账本调节，不新增食物、消化系统、电池硬件、真实昼夜节律、主观困意或睡眠体验；Somatic 热状态仍不写文件，进程重启后由组合根固定重建。
+- 持久化口径（M39.5 冻结，对应正本 `SPEC-PERSIST-01`）：沙箱四区与躯体热状态不持久化、不进任何磁盘 DTO，重启由组合根固定重建（沙箱回初始水位、躯体回初始值、沙箱本地 `outcome_id` 从 1 开始）；重启前后行为不连续是设计选择而不是缺陷，跨会话连续性只由 `memory.fasti`、`goals.fasti`、`learning.fasti` 三账本水位承担。静态边界证据：`prototype/m2/crates/fasti-core/tests/m39_boundary_tests.rs` 断言 `sandbox.rs` 与 `somatic.rs` 不含写文件 API、状态文件名字面量或存储端口实现；行为证据：`tests/m24_runtime_tests.rs` 的 `learning_restores_across_sessions_while_sandbox_restarts_from_one` 与 M39.4 真实子进程 SIGKILL drill。
 - 未实现边界：
   1. 没有真实体温、CPU/设备热代理、电池硬件、疼痛/困意等主观体验或生物物理代谢仿真；
   2. 疲劳/睡眠/完整性是确定性工程阈值；M31 已让 HPT 缩放动作疲劳、睡眠恢复和学习 EMA，但疲劳本身仍不直接改写记忆 DTO；
@@ -173,6 +174,7 @@ M43 身份与价值所有权收口：脑角色主计数仍为 3 ✅、6 🟡、0
 - 当前承载：维护任务 ID、幂等批量巩固、文件 journal、崩溃续跑、独立 worker、监督器和运维接口已落地；证据见正本 M9–M20 变更记录：`docs/architecture-design-spec.md:264-286`。
 - 代码锚点：worker 打开后自动续跑 pending：`prototype/m2/crates/fasti-maintenance/src/lib.rs:32-50`；监督器配置、健康探测、退出重启和退避：`prototype/m2/crates/fasti-maintenance/src/supervisor.rs:15-50`。
 - 未实现边界：文件端口不是生产级持久化；当前单写者，不提供多写者锁、fencing、网络服务、认证、加密、多租户隔离或断电级持久化承诺。
+- 持久化口径（M39.5 冻结，对应正本 `SPEC-PERSIST-02`）：`memory.fasti`、`goals.fasti`、`learning.fasti` 由 Runtime 组合根单写者持有，状态文件名只在组合根出现，文件内容只经 `FileMemoryStore`、`FileGoalStore`、`FileLearningStore` 三个存储端口实现写入；Runtime 自身不直写文件，L6、语言解释器、外部 adapter、leaf module、测试脚本与基准夹具不得直写，也不得新增第四个主状态文件。三文件之间没有跨文件事务、WAL 或两阶段提交；跨文件不一致只做只读检测（`Runtime::cross_file_watermark_report`）与显式处置（重写快照或人工），不自动修复、不静默丢弃，孤儿行在显式处置前永久可见。三个文件都没有 schema 版本号字段（版本即 header 字符串），该缺口未补齐。静态边界证据：`prototype/m2/crates/fasti-core/tests/m39_boundary_tests.rs`（8 项）锁定状态文件命名只在组合根、具体 `.fasti` 文件名恰为冻结集合、存储端口实现只在三个模块、leaf/adapter 模块无写句柄、沙箱与躯体不落盘、Runtime 不直写。
 - 测试口径：重复/更小任务 ID 不重复增强；崩溃后 pending 可续跑；监督器异常可恢复；维护队列不能被普通业务消息跳过。
 - 下一里程碑：M39 持久化/崩溃/资源门槛加固。
 
